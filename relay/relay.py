@@ -62,6 +62,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+MAX_BODY = 1 << 20  # POST 內容上限 1MB
+
 try:
     import httpx
 except ImportError:  # 本機沒裝也能跑
@@ -164,11 +166,19 @@ def parse_result(raw: str) -> list:
     # 無狀態模式可能回純 JSON，也可能回 SSE（data: {...}）
     lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]
     out = []
+    ok_seen = False
     for ln in lines:
         try:
-            res = json.loads(ln).get("result") or {}
+            obj = json.loads(ln)
+            res = obj.get("result") or {}
         except (ValueError, AttributeError):
             continue
+        if obj.get("error"):
+            err = obj["error"]
+            msg = err.get("message") if isinstance(err, dict) else err
+            raise RuntimeError(f"圓桌回錯誤：{str(msg)[:200]}")
+        if "result" in obj:
+            ok_seen = True
         if res.get("isError"):
             text = "；".join((c.get("text") or "")[:200] for c in res.get("content") or [] if isinstance(c, dict))
             raise RuntimeError(f"圓桌回錯誤：{text or '（沒說明）'}")
@@ -178,6 +188,8 @@ def parse_result(raw: str) -> list:
             except (ValueError, AttributeError):
                 continue
             out.extend(v if isinstance(v, list) else [v])
+    if not ok_seen:
+        raise RuntimeError("圓桌回應裡找不到合法結果")
     return [m for m in out if isinstance(m, dict) and m.get("id")]
 
 
@@ -550,6 +562,10 @@ class Relay:
             return [{**v, "last_queued": now_str(float(v.get("last_queued") or 0)) if v.get("last_queued") else "",
                      "stalled_at": now_str(float(v.get("stalled_at") or 0)) if v.get("stalled_at") else ""} for v in items]
 
+    def request_stop(self) -> None:
+        """給訊號處理用：只設旗標，不搶鎖（主迴圈可能正拿著鎖，搶了會卡死自己）。"""
+        self.stop.set()
+
     def shutdown(self) -> None:
         self.stop.set()
         with self.cond:
@@ -611,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"ok": False, "error": "權杖不對"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if n < 0 or n > MAX_BODY:
+                return self._send(400, {"ok": False, "error": "內容長度不合"})
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
         except (ValueError, OSError):
             return self._send(400, {"ok": False, "error": "內容不是 JSON"})
@@ -653,7 +671,7 @@ def main() -> int:
     log("看這些收件匣：" + ("、".join(names) if names else "（路由表讀不到，先等它出現）"))
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            signal.signal(sig, lambda *_: relay.shutdown())
+            signal.signal(sig, lambda *_: relay.request_stop())
         except (ValueError, OSError):
             pass
     while not relay.stop.is_set():
@@ -662,6 +680,7 @@ def main() -> int:
         except Exception as e:  # 不讓任何意外把大腦弄死
             log(f"這輪出錯：{type(e).__name__}: {str(e)[:200]}")
         relay.stop.wait(cfg.poll)
+    relay.shutdown()  # 主迴圈已跳出，這時才喚醒長輪詢
     srv.shutdown()
     relay.save()
     log("轉送站結束，狀態已存")
