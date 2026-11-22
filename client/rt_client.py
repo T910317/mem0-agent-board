@@ -17,6 +17,7 @@
 權杖只拿來呼叫圓桌，不會印出或寫進任何檔案。
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -97,6 +98,9 @@ def claude_json_creds() -> tuple:
     return found.pop() if len(found) == 1 else ("", "")
 
 
+SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")  # 串名會當檔名，只准這些字
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # 權杖只送已配對的端點，不跟隨轉址。
@@ -109,7 +113,7 @@ def call(ep: tuple, tool: str, args: dict, timeout: float = 20) -> list:
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
                                           "Accept": "application/json, text/event-stream"})
     with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as r:
-        raw = r.read().decode("utf-8", errors="replace")
+        raw = r.read(8 << 20).decode("utf-8", errors="replace")  # 回應最多讀 8MB
     lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]  # 可能是純 JSON 或 SSE
     out = []
     for ln in lines:
@@ -172,7 +176,7 @@ def hook() -> int:
     label, projects = route(sid)
     try:
         msgs = [m for m in call(ep, "inbox", inbox_args(label, projects), timeout=6) if m.get("id")]
-    except (urllib.error.URLError, OSError, RuntimeError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, RuntimeError, ValueError):
         return 0
     if not msgs:
         return 0
@@ -204,6 +208,9 @@ def wait(a) -> int:
         print("等信器：讀不到圓桌的權杖（RT_TOKEN、RT_TOKEN_FILE，或 ~/.claude.json 裡網址相符的 roundtable-memory 設定），沒辦法等信。")
         return 2
     label = a.session or conf("RT_SESSION")
+    if label and not SAFE_NAME.match(label):
+        print("等信器：串名只准英數、點、底線、減號（最長 64 字），這個不合，不等。")
+        return 2
     projects = a.projects if a.projects is not None else conf("RT_PROJECTS")
     state = Path(conf("RT_WAKE_STATE", str(Path.home() / ".cache" / "roundtable-wake"))) / f"{label or '_all'}.json"
     state.parent.mkdir(parents=True, exist_ok=True)
@@ -216,7 +223,7 @@ def wait(a) -> int:
         try:
             msgs = [m for m in call(ep, "inbox", inbox_args(label, projects)) if m.get("id")]
             fails = 0
-        except (urllib.error.URLError, OSError, RuntimeError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, RuntimeError, ValueError):
             fails += 1
             msgs = []
         new = [m for m in msgs if m["id"] not in seen and worth_waking(m, a.mode)]
