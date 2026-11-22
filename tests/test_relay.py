@@ -502,6 +502,14 @@ routes17.write_text(json.dumps({"local_nav": {"label": "navigator", "projects": 
 l17 = [t["label"] for t in R.targets(cfg_for("c17r", ROUTES_FILE=str(routes17)))]
 check("unnamed 沒專案、archived 的串不看收件匣；unnamed 有專案的照看", "unnamed-u1" not in l17 and "old" not in l17
       and "unnamed-u2" in l17 and "navigator" in l17)
+routes17w = tmp / "routes17w.json"
+routes17w.write_text(json.dumps({"local_nav": {"label": "navigator", "projects": ["*"]},
+    "local_w": {"label": "unnamed-w1", "projects": [], "wake": "2026-11-22"},
+    "local_wa": {"label": "unnamed-w2", "projects": [], "wake": "2026-11-22", "archived": "2026-11-22"},
+    "local_n": {"label": "unnamed-n1", "projects": [], "wake": ""}}), encoding="utf-8")
+l17w = [t["label"] for t in R.targets(cfg_for("c17w", ROUTES_FILE=str(routes17w)))]
+check("0.4.0：unnamed 沒專案但寫了 wake 的照看；wake 加 archived 不看；wake 空字串不算",
+      "unnamed-w1" in l17w and "unnamed-w2" not in l17w and "unnamed-n1" not in l17w and "navigator" in l17w)
 r17g = R.Relay(cfg_for("c17g", ROUTES_FILE=str(routes17)))
 r17g.queue = [dict(it17, attempts=1)]
 box.clear()

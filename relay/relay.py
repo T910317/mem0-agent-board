@@ -69,7 +69,7 @@ try:
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
@@ -219,9 +219,12 @@ def projects_of(routes: dict, mine: dict) -> str:
 
 
 def eligible(ent: dict) -> bool:
-    """路由表這一列算不算收信資格（0.3.0）：寫了 archived、或 unnamed 開頭又沒訂專案的，不算。"""
+    """路由表這一列算不算收信資格（0.3.0）：寫了 archived、或 unnamed 開頭又沒訂專案的，不算。
+    0.4.0：unnamed 沒專案的串，路由表那一行寫了 wake（例如 wake: 2026-11-22）就算；archived 永遠優先。"""
     if ent.get("archived"):
         return False
+    if ent.get("wake"):
+        return True
     return not (str(ent.get("label") or "").startswith("unnamed") and not ent.get("projects"))
 
 
