@@ -9,8 +9,8 @@ client = TestClient(server.app)
 
 def _assert_headers(r):
     assert r.headers["x-content-type-options"] == "nosniff"
-    assert r.headers["x-frame-options"] == "DENY"
-    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "SAMEORIGIN"
+    assert "frame-ancestors 'self'" in r.headers["content-security-policy"]
     assert r.headers["referrer-policy"] == "same-origin"
 
 

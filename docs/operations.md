@@ -29,7 +29,7 @@ docker compose up -d                  # 全部啟動
 
 主機重開機後會自動啟動（`restart: unless-stopped`），前提是 Docker 服務本身有設開機啟動（`sudo systemctl enable docker`）。
 
-`/health` 仍不用權杖。`store_ok` 是儲存層探測結果：同時進來的請求共用同一次探測，最多等 5 秒（`RT_HEALTH_PING_S` 可調），逾時回 `store_ok: false` 並附 `store_note`。另外會回 `agents`（身分名單）、`list_cache`、`tool_threads` 幾個診斷欄位。
+`/health` 仍不用權杖。`store_ok` 是儲存層探測結果：同時進來的請求共用同一次探測，最多等 5 秒（`RT_HEALTH_PING_S` 可調），逾時回 `store_ok: false`。不帶權杖只回 `ok`、`store_ok` 兩欄；帶有效的 `Authorization: Bearer <權杖>` 才另外回 `store`（儲存層種類）、`agents`（身分名單）、`list_cache`、`tool_threads` 和逾時說明 `store_note`。
 
 ## 同一台裝第二套（試新版、做預覽）
 
@@ -65,7 +65,7 @@ RT_BIND=127.0.0.1          # 只讓本機的反向代理連
 RT_PUBLIC_URL=https://roundtable.example.com
 ```
 
-改完 `docker compose up -d`。反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）。
+改完 `docker compose up -d`。反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）、`Host` 保持瀏覽器網址上的主機名（公告欄登入後的每個送出都會比對瀏覽器帶的 `Origin` 跟 `Host`，對不上回 403；走 HTTPS 時 `Origin` 也必須是 https）。
 
 **Caddy**（自動申請憑證）：
 

@@ -439,7 +439,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <div><p class="gk"><label for="lim">一次顯示幾則留言</label></p><select id="lim"><option>30</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select></div>
 <div><p class="gk" id="thmK">深淺色</p><div class="thm" role="radiogroup" aria-labelledby="thmK"><button type="button" role="radio" data-thm="">跟系統</button><button type="button" role="radio" data-thm="light">淺色</button><button type="button" role="radio" data-thm="dark">深色</button></div></div>
 <p class="gnote">「已讀」＝收件的 AI 回報已收到（你自己看頁面不算）。事情做完了沒，要看它的回覆。</p>
-<div class="gacc"><a class="ib" href="/board/preview/login">帳號</a><form method="post" action="/board/preview/logout" onsubmit="const b=this.querySelector('button');b.setAttribute('aria-busy','true');b.textContent='登出中…'"><button type="submit" class="ib">登出</button></form></div></div></div></div></div>
+<div class="gacc"><a class="ib" href="/board/preview/login">帳號</a><form method="post" action="/board/preview/logout"><button type="submit" class="ib">登出</button></form><script>(function(f){f&&f.addEventListener('submit',function(){var b=f.querySelector('button');b.setAttribute('aria-busy','true');b.textContent='登出中…'})})(document.currentScript.previousElementSibling)</script></div></div></div></div></div>
 <div class="feed" id="feed" aria-live="polite"></div>
 <div class="comp"><div class="box" id="box">
 <div id="replyBanner" hidden><span id="replyLabel"></span><button type="button" class="ib" id="cancelReply" aria-label="取消引用">取消引用</button></div>

@@ -36,6 +36,19 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import FileResponse, JSONResponse
 from store import make_store  # 儲存層：RT_STORE=pg 直連 Postgres＋pgvector，RT_STORE=mem0 走 Mem0（Mem0 的設定都在 store.py）
+
+
+class ShownError(RuntimeError):
+    """後端自己寫的、可以原樣給網頁看的錯誤（例如「寫完讀回對不上」）。
+    其他沒預期的錯誤（儲存層、連線、程式錯）網頁只看到固定一句，細節寫進伺服器紀錄。"""
+
+
+
+
+def _shown(e: Exception) -> bool:
+    """這個錯誤的原文能不能給網頁看：ValueError、ShownError、本身就是 LookupError 才行；
+    KeyError、IndexError 這類 LookupError 的子類多半是程式或儲存層的錯，原文可能帶內部資料，不給看。"""
+    return isinstance(e, (ValueError, ShownError)) or type(e) is LookupError
 try:  # U11「誰寫了多少」：寫入紀錄（write_log.py）；模組沒帶進映像檔時只停用這個功能，服務照常起
     import write_log as _write_log
     WRITES = _write_log.WriteLog()
@@ -789,7 +802,7 @@ def _close(actor: str, message_id: str, reason: str, undo: bool = False) -> dict
         _st_update(message_id, m.get("memory") or "", md)
         readback = _closed(_find_message(message_id))
         if (readback or {}).get("by", "") != md["closed_by"]:
-            raise RuntimeError("結案尚未讀回一致，請重新整理確認")
+            raise ShownError("結案尚未讀回一致，請重新整理確認")
         return {"id": message_id, "closed": readback}
 
 
@@ -826,7 +839,7 @@ def _recall(actor: str, message_id: str, reason: str, undo: bool = False) -> dic
         _st_update(message_id, m.get("memory") or "", md)
         back = _find_message(message_id)
         if _recalled(back) == bool(undo):
-            raise RuntimeError("撤回尚未讀回一致，請重新整理確認")
+            raise ShownError("撤回尚未讀回一致，請重新整理確認")
         notified = [x for x in (md.get("recall_notify") or "").split(",") if x]
         return {"id": message_id, "closed": _closed(back), "notified": notified}
 
@@ -956,7 +969,7 @@ def _vote(actor: str, message_id: str, vote: int) -> dict:
         _st_update(message_id, m.get("memory") or "", md)
         readback = _find_message(message_id)
         if json.loads((readback.get("metadata") or {}).get("votes") or "{}") != votes:
-            raise RuntimeError("表決尚未讀回一致，請重新整理確認")
+            raise ShownError("表決尚未讀回一致，請重新整理確認")
         return {"id": message_id, **_votes(readback, actor)}
 
 
@@ -1453,7 +1466,7 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
             for m in fresh:  # 讀回不一致：撤掉剛寫的，保留舊的（撤不掉也照樣報下面那個錯）
                 with contextlib.suppress(Exception):
                     _st_delete(m["id"])
-            raise RuntimeError("寫後讀回比對不一致，已撤回這次寫入，舊內容保持不變")
+            raise ShownError("寫後讀回比對不一致，已撤回這次寫入，舊內容保持不變")
         for m in old:
             with contextlib.suppress(Exception):
                 _st_delete(m["id"])
@@ -1766,7 +1779,7 @@ def _archive(m: dict, kind: str, reason: str, me: str) -> str:
         if (am.get("memory_id") == m["id"] and am.get("type") == kind and am.get("at") == md["at"]
                 and hashlib.sha256((a.get("memory") or "").encode("utf-8")).hexdigest() == sha):
             return a["id"]
-    raise RuntimeError("存進封存區後讀不回一樣的內容，已停止（原記憶沒有動）")
+    raise ShownError("存進封存區後讀不回一樣的內容，已停止（原記憶沒有動）")
 
 
 @mcp.tool()
@@ -1802,7 +1815,7 @@ def memory_update(memory_id: str, content: str, base_version: str, reason: str =
         md.update({"updated_by": me, "revision": int(md.get("revision") or 1) + 1})
         _st_update(memory_id, text, md)
         if (_find_memory(memory_id).get("memory") or "") != text:
-            raise RuntimeError(f"改完讀回內容不一致；舊版在封存區 {archive_id}，請用 memory_history 核對")
+            raise ShownError(f"改完讀回內容不一致；舊版在封存區 {archive_id}，請用 memory_history 核對")
     return {"changed": True, "id": memory_id, "by": me, "version": _version(text), "archive_id": archive_id,
             "week_count": _wlog("update", md.get("type"), md.get("project"), memory_id, len(body), sess)}
 
@@ -1826,7 +1839,7 @@ def memory_delete(memory_id: str, reason: str, base_version: str, session: str =
         trash_id = _archive(m, "memory_trash", why, me)
         _st_delete(memory_id)
         if any(x.get("id") == memory_id for x in _list_all()):
-            raise RuntimeError(f"已存進封存區（{trash_id}），但原記憶還在；請重試或告訴使用者")
+            raise ShownError(f"已存進封存區（{trash_id}），但原記憶還在；請重試或告訴使用者")
     md = m.get("metadata") or {}
     return {"deleted": memory_id, "trash_id": trash_id, "by": me, "reason": why,
             "restore": f'memory_restore(trash_id="{trash_id}")',
@@ -1866,7 +1879,7 @@ def memory_restore(trash_id: str, reason: str = "") -> dict:
         if am.get("restored_id"):
             raise ValueError(f"這筆已經還原過了（新 id {am['restored_id']}，{am.get('restored_by')} 還原）")
         if hashlib.sha256((a.get("memory") or "").encode("utf-8")).hexdigest() != am.get("sha256"):
-            raise RuntimeError("封存內容和當時的指紋對不上，不還原；請告訴使用者")
+            raise ShownError("封存內容和當時的指紋對不上，不還原；請告訴使用者")
         snap = _snap(a)
         md = dict(snap.get("metadata") or {})
         if md.get("type") == "status" and any(_match(m, project=md.get("project"), type="status") for m in _list_all()):
@@ -1876,7 +1889,7 @@ def memory_restore(trash_id: str, reason: str = "") -> dict:
         _st_add(_uid_for(md.get("type")), snap.get("agent_id") or me, snap.get("memory") or "", md)
         back = [m for m in _list_all() if (m.get("metadata") or {}).get("restored_from") == trash_id]
         if len(back) != 1 or (back[0].get("memory") or "") != (snap.get("memory") or ""):
-            raise RuntimeError("還原後讀回不一致，請用 memory_list 核對並告訴使用者")
+            raise ShownError("還原後讀回不一致，請用 memory_list 核對並告訴使用者")
         am.update({"restored_id": back[0]["id"], "restored_by": me, "restored_at": _now_tw(),
                    "restore_reason": (reason or "").strip()[:300]})
         _st_update(trash_id, a.get("memory") or "", am)
@@ -2003,10 +2016,10 @@ def _archive_msg(m: dict) -> str:
         _st_add(MSG_ARCHIVE_UID, m.get("agent_id") or None, m.get("memory") or "", md)  # 舊留言沒作者就不帶
         ok = next((a for a in _archived_copies(oid) if same(a)), None)
         if ok is None:
-            raise RuntimeError("副本讀回跟原留言對不上，原留言沒刪")
+            raise ShownError("副本讀回跟原留言對不上，原留言沒刪")
     _st_delete(oid)
     if STORE.get(oid):
-        raise RuntimeError("刪了原留言但還讀得到")
+        raise ShownError("刪了原留言但還讀得到")
     return ok["id"]
 
 
@@ -2845,6 +2858,19 @@ _BOOT = secrets.token_hex(4)
 _REV_WRITE_PATHS = ("/board/send", "/board/upload", "/board/promote", "/board/rollback", "/board/api/avatar",
                     "/board/preview/vote", "/board/preview/close", "/board/preview/recall", "/board/api/usage/refresh",
                     "/board/api/usage/settings")
+def _same_origin(request, secure: bool) -> bool:
+    """POST 的 Origin 是不是公告欄自己：要有、要是 http／https、主機（含埠）要跟 Host 一樣；
+    走 HTTPS 反向代理（X-Forwarded-Proto: https）時 Origin 也要是 https。"""
+    origin = request.headers.get("origin", "")
+    host = request.headers.get("host", "")
+    if not origin or not host or origin == "null":
+        return False
+    parts = urllib.parse.urlsplit(origin)
+    if parts.scheme not in ("http", "https") or (secure and parts.scheme != "https"):
+        return False
+    return parts.netloc.lower() == host.lower() and not parts.path.strip("/")
+
+
 _REV_WRITE_PREFIXES = ("/board/api/review/", "/board/api/memory/", "/board/api/experience/", "/board/api/project/")
 _REV_META = re.compile(r'<meta name="(?:board|memory|release|monitor|usage)-revision" content="(\d+)"')
 _REV_GUARD_JS = """<script>(function(){var T=%s,F=window.fetch;
@@ -3344,7 +3370,7 @@ def _project_pingpong(project: str, on) -> dict:
         _st_update(m["id"], text, md)
         back = _find_memory(m["id"])
         if _pingpong(back.get("metadata") or {}) is not on or (back.get("memory") or "") != text:
-            raise RuntimeError("寫完讀回對不上，請重新整理再試")
+            raise ShownError("寫完讀回對不上，請重新整理再試")
     return {"project": p, "pingpong": on}
 
 
@@ -3372,7 +3398,7 @@ def _project_priority(project: str, priority) -> dict:
         _st_update(m["id"], text, md)
         back = _find_memory(m["id"])
         if _priority(back.get("metadata") or {}) != priority or (back.get("memory") or "") != text:
-            raise RuntimeError("寫完讀回對不上，請重新整理再試")
+            raise ShownError("寫完讀回對不上，請重新整理再試")
     return {"project": p, "priority": priority}
 
 
@@ -3420,7 +3446,7 @@ def _set_avatar(who, file) -> dict:
         os.replace(path + ".tmp", path)
         back = _avatars()
     if back.get(who, "") != fid:
-        raise RuntimeError("寫完讀回對不上，請重新整理再試")
+        raise ShownError("寫完讀回對不上，請重新整理再試")
     return {"avatars": back}
 
 
@@ -3460,7 +3486,7 @@ def _memory_footnote(mid: str, text: str) -> dict:
             archive_id = _archive(m, "memory_revision", "使用者追加補充（公告欄）", "user")
             _st_update(mid, new, dict(md, updated_by="user", revision=int(md.get("revision") or 1) + 1))
             if (_find_memory(mid).get("memory") or "") != new:
-                raise RuntimeError(f"加完讀回內容不一致；舊版在封存區 {archive_id}")
+                raise ShownError(f"加完讀回內容不一致；舊版在封存區 {archive_id}")
     except Exception as e:
         _review_log("footnotes", {"act": "add", "id": mid, "ok": False, "err": str(e)[:120]})
         raise
@@ -3567,7 +3593,7 @@ def _experience_footnote(record_id: str, text: str) -> dict:
         except (ValueError, KeyError, RuntimeError) as e:
             raise ValueError(_exp_error(e)) from None
         if (out.get("content") or "") != new:
-            raise RuntimeError("加完讀回內容不一致；舊版在經歷歷史裡")
+            raise ShownError("加完讀回內容不一致；舊版在經歷歷史裡")
     except Exception as e:
         _review_log("footnotes", {"act": "exp-add", "id": record_id, "ok": False, "err": str(e)[:120]})
         raise
@@ -3703,7 +3729,13 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
                 raise ValueError(f"清單裡有看不懂的步驟 {kind!r}")
     except Exception as e:
         left = _review_revert(done)
-        msg = "這筆剛被改過，請重新整理再決定" if "已被改過" in str(e) else str(e)[:300]
+        if "已被改過" in str(e):
+            msg = "這筆剛被改過，請重新整理再決定"
+        elif _shown(e):
+            msg = str(e)[:300]
+        else:  # 儲存層或程式的錯誤原文不給網頁看，細節進伺服器紀錄
+            print(f"[審核] 照做出錯：{type(e).__name__}: {e}", flush=True)
+            msg = "照做時出錯了，請看伺服器紀錄"
         raise ValueError(msg + (f"（前面做過的沒有全部退回：{'；'.join(left)}）" if left else "")) from None
     return done
 
@@ -4028,6 +4060,8 @@ async def board_app(scope, receive, send):
         resp.delete_cookie(COOKIE, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "POST" and path == "/board/login":
+        if request.headers.get("origin") and not _same_origin(request, secure):
+            return await Response("bad origin", status_code=403)(scope, receive, send)  # 別站代送的登入表單（登入 CSRF）
         form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
         login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""))
         if login_ok is None:
@@ -4051,6 +4085,10 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path in ("/board", "/board/legacy"):
             return await HTMLResponse(_login_page(), status_code=200, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await Response("需要登入", status_code=401)(scope, receive, send)
+    if request.method == "POST" and not _same_origin(request, secure):
+        # 登入後所有會改東西的 POST（cookie 或瀏覽器記住的 Basic 認證都會自動帶上）一律要帶 Origin，
+        # 而且要跟自己的網址一樣；別站的頁面、沒帶 Origin 的表單都擋下（防跨站偽造請求）
+        return await Response("bad origin", status_code=403)(scope, receive, send)
     if request.method == "POST" and path == "/board/preview/password":
         if not _board_auth.available():
             return await Response("credential storage not configured", status_code=409)(scope, receive, send)
@@ -4070,10 +4108,6 @@ async def board_app(scope, receive, send):
         return await HTMLResponse(_preview_password_page(), headers={"Cache-Control": "no-store"})(scope, receive, send)
     wants_json = "application/json" in request.headers.get("accept", "")
     try:
-        if request.method == "POST":
-            origin = request.headers.get("origin")
-            if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
-                return await Response("bad origin", status_code=403)(scope, receive, send)
         if request.method == "POST" and BOARD_REV_CHECK and (path in _REV_WRITE_PATHS or path.startswith(_REV_WRITE_PREFIXES)):
             token = request.headers.get("x-board-rev", "")
             form_post = "application/x-www-form-urlencoded" in request.headers.get("content-type", "")
@@ -4301,10 +4335,15 @@ async def board_app(scope, receive, send):
             if page is None:
                 return await Response("還沒有額度頁" + ("預覽版" if which == "preview" else "正式版"), status_code=404)(scope, receive, send)
             return await HTMLResponse(_rev_guard(page, which), headers={"Cache-Control": "no-store"})(scope, receive, send)
-    except Exception as e:  # 顯示給使用者看的錯誤，不含金鑰
+    except Exception as e:
+        if _shown(e):  # 輸入不對、找不到、讀回不一致：後端自己寫的白話訊息，照給
+            msg = str(e)
+        else:  # 沒預期的錯誤可能帶連線字串、路徑、內部欄位，不給網頁看
+            print(f"[board] {request.method} {path} 出錯：{type(e).__name__}: {e}", flush=True)
+            msg = "出錯了，請看伺服器紀錄"
         if wants_json or request.method == "POST":
-            return await JSONResponse({"error": str(e)}, status_code=400)(scope, receive, send)
-        return await PlainTextResponse(f"出錯了：{e}", status_code=400)(scope, receive, send)
+            return await JSONResponse({"error": msg}, status_code=400)(scope, receive, send)
+        return await PlainTextResponse(msg if msg.startswith("出錯了") else f"出錯了：{msg}", status_code=400)(scope, receive, send)
     return await Response("not found", status_code=404)(scope, receive, send)
 
 
@@ -4389,19 +4428,49 @@ async def _store_ping():
 
 SECURITY_HEADERS = (
     (b"x-content-type-options", b"nosniff"),          # 附件、錯誤訊息不會被瀏覽器猜成 HTML
-    (b"x-frame-options", b"DENY"),                    # 公告欄不給別的頁面用框架嵌入（防點擊劫持）
-    (b"content-security-policy", b"frame-ancestors 'none'"),
+    (b"x-frame-options", b"SAMEORIGIN"),              # 只准自己的頁面用框架嵌入（預覽比對要用），別站不行（防點擊劫持）
+    (b"content-security-policy", b"frame-ancestors 'self'; object-src 'none'"),
     (b"referrer-policy", b"same-origin"),
 )
+# 網頁另外限定只跑「這次回應發的通行碼」的腳本和本站的腳本檔：就算有人塞進一段 <script>，沒有通行碼也不會跑
+_HTML_CSP = "script-src 'nonce-{n}' 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+_SCRIPT_TAG = re.compile(rb"<script(?=[\s>])", re.I)
+_HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不加通行碼（照常送出，只帶一般的安全標頭）
 
 
 def _with_security_headers(send):
+    state = {"start": None, "chunks": []}
+
+    def _add(headers, extra):
+        have = {k.lower() for k, _ in headers}
+        return headers + [(k, v) for k, v in extra if k not in have]
+
     async def wrapped(message):
         if message["type"] == "http.response.start":
             headers = list(message.get("headers") or [])
-            have = {k.lower() for k, _ in headers}
-            headers += [(k, v) for k, v in SECURITY_HEADERS if k not in have]
-            message = {**message, "headers": headers}
+            ctype = next((v for k, v in headers if k.lower() == b"content-type"), b"")
+            if ctype.split(b";")[0].strip().lower() == b"text/html":
+                state["start"] = {**message, "headers": headers}  # 先收齊整頁，才能幫每個 <script> 加通行碼
+                return
+            await send({**message, "headers": _add(headers, SECURITY_HEADERS)})
+            return
+        if message["type"] == "http.response.body" and state["start"] is not None:
+            state["chunks"].append(message.get("body", b""))
+            if message.get("more_body") and sum(map(len, state["chunks"])) <= _HTML_BUFFER_MAX:
+                return
+            start, body = state["start"], b"".join(state["chunks"])
+            state["start"], state["chunks"] = None, []
+            headers = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
+            extra = SECURITY_HEADERS
+            if not message.get("more_body"):  # 整頁收齊才改內容；太大的頁面原樣送
+                nonce = secrets.token_urlsafe(18)
+                body = _SCRIPT_TAG.sub(b'<script nonce="' + nonce.encode() + b'"', body)
+                csp = _HTML_CSP.format(n=nonce).encode()
+                extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
+                headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "headers": _add(headers, extra)})
+            await send({**message, "body": body})
+            return
         await send(message)
     return wrapped
 
@@ -4436,10 +4505,15 @@ class AuthMiddleware:
             return await board_app(scope, receive, send)
         if scope["path"] == "/health":
             store_ok, note = await _store_ping()
-            body = {"ok": True, "agents": sorted(set(TOKENS.values())), "store": STORE.name, "store_ok": store_ok,
-                    "list_cache": _list_cache_stats(), "tool_threads": _tool_pool_stats()}
-            if note:
-                body["store_note"] = note
+            body = {"ok": True, "store_ok": store_ok}
+            # 身分清單、儲存層種類、快取與執行緒數字只給帶有效權杖的人看（逐把常數時間比對）；
+            # 不帶權杖的探測（監控、外人）只知道活著沒，省得外人知道有哪些 AI、用什麼儲存層
+            h_auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+            if _agent_for(h_auth):
+                body.update({"store": STORE.name, "agents": sorted(set(TOKENS.values())),
+                             "list_cache": _list_cache_stats(), "tool_threads": _tool_pool_stats()})
+                if note:
+                    body["store_note"] = note
             return await JSONResponse(body)(scope, receive, send)
         auth = dict(scope["headers"]).get(b"authorization", b"").decode()
         agent = _agent_for(auth)

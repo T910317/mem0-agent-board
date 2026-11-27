@@ -55,7 +55,7 @@ def test_health_flood_does_not_delay_authenticated_mcp_ping(monkeypatch):
 
 @pytest.mark.parametrize("store_name", ["mem0", "pg"])
 def test_health_shares_inflight_probe_then_probes_again(monkeypatch, store_name):
-    replies = iter([True, False])
+    replies = iter([True, False, True, True])
     calls = []
     gate = threading.Event()
 
@@ -77,14 +77,20 @@ def test_health_shares_inflight_probe_then_probes_again(monkeypatch, store_name)
             assert len(calls) == 1
             for r in first:
                 body = r.json()
-                assert r.status_code == 200 and body["ok"] is True and body["store"] == store_name
-                assert body["store_ok"] is True and body["agents"] == sorted(set(server.TOKENS.values()))
+                assert r.status_code == 200 and body["ok"] is True and "store" not in body  # 不帶權杖不說用哪種儲存層
+                assert body["store_ok"] is True and "agents" not in body  # 不帶權杖不列身分
             assert first[0].headers["x-content-type-options"] == "nosniff"
             # 上一次探測結束後，下一個請求重新探測，失敗照實回報
             again = (await client.get("/health")).json()
             assert again["store_ok"] is False and len(calls) == 2
             assert all(ident != threading.get_ident() for ident in calls)
             assert (await client.get("/mcp")).status_code == 401
+            # 帶錯的權杖也不列身分；帶有效權杖才列
+            bad = (await client.get("/health", headers={"Authorization": "Bearer wrong-token"})).json()
+            assert bad["ok"] is True and "agents" not in bad
+            tok = next(iter(server.TOKENS))
+            good = (await client.get("/health", headers={"Authorization": "Bearer " + tok})).json()
+            assert good["agents"] == sorted(set(server.TOKENS.values())) and good["store"] == store_name
 
     asyncio.run(run())
 
@@ -105,7 +111,8 @@ def test_health_times_out_without_piling_up(monkeypatch):
         app = server.AuthMiddleware(ping_app)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             try:
-                results = await asyncio.gather(*[client.get("/health") for _ in range(16)])
+                tok = next(iter(server.TOKENS))  # 逾時說明只給帶權杖的人看
+                results = await asyncio.gather(*[client.get("/health", headers={"Authorization": "Bearer " + tok}) for _ in range(16)])
                 assert all(r.json()["store_ok"] is False and "store_note" in r.json() for r in results)
                 assert len(calls) == 1
             finally:
