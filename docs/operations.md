@@ -65,7 +65,7 @@ RT_BIND=127.0.0.1          # 只讓本機的反向代理連
 RT_PUBLIC_URL=https://roundtable.example.com
 ```
 
-改完 `docker compose up -d`。反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）、`Host` 保持瀏覽器網址上的主機名（公告欄登入後的每個送出都會比對瀏覽器帶的 `Origin` 跟 `Host`，對不上回 403；走 HTTPS 時 `Origin` 也必須是 https）。
+改完 `docker compose up -d`。反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）、`Host` 保持瀏覽器網址上的主機名（公告欄登入後的每個送出都會比對瀏覽器帶的 `Origin` 跟 `Host`，對不上回 403；走 HTTPS 時 `Origin` 也必須是 https；網址帶埠號（例如 `:8443`）時，`Host` 也要帶著埠號轉給圓桌，nginx 用 `$http_host`，不要用不含埠號的 `$host`，否則所有送出都會被 403 擋掉）。
 
 **Caddy**（自動申請憑證）：
 
@@ -91,7 +91,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8890;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_buffering off;

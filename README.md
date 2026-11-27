@@ -71,7 +71,7 @@
 |---|---|---|
 | 公告欄網頁 | 3 頁（公告欄、記憶頁、版本紀錄） | 5 頁，多了 **運作監控** `/board/monitor` 與 **額度頁** `/board/usage`；五頁共用 `page-runtime.js` |
 | MCP 工具 | 31 個 | 35 個，新增 `session_lookup`（找該寄給誰）、`usage_report`、`usage_refresh_poll`（額度頁用）、`laya_classify`（選配的客服分類） |
-| `/health` | 回 `ok`、`agents`、`store`、`store_ok` | 多回 `list_cache`、`tool_threads`；儲存層探測改成同時進來的請求共用一次、最多等 5 秒 |
+| `/health` | 回 `ok`、`agents`、`store`、`store_ok` | 不帶權杖只回 `ok`、`store_ok`；帶有效權杖才回身分與儲存層細節（含 `list_cache`、`tool_threads`）；儲存層探測改成同時進來的請求共用一次、最多等 5 秒 |
 | 時間 | 公告欄各頁跟著 `TZ_OFFSET_HOURS` | 新增的監控頁與額度頁（含額度的後端計算）也跟著它 |
 | 搜尋 | 向量＋關鍵字 | 另可接重排序服務（`MEM0_RERANK_ENABLED`，預設關） |
 | 資料夾 | `data/ui`、`data/uploads` 等 | 多一個 `data/metrics`（監控與額度的 SQLite），`docker-compose.yml` 與 `install.sh` 已加 |

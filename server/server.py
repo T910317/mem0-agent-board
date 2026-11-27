@@ -2170,8 +2170,8 @@ def _board_html() -> str:
         ts = m.get("updated_at") or m.get("created_at")
         text = CLAIM_PREFIX.sub("", m.get("memory") or "")
         cl.append(f'<li class="claim{" old" if old else ""}"><div class="ct"><b class="tg">{esc(md.get("target") or "?")}</b>'
-                  f'{badge(m.get("agent_id") or "?")}<span class="when" title="{_tw(ts)}">'
-                  f'{_rel(ts)}{"．已過期" if old else ""}</span></div><div class="cs">{_rich(text)}</div></li>')
+                  f'{badge(m.get("agent_id") or "?")}<span class="when" title="{html.escape(_tw(ts))}">'
+                  f'{html.escape(_rel(ts))}{"．已過期" if old else ""}</span></div><div class="cs">{_rich(text)}</div></li>')
     rows, last_day = [], None
     for m in msgs:
         md = m.get("metadata") or {}
@@ -2194,7 +2194,7 @@ def _board_html() -> str:
         rows.append(f'<article class="{cls}" data-from="{esc(sender)}" data-to="{esc(md.get("to", ""))}">'
                     f'<div class="av w-{_who(sender)}">{esc(sender[:1].upper())}</div><div class="mc">'
                     f'<div class="line">{badge(sender)}<span class="arrow">→</span>{badge(md.get("to", "?"))}'
-                    f'<span class="when" title="{_tw(m.get("created_at"))}">{_rel(m.get("created_at"))}</span></div>'
+                    f'<span class="when" title="{html.escape(_tw(m.get("created_at")))}">{html.escape(_rel(m.get("created_at")))}</span></div>'
                     f'<h3>{_rich(md.get("subject") or "")}</h3>{body}{ref}<div class="tags">{tags}</div></div></article>')
     chips = '<button class="chip on" data-f="">全部</button>' + "".join(
         f'<button class="chip" data-f="{esc(a)}">{esc(a)}</button>' for a in agents)
@@ -3098,7 +3098,7 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
             f'<article class="mem t-{t}" {mid_attr}data-type="{t}" data-agent="{esc(who)}" data-project="{esc(proj)}" data-ts="{epoch}" '
             f'data-text="{esc((text + " " + proj + " " + who).lower())}">{avatar}{content_open}{stamp}<div class="mh">'
             f'<span class="ty">{TYPE_LABEL[t]}</span><span class="who w-{_who(who)}">{esc(display_who if modern else who)}</span>'
-            f'<span class="tag">{esc(proj)}</span>{extra}<span class="when" title="{_tw(ts)}">{_rel(ts)}</span></div>'
+            f'<span class="tag">{esc(proj)}</span>{extra}<span class="when" title="{html.escape(_tw(ts))}">{html.escape(_rel(ts))}</span></div>'
             f'<div class="mt">{body_html}</div>{content_close}</article>')
     chips = "".join(
         f'<button type="button" class="tchip t-{t} on" data-t="{t}">{TYPE_LABEL[t]} <b>{counts[t]}</b></button>' for t in TYPE_ORDER)
@@ -3556,7 +3556,10 @@ def _exp_error(e: Exception) -> str:
         return "這一條剛被改過，請重新整理再補"
     if "too large" in s:
         return "這一條加起來太長了，沒辦法再補"
-    return s[:200]
+    if _shown(e):
+        return s[:200]
+    print(f"[經歷區] 出錯：{e!r}", flush=True)  # 儲存層或程式的原文不給網頁看，進伺服器紀錄
+    return "經歷區出錯了，請看伺服器紀錄"
 
 
 def _experience_browse() -> dict:
@@ -3668,7 +3671,11 @@ def _review_revert(steps: list) -> list:
             elif s["op"] == "exp_add":  # 經歷區沒有刪除；頁面在送出前先給 5 秒反悔，送出後就退不回來
                 raise ValueError(f"經歷區沒有刪除功能，{s.get('id')} 已經寫進去了；要更正請在經歷區分頁用補充")
         except Exception as e:
-            errs.append(str(e)[:200])
+            if _shown(e):
+                errs.append(str(e)[:200])
+            else:  # 儲存層或連線的錯誤原文不給網頁、不寫進狀態，細節進伺服器紀錄
+                print(f"[審核] 復原出錯：{e!r}", flush=True)
+                errs.append("有一步復原時出錯了，請看伺服器紀錄")
     return errs
 
 
@@ -4243,6 +4250,8 @@ async def board_app(scope, receive, send):
             try:
                 result = await run_in_threadpool(_as_user, _project_pingpong, str(form.get("project") or ""), form.get("on"))
             except LookupError as e:
+                if type(e) is not LookupError:  # KeyError 等子類原文不給看，交給最外層回固定一句
+                    raise
                 return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path in ("/board/api/project/priority", "/board/api/avatar"):
@@ -4258,6 +4267,8 @@ async def board_app(scope, receive, send):
             try:
                 result = await run_in_threadpool(_as_user, _project_priority, str(form.get("project") or ""), form.get("priority"))
             except LookupError as e:
+                if type(e) is not LookupError:
+                    raise
                 return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
         if request.method == "GET" and path == "/board/api/experience":
@@ -4499,7 +4510,12 @@ class AuthMiddleware:
             try:
                 result = await run_in_threadpool(_review_upload, agent, json.loads(body.decode("utf-8")))
             except Exception as e:
-                return await JSONResponse({"error": str(e)}, status_code=400)(scope, receive, send)
+                if _shown(e):
+                    msg = str(e)
+                else:  # 儲存層或程式的錯誤原文不給外面看，細節進伺服器紀錄
+                    print(f"[board] 審核上傳出錯：{e!r}", flush=True)
+                    msg = "出錯了，請看伺服器紀錄"
+                return await JSONResponse({"error": msg}, status_code=400)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
         if scope["path"] == "/board" or scope["path"].startswith("/board/"):
             return await board_app(scope, receive, send)

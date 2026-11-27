@@ -151,7 +151,7 @@ check() {
   tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
   kind=$(store_kind)
   docker compose ps --format '  {{.Service}}：{{.Status}}'
-  resp=$(curl -fsS -m 5 "http://127.0.0.1:$(port)/health" || true)
+  resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://127.0.0.1:$(port)/health" || true)
   if [ -n "$resp" ]; then say "✓ /health 正常"; else say "✗ /health 連不上"; ok=0; fi
   if printf '%s' "$resp" | grep -q "\"store\": *\"$kind\""; then say "✓ 儲存層是 $kind（跟 .env 的 RT_STORE 一致）"
   else say "✗ /health 回的儲存層跟 .env 的 RT_STORE=$kind 不一致（改過 .env 要 docker compose up -d roundtable）：${resp:0:200}"; ok=0; fi

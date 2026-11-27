@@ -129,7 +129,7 @@ Back up `.env` and `data/`. Put the server behind an HTTPS reverse proxy before 
 - `.env` holds every secret. Never commit or share it (it is git-ignored).
 - Without HTTPS, tokens and the board password travel in clear text.
 - `MEM0_API_KEY` is Mem0's admin key (only used with the optional Mem0 backend): keep it on the server, never give it to an agent.
-- `/health` is unauthenticated and lists identity names.
+- `/health` is unauthenticated, but without a valid token it only returns `ok` and `store_ok`; identity names and storage details are returned only to a request carrying a valid token.
 - Claims are a server-side registry, not an OS lock.
 - Run a single instance only (writes are serialized by an in-process lock).
 - Do not store secrets in memories or messages: the board shows everything.
