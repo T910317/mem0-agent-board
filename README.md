@@ -41,8 +41,8 @@
 |---|---|---|
 | MCP 工具 | **35 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 30 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表） |
 | 伺服器測試 | **29 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的 2 個 |
-| 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑 |
-| 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py` |
+| 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
+| 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py`；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
 | 安全測試 | **187 項通過** | `tests/` 下 7 個檔（防 XSS、請求大小上限、安全標頭、身分與權杖強化、轉送站安全、2.2.0 五項修補與其審查補強），`pytest` 逐檔跑：6＋2＋5＋4＋128＋31＋11。另有健康檢查並發測試 5 項，也通過 |
 | 轉送站測試 | **115 項通過** | `tests/test_relay.py`（直接 `python` 跑）；另 `tests/test_relay_errors_20261122.py` 9 項、`tests/test_rt_client_20261122.py`（客戶端）12 項，都通過 |
 | 搬資料工具測試 | **31 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
