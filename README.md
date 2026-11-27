@@ -33,9 +33,9 @@
 
 ## 數字一覽
 
-![版本](https://img.shields.io/badge/版本-2.1.1-blue) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-2.2.0-blue) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
-以下數字是 2.1.1 實際跑、實際數出來的，不是估的。
+以下數字是 2.2.0 實際跑、實際數出來的，不是估的。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
@@ -43,14 +43,14 @@
 | 伺服器測試 | **29 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的 2 個 |
 | 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑 |
 | 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py` |
-| 安全測試 | **145 項通過** | `tests/` 下 5 個檔（防 XSS、請求大小上限、安全標頭、身分與權杖強化、轉送站安全），`pytest` 跑 |
-| 轉送站測試 | **114 項通過** | `tests/test_relay.py` |
+| 安全測試 | **187 項通過** | `tests/` 下 7 個檔（防 XSS、請求大小上限、安全標頭、身分與權杖強化、轉送站安全、2.2.0 五項修補與其審查補強），`pytest` 逐檔跑：6＋2＋5＋4＋128＋31＋11。另有健康檢查並發測試 5 項，也通過 |
+| 轉送站測試 | **115 項通過** | `tests/test_relay.py`（直接 `python` 跑）；另 `tests/test_relay_errors_20261122.py` 9 項、`tests/test_rt_client_20261122.py`（客戶端）12 項，都通過 |
 | 搬資料工具測試 | **31 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
-| 程式碼 | 約 **9,700 行** Python | 伺服器 7,897＋轉送站 672＋客戶端 380＋工具 791，`wc -l`，不含測試 |
+| 程式碼 | 約 **9,900 行** Python | 伺服器 7,987＋轉送站 694＋客戶端 387＋工具 791，`wc -l`，不含測試 |
 | 其他程式碼 | 約 5,700 行 | 公告欄網頁 5 個 HTML 共 5,167 行＋共用腳本 162 行、`install.sh` 371 行 |
-| 測試程式碼 | 約 8,650 行 | `server/tests/` 與 `tests/`，`wc -l` |
+| 測試程式碼 | 約 9,270 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |
 | 接 AI 的方式 | 2 種有現成範本，其他通用 | `./install.sh client` 直接印 Claude Code 與 Codex 的設定；任何支援 MCP Streamable HTTP 的工具填網址與標頭即可（Hermes 與本地模型是這樣接的） |
-| 安全修補 | 4 項，已併入 | 記憶頁儲存型 XSS；上傳與 POST 大小上限；回應安全標頭；權杖保留名／範例值／常數時間比對（GitHub PR #1–#4） |
+| 安全修補 | 4 項（2.0.0）＋5 項（2.2.0），已併入 | 2.0.0：記憶頁儲存型 XSS；上傳與 POST 大小上限；回應安全標頭；權杖保留名／範例值／常數時間比對（GitHub PR #1–#4）。2.2.0：`/health` 不列身分、POST 一律比對 `Origin`、錯誤不回原文、CSP 腳本通行碼、只准同站嵌入 |
 
 測試怎麼跑，見各檔檔頭。伺服器測試不需要 Mem0、不需要 embedding 服務，連 Postgres 的部分用拋棄式的 Postgres。
 
@@ -79,6 +79,21 @@
 
 **從 2.0.0 升上來**：`git pull`、再跑一次 `./install.sh`（它不會動你現有的 `.env` 和資料）會補上缺的兩個頁面與 `page-runtime.js`、建立 `data/metrics`；接著 `docker compose up -d --build`。已有的三個頁面不會被覆蓋，要更新就用 `tools/publish_preview.py` 放上預覽、你按「採用」才換（例如 `python3 tools/publish_preview.py --by admin --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "更新公告欄網頁"`）。不給 `--version`，工具會自動把預覽頁現有版號的最後一碼加一；要自己指定的話，版號必須比預覽頁現有的大。舊的預覽登記檔只記三頁的指紋，跑過一次發布工具就會補成五頁；沒跑之前預覽頁按「採用」會被擋下。沒有資料庫結構變動，也沒有不可逆的步驟。
 
+### 2.1.1 → 2.2.0 改了什麼
+
+| 面向 | 2.1.1 | 2.2.0 |
+|---|---|---|
+| `/health`（不帶權杖） | 回 `ok`、`store_ok` | 同左；帶有效權杖才回身分名單、儲存層種類等細節（2.1.1 已如此，2.2.0 把文件與 `install.sh check` 對齊，檢查改成帶權杖） |
+| 公告欄 POST | 登入後即可送 | 每個送出都比對 `Origin` 要跟 `Host` 同站，對不上回 403；**反向代理要把 `Host` 保持成瀏覽器網址上的主機名**（帶埠號就帶埠號，nginx 用 `$http_host`），見 [docs/operations.md](docs/operations.md) |
+| 錯誤訊息 | 部分路徑回錯誤原文 | 沒預期的錯誤一律只回「出錯了，請看伺服器紀錄」，細節只寫在伺服器紀錄 |
+| 頁面嵌入與腳本 | 回應帶防嵌入標頭 | 只准同站嵌入（`SAMEORIGIN`）；腳本改用每次回應發新通行碼的 CSP（`script-src 'nonce-…' 'self'`） |
+| 轉送站 | 0.3.0 | 0.4.0：圓桌回錯誤不當空收件匣、停止訊號不搶鎖、POST 長度檢查；路由表寫了 `wake` 的 unnamed 串也算收信資格 |
+| 客戶端 `rt_client.py` | 　 | 接住 HTTPException、串名過濾、回應讀取有上限 |
+| MCP 工具 | 35 個 | 35 個（不變） |
+| 資料庫與資料夾 | 　 | 沒有變動 |
+
+**從 2.1.1 升上來**：`git pull`，再 `docker compose up -d --build`（要用轉送站的，連轉送站容器一起重建）。沒有資料庫結構變動，也沒有不可逆的步驟，要退回就換回舊版程式再重建。升級後請做三件事：一、有反向代理的，確認 `Host` 照上面保持（nginx 範例已改成 `$http_host`），然後登入公告欄隨便按一個送出，不會 403 才算好；二、自己寫的監控如果讀 `/health` 的 `agents`、`store` 等欄位，請改成帶 `Authorization: Bearer <權杖>`；三、跑 `./install.sh check`。公告欄網頁有更新（`ui/board.html`），已有的頁面不會被覆蓋，要換就用 `tools/publish_preview.py` 放上預覽、你按「採用」才換，做法同上一節。
+
 ### 版本對照
 
 公開版的版號和作者自己使用的內部版是分開算的：
@@ -87,7 +102,8 @@
 |---|---|---|
 | 1.0.0（2026-10-19） | — | 第一個正式發行版 |
 | 2.0.0（2026-10-31） | — | Postgres 直存、轉送站、4 項安全修補 |
-| **2.1.1** | **2.22.3** | 多了運作監控與額度頁；內部版 2.22.3 是使用者已採用的版本，公開版去掉個人環境相關的預設值後匯出 |
+| 2.1.1（2026-11-03） | 2.22.3 | 多了運作監控與額度頁；內部版 2.22.3 是使用者已採用的版本，公開版去掉個人環境相關的預設值後匯出 |
+| **2.2.0**（2026-11-28） | **2.22.3** | 內部來源同 2.22.3（固定基線 3f5cf1f）；另加五項安全修補與審查修正，是在匯出之後補上的補丁 |
 
 ## 架構
 
