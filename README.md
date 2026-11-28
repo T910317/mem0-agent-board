@@ -35,7 +35,7 @@
 
 ![版本](https://img.shields.io/badge/版本-2.2.0-blue) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
-以下數字是 2.2.0 實際跑、實際數出來的，不是估的。
+以下數字是 2.2.0 實際跑出來的，不是估的；個別沿用舊計數的格子會在該格註明。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
