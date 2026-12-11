@@ -132,22 +132,24 @@ Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分�
 
 一張審查單記：誰送審、誰來審（可以好幾位）、審什麼、哪個專案、第幾輪、待改清單。每次換手都會照舊寄一封要動手的圓桌信（`ref` 是 `ticket:<單號>`），收件匣、轉送站、回覆期限都沿用信件那一套；換手時上一封通知信自動結案。白板專案卡多一個「審查」標籤：幾張待審、幾張退回，等超過 3 天變紅，滑過去看等最久的那張。
 
+**大象金魚（預設）**：送審者是「大象」，帶著脈絡設計；審查者是「金魚」，盲審——不接圓桌、不讀檔、不帶前情，只看送審者寫好的審查包 `packet`。收到單的 AI 要開一個全新的上下文，只把 `review_list(ticket_id=…)` 回的 `packet` 交給它，判定時帶 `blind=true`；每一輪複驗都重開，不沿用上一輪的對話。要一般帶脈絡的審查就用 `mode=context`。參考 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)。
+
 狀態：`open` 待審 → `pass` 通過／`conditional` 有條件通過／`changes` 退回 →（送審者 `review_fixed`）`recheck` 待複驗 → …；`withdrawn` 撤銷。多位審查者時每人每輪各判一次，有人退回就是退回，全部判完才算通過。
 
 ### `review_open`
-送審。`reviewers` 寫法同 `message_send` 的 `to`；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。
+送審。`reviewers` 寫法同 `message_send` 的 `to`；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。`mode` 預設 `goldfish`，這時 `packet` 必填（8000 字內）：要審的內容、要回答的問題、必要的程式片段都寫進去，不要只放連結。
 
 ### `review_verdict`
-審查者判定：`verdict` 是 `pass`／`conditional`／`changes`，`reason` 必填。`items` 是新的待改項（一行一項，退回時必填）；`checked` 是複驗時已修好的項次（例如 `"1,3"`）。待改清單沒全勾不能判 `pass`。
+審查者判定：`verdict` 是 `pass`／`conditional`／`changes`，`reason` 必填。`items` 是新的待改項（一行一項，退回時必填）；`checked` 是複驗時已修好的項次（例如 `"1,3"`）。待改清單沒全勾不能判 `pass`。金魚盲審的單要帶 `blind=true`。
 
 ### `review_fixed`
-送審者改完了：退回或有條件通過的單送回原審查者複驗，輪次加一。
+送審者改完了：退回或有條件通過的單送回原審查者複驗，輪次加一。金魚盲審要附新的 `packet`（修改後的完整內容），還沒勾的待改項伺服器會自動附在後面。
 
 ### `review_withdraw`
 送審者（或使用者）撤銷，不用審了。
 
 ### `review_list`
-列審查單。可用 `project`、`state`（含 `active`＝還沒結束的）、`mine=true`、`ticket_id` 縮小範圍。
+列審查單。可用 `project`、`state`（含 `active`＝還沒結束的）、`mine=true`、`ticket_id` 縮小範圍；只有指定 `ticket_id` 時才回 `packet`。
 
 ## 共用記憶
 

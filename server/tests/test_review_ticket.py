@@ -127,15 +127,22 @@ who("claude-laptop")
 S.project_set_status("mem0", "名稱：Mem0\n現在：做審查單", "implementing")
 
 # 送審
-t = S.review_open("codex-laptop", "審 relay 看門狗", target="PR #9", project="mem0", body="看一下逾時", session="b-ticket")
+check("金魚盲審（預設）沒附 packet 擋下", raises(ValueError, S.review_open, "codex-laptop", "x", "", "mem0", "", "b-ticket"))
+check("mode 亂寫擋下", raises(ValueError, S.review_open, "codex-laptop", "x", "", "mem0", "", "", "blind", "p"))
+t = S.review_open("codex-laptop", "審 relay 看門狗", target="PR #9", project="mem0", body="看一下逾時", session="b-ticket",
+                  packet="看門狗設計：佇列有信超過 15 分鐘沒人領就寄警報。問題：會不會重複寄？")
 tid = t["id"]
+check("預設是金魚盲審", t["mode"] == "goldfish" and t["mode_label"] == "金魚盲審")
 check("送審後狀態是待審、第 1 輪", t["state"] == "open" and t["round"] == 1 and t["state_label"] == "待審")
 check("送審者記串名", t["author"] == "claude-laptop:b-ticket")
 m1 = msgs_ref(tid)
 check("送審會寄一封要動手的信給審查者，ref 指向單號", len(m1) == 1 and m1[0]["metadata"]["to"] == "codex-laptop"
       and m1[0]["metadata"]["needs_action"] == "yes")
-check("不能自己審自己", raises(ValueError, S.review_open, "claude-laptop", "x", "", "mem0", "", ""))
-check("title 太長擋下", raises(ValueError, S.review_open, "codex-laptop", "長" * 61, "", "mem0", "", ""))
+check("送審信寫明金魚規則", "全新的上下文" in m1[0]["metadata"]["body"])
+check("單張查詢帶 packet", "重複寄" in S.review_list(ticket_id=tid)[0]["packet"])
+check("列表不帶 packet（只在單張查詢給）", "packet" not in S.review_list(project="mem0")[0])
+check("不能自己審自己", raises(ValueError, S.review_open, "claude-laptop", "x", "", "mem0", "", "", "context"))
+check("title 太長擋下", raises(ValueError, S.review_open, "codex-laptop", "長" * 61, "", "mem0", "", "", "context"))
 check("白板專案卡顯示 1 張待審", (card("mem0")["reviews"] or {}).get("open") == 1)
 check("記憶頁不列審查單", "[審查單]" not in str(S._memory_html(data_only=True)))
 
@@ -145,7 +152,8 @@ who("codex-laptop")
 check("判定沒寫理由擋下", raises(ValueError, S.review_verdict, tid, "pass", " ", "", "", ""))
 check("verdict 亂寫擋下", raises(ValueError, S.review_verdict, tid, "maybe", "x", "", "", ""))
 check("退回沒列待改清單擋下", raises(ValueError, S.review_verdict, tid, "changes", "不行", "", "", ""))
-t = S.review_verdict(tid, "changes", "逾時沒處理", "1. 加逾時\n- 補測試", "", "")
+check("金魚單沒帶 blind=true 擋下", raises(ValueError, S.review_verdict, tid, "changes", "x", "加逾時", "", ""))
+t = S.review_verdict(tid, "changes", "逾時沒處理", "1. 加逾時\n- 補測試", "", "", True)
 check("退回後狀態是退回，清單兩項都沒勾", t["state"] == "changes" and t["open_items"] == 2 and t["waiting_on"] == ["claude-laptop:b-ticket"])
 check("送審信已結案、判定信寄回送審者那一串", S._closed(S._find_message(m1[0]["id"])) is not None
       and msgs_ref(tid)[-1]["metadata"]["to"] == "claude-laptop:b-ticket")
@@ -154,24 +162,28 @@ check("審查者不能標改好了", raises(ValueError, S.review_fixed, tid, "",
 
 # 改好了 → 自動請原審查者複驗
 who("claude-laptop")
-t = S.review_fixed(tid, "兩項都改了", "b-ticket")
+check("金魚單複驗沒附新 packet 擋下", raises(ValueError, S.review_fixed, tid, "兩項都改了", "b-ticket"))
+t = S.review_fixed(tid, "兩項都改了", "b-ticket", "看門狗第二版：加了 6 小時冷卻。")
+pk = S.review_list(ticket_id=tid)[0]["packet"]
+check("複驗 packet 換成新版並自動附上沒勾的待改項", "第二版" in pk and "看門狗設計" not in pk and "1. 加逾時" in pk and "2. 補測試" in pk)
+check("複驗信提醒這輪也要重開", "不沿用上一輪" in msgs_ref(tid)[-1]["metadata"]["body"])
 check("改好了後進入待複驗、第 2 輪", t["state"] == "recheck" and t["round"] == 2)
 check("複驗信自動寄給原審查者", msgs_ref(tid)[-1]["metadata"]["to"] == "codex-laptop" and "複驗" in msgs_ref(tid)[-1]["metadata"]["subject"])
 who("codex-laptop")
 check("清單沒勾完不能判通過", raises(ValueError, S.review_verdict, tid, "pass", "ok", "", "1", ""))
 check("勾不存在的項次擋下", raises(ValueError, S.review_verdict, tid, "pass", "ok", "", "1,9", ""))
 check("通過時不能再加待改項", raises(ValueError, S.review_verdict, tid, "pass", "ok", "再加一項", "1,2", ""))
-t = S.review_verdict(tid, "pass", "都修好了", "", "1,2", "")
+t = S.review_verdict(tid, "pass", "都修好了", "", "1,2", "", True)
 check("全勾後通過", t["state"] == "pass" and t["open_items"] == 0)
 check("通過的單不在白板審查欄", card("mem0")["reviews"] is None)
 check("通過後不能撤銷", raises(ValueError, S.review_withdraw, tid, "x", ""))
 
 # 多位審查者：有人有條件，全判完才算；有條件可再送複驗
 who("claude-laptop")
-t2 = S.review_open("codex-laptop,hermes-gamma", "審 UI", "", "mem0", "", "")["id"]
+t2 = S.review_open("codex-laptop,hermes-gamma", "審 UI", "", "mem0", "", "", "context")["id"]
 who("codex-laptop")
 t = S.review_verdict(t2, "pass", "ok", "", "", "")
-check("一位判完另一位還沒：仍待審、等另一位", t["state"] == "open" and t["waiting_on"] == ["hermes-gamma"])
+check("帶脈絡審不用 blind；一位判完另一位還沒：仍待審、等另一位", t["state"] == "open" and t["waiting_on"] == ["hermes-gamma"])
 who("hermes-gamma")
 t = S.review_verdict(t2, "conditional", "顏色要改", "按鈕顏色", "", "")
 check("全判完有人有條件＝有條件通過", t["state"] == "conditional" and t["open_items"] == 1)

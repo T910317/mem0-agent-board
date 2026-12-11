@@ -1304,6 +1304,13 @@ TICKET_STATES = {"open": "待審", "recheck": "待複驗", "pass": "通過", "co
 TICKET_WAITING = ("open", "recheck")  # 等審查者
 TICKET_VERDICTS = ("pass", "conditional", "changes")
 TICKET_ITEMS_MAX = 30
+# 大象金魚（使用者 2026-12-10 決策；參考 google/elephant-goldfish-model）：送審者是大象，帶著脈絡設計；
+# 審查者是金魚，盲審——不調用圓桌、不讀檔、不帶前情，只依送審者給的「審查包」（packet）判斷。預設就是金魚模式。
+# 收到單的 AI 要開一個全新的上下文，只把 packet 給它；每一輪複驗也都重開，不沿用上一輪的對話。
+TICKET_MODES = {"goldfish": "金魚盲審", "context": "帶脈絡審"}
+TICKET_PACKET_MAX = 8000
+GOLDFISH_RULE = ("金魚盲審：請開一個全新的上下文（不接圓桌、不讀檔、不帶任何前情），只把 review_list(ticket_id=…) "
+                 "回傳的 packet 原文交給它判斷；這一輪的判定結果再由你用 review_verdict(blind=true) 回報。")
 TICKET_LOG_MAX = 60
 
 
@@ -1354,7 +1361,8 @@ def _tk_view(m: dict, items: list | None = None) -> dict:
            "state": state, "state_label": TICKET_STATES.get(state, state), "round": rnd,
            "since": md.get("round_at") or "", "opened": md.get("opened_at") or "",
            "verdicts": verdicts, "items": todo, "open_items": sum(1 for x in todo if not x.get("done")),
-           "log": _tk_json(md, "log", [])[-10:], "last_message": md.get("last_msg") or ""}
+           "log": _tk_json(md, "log", [])[-10:], "last_message": md.get("last_msg") or "",
+           "mode": md.get("mode") or "context", "mode_label": TICKET_MODES.get(md.get("mode") or "context")}
     if state in TICKET_WAITING:
         out["waiting_on"] = [r for r in reviewers if r not in verdicts]
         if items is not None and md.get("last_msg"):  # 審查者按過已讀＝審查中
@@ -1416,7 +1424,35 @@ def _tk_parse_items(text: str) -> list:
     return out
 
 
-def _review_open(me: str, reviewers: str, title: str, target: str, project: str, body: str, session: str) -> dict:
+def _tk_mode(mode: str) -> str:
+    v = (mode or "goldfish").strip().lower()
+    if v not in TICKET_MODES:
+        raise ValueError("mode 只能是 goldfish（金魚盲審，預設）或 context（帶脈絡審）")
+    return v
+
+
+def _tk_packet(packet: str, mode: str, what: str) -> str:
+    if mode != "goldfish":
+        return _clean(packet, "packet", TICKET_PACKET_MAX) if (packet or "").strip() else ""
+    if not (packet or "").strip():
+        raise ValueError(f"金魚盲審要附審查包 packet（{what}）：審查者看不到圓桌和檔案，"
+                         "要審的內容、要回答的問題都得寫在裡面；不需要盲審請改 mode=context")
+    return _clean(packet, "packet", TICKET_PACKET_MAX)
+
+
+def _tk_packet_view(md: dict) -> str:
+    """給金魚的完整審查包：送審者這一輪的 packet，加上還沒勾的待改項（複驗時金魚才知道要核對什麼）。"""
+    pk = md.get("packet") or ""
+    left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
+    if left:
+        pk += "\n\n【上一輪留下的待改項，請逐項核對是否已修好】\n" + "\n".join(left)
+    return pk
+
+
+def _review_open(me: str, reviewers: str, title: str, target: str, project: str, body: str, session: str,
+                 mode: str = "goldfish", packet: str = "") -> dict:
+    mode = _tk_mode(mode)
+    pk = _tk_packet(packet, mode, "送審")
     fs = _label(session)
     author = me + (f":{fs}" if fs else "")
     revs = _tos((reviewers or "").lower())
@@ -1431,21 +1467,23 @@ def _review_open(me: str, reviewers: str, title: str, target: str, project: str,
         md = {"type": "ticket", "title": ttl, "author": author, "reviewers": ",".join(revs),
               "target": _clean(target, "target", 200) if (target or "").strip() else "", "project": _proj(project) if (project or "").strip() else "general",
               "state": "open", "round": "1", "opened_at": _tk_now(), "round_at": _tk_now(),
-              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": ""}
+              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk}
         row = _st_add(OPS_UID, me, f"[審查單] {author}→{md['reviewers']}｜{ttl}｜待審（第 1 輪）", md)
         tid = row.get("id") or next((r.get("id") for r in _items(row.get("raw") or {}) if r.get("id")), "")
         m = _find_ticket(tid)
         md = dict(m.get("metadata") or {})
         msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
-                         "\n".join(x for x in (f"標的：{md['target']}" if md["target"] else "", body or "",
+                         "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
+                                               f"標的：{md['target']}" if md["target"] else "", body or "",
                                                f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)") if x),
                          md, tid)
         md["last_msg"] = msg
-        _tk_write(m, md, {"by": author, "do": "open"})
+        _tk_write(m, md, {"by": author, "do": "open", "mode": mode})
         return _tk_view(_find_ticket(tid))
 
 
-def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: str, checked: str, session: str) -> dict:
+def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: str, checked: str, session: str,
+                    blind: bool = False) -> dict:
     v = (verdict or "").strip().lower()
     if v not in TICKET_VERDICTS:
         raise ValueError("verdict 只能是 pass（通過）、conditional（有條件通過）、changes（退回）")
@@ -1462,6 +1500,9 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
         who = next((r for r in _tos(md.get("reviewers")) if _tk_is(me, r)), None)
         if not who:
             raise ValueError("只有這張單指定的審查者能判定")
+        if (md.get("mode") or "context") == "goldfish" and not blind:
+            raise ValueError("這張是金魚盲審：判定要來自只看過 packet 的全新上下文，確認後帶 blind=true；"
+                             "如果你看過前情，請另開乾淨的上下文重審")
         todo = _tk_json(md, "items", [])
         nums = {int(x) for x in re.findall(r"\d+", checked or "")}
         bad = sorted(n for n in nums if not 1 <= n <= len(todo))
@@ -1501,11 +1542,12 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             _tk_close_msg(md.get("last_msg"), f"審查單已判定：{TICKET_STATES[state]}")
             md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
                                         "\n".join(lines), md, tid)
-        _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums)})
+        _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums),
+                          **({"blind": True} if blind else {})})
         return _tk_view(_find_ticket(tid))
 
 
-def _review_fixed(me: str, ticket_id: str, note: str, session: str) -> dict:
+def _review_fixed(me: str, ticket_id: str, note: str, session: str, packet: str = "") -> dict:
     fs = _label(session)
     by = me + (f":{fs}" if fs else "")
     with _write_lock:
@@ -1515,12 +1557,17 @@ def _review_fixed(me: str, ticket_id: str, note: str, session: str) -> dict:
             raise ValueError("只有送審者能標「改好了」")
         if md.get("state") not in ("changes", "conditional"):
             raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不是退回或有條件通過")
+        mode = md.get("mode") or "context"
+        pk = _tk_packet(packet, mode, "複驗要給修改後的完整內容，不能只寫「改好了」")
+        if pk or mode == "goldfish":
+            md["packet"] = pk
         md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
         tid = m["id"]
         left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
         _tk_close_msg(md.get("last_msg"), "作者已改好，進入複驗")
         md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
-                                    "\n".join(x for x in (_clean(note, "note", 1000) if (note or "").strip() else "",
+                                    "\n".join(x for x in (GOLDFISH_RULE + "（這一輪也要重開，不沿用上一輪的對話）" if mode == "goldfish" else "",
+                                                          _clean(note, "note", 1000) if (note or "").strip() else "",
                                                           ("待勾：\n" + "\n".join(left)) if left else "",
                                                           f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
                                     md, tid)
@@ -1567,27 +1614,31 @@ def _review_board(items: list) -> dict:
 
 @mcp.tool()
 def review_open(reviewers: str, title: str, target: str = "", project: str = "", body: str = "",
-                session: str = "") -> dict:
+                session: str = "", mode: str = "goldfish", packet: str = "") -> dict:
     """開一張審查單請別人審（A2A 審查單）。reviewers＝審查者（跟 message_send 的 to 同規則，好幾位逗號隔開）；
     title 一句話講審什麼（60 字內）；target＝標的（PR 網址、檔案路徑或信件編號）；body 是給審查者的說明。
     會自動寄一封要動手的信給審查者（ref="ticket:<單號>"），回覆期限／催促照一般信件規則。回傳審查單（含 id）。
+    mode 預設 goldfish（大象金魚：審查者盲審，不接圓桌、不讀檔、不帶前情），這時 packet 必填——把要審的內容、
+    要它回答的問題、必要的程式片段全部寫進去（8000 字內），不要只放連結或路徑。mode=context 才是一般帶脈絡的審查。
     Claude 的對話串請帶 session=串名。"""
-    return _review_open(current_agent.get(), reviewers, title, target, project, body, session)
+    return _review_open(current_agent.get(), reviewers, title, target, project, body, session, mode, packet)
 
 
 @mcp.tool()
 def review_verdict(ticket_id: str, verdict: str, reason: str, items: str = "", checked: str = "",
-                   session: str = "") -> dict:
+                   session: str = "", blind: bool = False) -> dict:
     """審查者判定一張審查單。verdict：pass 通過／conditional 有條件通過／changes 退回；reason 必填。
     items＝新增的待改項（一行一項；退回時必填，有條件通過時寫條件）。checked＝複驗時已修好的項次（例如 "1,3"）。
-    待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。"""
-    return _review_verdict(current_agent.get(), ticket_id, verdict, reason, items, checked, session)
+    待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。
+    金魚盲審的單要帶 blind=true，表示這個判定來自只看過 packet 的全新上下文（看過前情就另開乾淨的上下文重審）。"""
+    return _review_verdict(current_agent.get(), ticket_id, verdict, reason, items, checked, session, blind)
 
 
 @mcp.tool()
-def review_fixed(ticket_id: str, note: str = "", session: str = "") -> dict:
-    """送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。"""
-    return _review_fixed(current_agent.get(), ticket_id, note, session)
+def review_fixed(ticket_id: str, note: str = "", session: str = "", packet: str = "") -> dict:
+    """送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。
+    金魚盲審的單要附新的 packet（修改後的完整內容；還沒勾的待改項伺服器會自動附在後面），審查者每輪都重開上下文。"""
+    return _review_fixed(current_agent.get(), ticket_id, note, session, packet)
 
 
 @mcp.tool()
@@ -1599,10 +1650,12 @@ def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
 @mcp.tool()
 def review_list(project: str = "", state: str = "", mine: bool = False, ticket_id: str = "") -> list:
     """列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
-    可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄）。"""
+    可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
+    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。"""
     items = _list_all()
     if (ticket_id or "").strip():
-        return [_tk_view(_find_ticket(ticket_id, items), items)]
+        m = _find_ticket(ticket_id, items)
+        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {})}]
     me = current_agent.get()
     want = (state or "").strip().lower()
     out = []
