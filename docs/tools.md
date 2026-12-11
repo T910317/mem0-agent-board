@@ -128,6 +128,27 @@ Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分�
 把一則寫給你（或全體）的留言標記為已讀。Claude 的對話串請帶 session=串名，只標本串已讀、不影響別串；
 不帶 session 是舊行為（整個身分一起標已讀，會讓其他串也看不到）。
 
+## 審查單（送審、判定、退回、複驗）
+
+一張審查單記：誰送審、誰來審（可以好幾位）、審什麼、哪個專案、第幾輪、待改清單。每次換手都會照舊寄一封要動手的圓桌信（`ref` 是 `ticket:<單號>`），收件匣、轉送站、回覆期限都沿用信件那一套；換手時上一封通知信自動結案。白板專案卡多一個「審查」標籤：幾張待審、幾張退回，等超過 3 天變紅，滑過去看等最久的那張。
+
+狀態：`open` 待審 → `pass` 通過／`conditional` 有條件通過／`changes` 退回 →（送審者 `review_fixed`）`recheck` 待複驗 → …；`withdrawn` 撤銷。多位審查者時每人每輪各判一次，有人退回就是退回，全部判完才算通過。
+
+### `review_open`
+送審。`reviewers` 寫法同 `message_send` 的 `to`；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。
+
+### `review_verdict`
+審查者判定：`verdict` 是 `pass`／`conditional`／`changes`，`reason` 必填。`items` 是新的待改項（一行一項，退回時必填）；`checked` 是複驗時已修好的項次（例如 `"1,3"`）。待改清單沒全勾不能判 `pass`。
+
+### `review_fixed`
+送審者改完了：退回或有條件通過的單送回原審查者複驗，輪次加一。
+
+### `review_withdraw`
+送審者（或使用者）撤銷，不用審了。
+
+### `review_list`
+列審查單。可用 `project`、`state`（含 `active`＝還沒結束的）、`mine=true`、`ticket_id` 縮小範圍。
+
 ## 共用記憶
 
 ### `memory_add`

@@ -63,7 +63,7 @@ except Exception as _e:
 
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
 OPS_UID = "roundtable-ops"  # 交流層：留言、認領
-OPS_TYPES = ("message", "claim")
+OPS_TYPES = ("message", "claim", "ticket")
 TYPES_ADD = ("decision", "note")
 STAGES = ("planning", "implementing", "verifying", "done")
 TZ_HOURS = float(os.environ.get("TZ_OFFSET_HOURS", "8"))  # 所有顯示的時間都用這個時區（相對 UTC 幾小時）
@@ -1293,6 +1293,337 @@ _emb_cache: dict = {}
 EMB_CACHE_MAX = 2048  # 每個查詢句都會進快取；不設上限的話，一直換句子查就能把記憶體吃光
 
 
+# ── 審查單（A2A 方案 B）──
+# 送審、判定、退回、複驗變成正式狀態。一張審查單是交流層的一筆 type=ticket 記憶；每次要對方動手時，
+# 照舊寄一封普通圓桌信（ref="ticket:<單號>"），所以收件匣、轉送站門鈴、回覆期限／逾期升級都直接沿用信件那一套。
+# 狀態：open 待審 → pass 通過／conditional 有條件通過／changes 退回 → （作者 review_fixed）recheck 待複驗 → …；
+#       withdrawn 撤銷。退回／有條件時列待改清單，複驗時逐項勾，沒勾完不能判通過。
+# 多位審查者：每輪每人各判一次；有人退回就是退回，全部判完且沒有退回才算通過（有人有條件就是有條件通過）。
+TICKET_STATES = {"open": "待審", "recheck": "待複驗", "pass": "通過", "conditional": "有條件通過",
+                 "changes": "退回", "withdrawn": "撤銷"}
+TICKET_WAITING = ("open", "recheck")  # 等審查者
+TICKET_VERDICTS = ("pass", "conditional", "changes")
+TICKET_ITEMS_MAX = 30
+TICKET_LOG_MAX = 60
+
+
+def _tk_now() -> str:
+    return dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _tk_json(md: dict, key: str, default):
+    try:
+        v = json.loads(md.get(key) or "")
+        return v if isinstance(v, type(default)) else default
+    except Exception:
+        return default
+
+
+def _find_ticket(ticket_id: str, items=None) -> dict:
+    tid = (ticket_id or "").strip().lower()
+    if tid.startswith("ticket:"):
+        tid = tid[len("ticket:"):]
+    if not re.fullmatch(r"[0-9a-f-]{36}", tid):
+        raise ValueError("審查單編號格式不對（review_open 回傳的 id，或信件 ref 裡 ticket: 後面那段）")
+    for m in _list_all() if items is None else items:
+        if m.get("id") == tid and (m.get("metadata") or {}).get("type") == "ticket":
+            return m
+    raise ValueError("找不到這張審查單")
+
+
+def _tk_base(addr: str) -> str:
+    return _canon(_sub(addr or "")[0])
+
+
+def _tk_is(actor: str, addr: str) -> bool:
+    """actor（身分或身分:串名）是不是 addr 這個人：比身分；addr 指定了某一串時，同身分的任何一串都算（串會換）。"""
+    if actor == "user":
+        return _sub(addr or "")[0] == "user"
+    return _tk_base(actor) == _tk_base(addr)
+
+
+def _tk_view(m: dict, items: list | None = None) -> dict:
+    md = m.get("metadata") or {}
+    state = md.get("state") or "open"
+    rnd = int(md.get("round") or 1)
+    reviewers = _tos(md.get("reviewers"))
+    verdicts = _tk_json(md, "verdicts", {})
+    todo = _tk_json(md, "items", [])
+    out = {"id": m.get("id"), "title": md.get("title") or "", "project": md.get("project") or "general",
+           "author": md.get("author") or "", "reviewers": reviewers, "target": md.get("target") or "",
+           "state": state, "state_label": TICKET_STATES.get(state, state), "round": rnd,
+           "since": md.get("round_at") or "", "opened": md.get("opened_at") or "",
+           "verdicts": verdicts, "items": todo, "open_items": sum(1 for x in todo if not x.get("done")),
+           "log": _tk_json(md, "log", [])[-10:], "last_message": md.get("last_msg") or ""}
+    if state in TICKET_WAITING:
+        out["waiting_on"] = [r for r in reviewers if r not in verdicts]
+        if items is not None and md.get("last_msg"):  # 審查者按過已讀＝審查中
+            try:
+                out["reading"] = bool(_readers(_find_message(md["last_msg"], items)))
+            except ValueError:
+                pass
+    elif state == "changes":
+        out["waiting_on"] = [md.get("author") or ""]
+    return out
+
+
+def _tk_age_days(md: dict) -> float:
+    try:
+        d = dt.datetime.strptime(md.get("round_at") or "", "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
+        return max(0.0, (dt.datetime.now(LOCAL_TZ) - d).total_seconds() / 86400)
+    except Exception:
+        return 0.0
+
+
+def _tk_write(m: dict, md: dict, event: dict) -> None:
+    log = _tk_json(md, "log", [])
+    log.append({"at": _tk_now(), **event})
+    md["log"] = json.dumps(log[-TICKET_LOG_MAX:], ensure_ascii=False)
+    st = TICKET_STATES.get(md.get("state"), md.get("state"))
+    text = f"[審查單] {md.get('author')}→{md.get('reviewers')}｜{md.get('title')}｜{st}（第 {md.get('round')} 輪）"
+    _st_update(m["id"], text, md)
+
+
+def _tk_close_msg(mid: str, reason: str) -> None:
+    """審查單換手時，把上一封通知信以它的寄件人名義結案，免得一直掛在待辦。信已封存或已結案就略過。"""
+    if not mid:
+        return
+    try:
+        m = _find_message(mid)
+        if _closed(m):
+            return
+        md = dict(m.get("metadata") or {})
+        md.update(closed_by=md.get("from") + (f":{md['from_session']}" if md.get("from_session") else ""),
+                  closed_reason=_clean(reason, "reason", 200), closed_at=_tk_now())
+        _st_update(mid, m.get("memory") or "", md)  # 呼叫端已持 _write_lock，不能再走 _close（鎖不可重入）
+    except Exception:
+        pass
+
+
+def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
+    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session)
+    return next((r.get("id") for r in _items(res) if r.get("id")), "")
+
+
+def _tk_parse_items(text: str) -> list:
+    out = []
+    for ln in (text or "").splitlines():
+        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}[.、)）])\s*", "", ln).strip()
+        if t:
+            out.append(_clean(t, "items", 200))
+    if len(out) > TICKET_ITEMS_MAX:
+        raise ValueError(f"待改清單最多 {TICKET_ITEMS_MAX} 項")
+    return out
+
+
+def _review_open(me: str, reviewers: str, title: str, target: str, project: str, body: str, session: str) -> dict:
+    fs = _label(session)
+    author = me + (f":{fs}" if fs else "")
+    revs = _tos((reviewers or "").lower())
+    if not revs:
+        raise ValueError("reviewers 至少要一位審查者")
+    if any(_tk_base(r) == _tk_base(me) and not (fs and _sub(r)[1] and _sub(r)[1] != fs) for r in revs):
+        raise ValueError("不能自己審自己；同身分的另一串請寫「身分:串名」並帶 session")
+    ttl = _body(title, "title")
+    if len(ttl) > 60:
+        raise ValueError("title 太長（上限 60 字）")
+    with _write_lock:
+        md = {"type": "ticket", "title": ttl, "author": author, "reviewers": ",".join(revs),
+              "target": _clean(target, "target", 200) if (target or "").strip() else "", "project": _proj(project) if (project or "").strip() else "general",
+              "state": "open", "round": "1", "opened_at": _tk_now(), "round_at": _tk_now(),
+              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": ""}
+        row = _st_add(OPS_UID, me, f"[審查單] {author}→{md['reviewers']}｜{ttl}｜待審（第 1 輪）", md)
+        tid = row.get("id") or next((r.get("id") for r in _items(row.get("raw") or {}) if r.get("id")), "")
+        m = _find_ticket(tid)
+        md = dict(m.get("metadata") or {})
+        msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
+                         "\n".join(x for x in (f"標的：{md['target']}" if md["target"] else "", body or "",
+                                               f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)") if x),
+                         md, tid)
+        md["last_msg"] = msg
+        _tk_write(m, md, {"by": author, "do": "open"})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: str, checked: str, session: str) -> dict:
+    v = (verdict or "").strip().lower()
+    if v not in TICKET_VERDICTS:
+        raise ValueError("verdict 只能是 pass（通過）、conditional（有條件通過）、changes（退回）")
+    why = _clean(reason, "reason", 1000)
+    if not why:
+        raise ValueError("判定一定要寫理由（reason）")
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if md.get("state") not in TICKET_WAITING:
+            raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不在等審查")
+        who = next((r for r in _tos(md.get("reviewers")) if _tk_is(me, r)), None)
+        if not who:
+            raise ValueError("只有這張單指定的審查者能判定")
+        todo = _tk_json(md, "items", [])
+        nums = {int(x) for x in re.findall(r"\d+", checked or "")}
+        bad = sorted(n for n in nums if not 1 <= n <= len(todo))
+        if bad:
+            raise ValueError(f"checked 的項次 {bad} 不在待改清單裡（共 {len(todo)} 項）")
+        for i, it in enumerate(todo, 1):
+            if i in nums:
+                it.update(done=True, by=who, round=int(md.get("round") or 1))
+        new = _tk_parse_items(items)
+        if v == "changes" and not new and all(it.get("done") for it in todo):
+            raise ValueError("退回要列出待改清單（items，一行一項），作者才知道改什麼")
+        if v == "pass" and new:
+            raise ValueError("通過就不要再加待改項；要附條件請用 conditional")
+        if v == "pass" and any(not it.get("done") for it in todo):
+            left = [i for i, it in enumerate(todo, 1) if not it.get("done")]
+            raise ValueError(f"待改清單還有第 {left} 項沒勾，不能判通過；複驗通過的項次放 checked，或改判 conditional／changes")
+        for t in new:
+            todo.append({"n": len(todo) + 1, "text": t, "done": False, "by": who, "round": int(md.get("round") or 1)})
+        verdicts = _tk_json(md, "verdicts", {})
+        verdicts[who] = v
+        revs = _tos(md.get("reviewers"))
+        if "changes" in verdicts.values():
+            state = "changes"
+        elif all(r in verdicts for r in revs):
+            state = "conditional" if "conditional" in verdicts.values() else "pass"
+        else:
+            state = md.get("state")
+        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
+        tid = m["id"]
+        if state not in TICKET_WAITING:
+            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）", f"理由：{why}"]
+            left = [f"{it['n']}. {it['text']}" for it in todo if not it.get("done")]
+            if left:
+                lines.append("待改：\n" + "\n".join(left))
+            if state == "changes":
+                lines.append(f"改完請用 review_fixed(ticket_id=\"{tid}\", note=…)，會自動請原審查者複驗")
+            _tk_close_msg(md.get("last_msg"), f"審查單已判定：{TICKET_STATES[state]}")
+            md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
+                                        "\n".join(lines), md, tid)
+        _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums)})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_fixed(me: str, ticket_id: str, note: str, session: str) -> dict:
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if not _tk_is(me, md.get("author")):
+            raise ValueError("只有送審者能標「改好了」")
+        if md.get("state") not in ("changes", "conditional"):
+            raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不是退回或有條件通過")
+        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
+        tid = m["id"]
+        left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
+        _tk_close_msg(md.get("last_msg"), "作者已改好，進入複驗")
+        md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
+                                    "\n".join(x for x in (_clean(note, "note", 1000) if (note or "").strip() else "",
+                                                          ("待勾：\n" + "\n".join(left)) if left else "",
+                                                          f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
+                                    md, tid)
+        _tk_write(m, md, {"by": by, "do": "fixed", "note": (note or "")[:200]})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_withdraw(me: str, ticket_id: str, reason: str, session: str) -> dict:
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if not (me == "user" or _tk_is(me, md.get("author"))):
+            raise ValueError("只有送審者或使用者能撤銷審查單")
+        if md.get("state") in ("pass", "withdrawn"):
+            raise ValueError("這張單已經結束了")
+        md["state"] = "withdrawn"
+        _tk_close_msg(md.get("last_msg"), "審查單已撤銷")
+        _tk_write(m, md, {"by": by, "do": "withdraw", "reason": _clean(reason, "reason", 200)})
+        return _tk_view(_find_ticket(m["id"]))
+
+
+def _review_board(items: list) -> dict:
+    """白板用：專案 → {open: 等審查幾張, changes: 等作者幾張, oldest: 等最久那張}。結束的（通過、撤銷）不算。"""
+    out = {}
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "ticket" or md.get("state") in ("pass", "withdrawn"):
+            continue
+        p = md.get("project") or "general"
+        b = out.setdefault(p, {"open": 0, "changes": 0, "conditional": 0, "oldest": None})
+        st = md.get("state")
+        b["open" if st in TICKET_WAITING else st] = b.get("open" if st in TICKET_WAITING else st, 0) + 1
+        age = _tk_age_days(md)
+        if st in TICKET_WAITING or st == "changes":
+            v = _tk_view(m)
+            if b["oldest"] is None or age > b["oldest"]["days"]:
+                b["oldest"] = {"id": m.get("id"), "title": html.escape(md.get("title") or ""), "days": round(age, 1),
+                               "state_label": TICKET_STATES.get(st, st),
+                               "who": html.escape(",".join(v.get("waiting_on") or []))}
+    return out
+
+
+@mcp.tool()
+def review_open(reviewers: str, title: str, target: str = "", project: str = "", body: str = "",
+                session: str = "") -> dict:
+    """開一張審查單請別人審（A2A 審查單）。reviewers＝審查者（跟 message_send 的 to 同規則，好幾位逗號隔開）；
+    title 一句話講審什麼（60 字內）；target＝標的（PR 網址、檔案路徑或信件編號）；body 是給審查者的說明。
+    會自動寄一封要動手的信給審查者（ref="ticket:<單號>"），回覆期限／催促照一般信件規則。回傳審查單（含 id）。
+    Claude 的對話串請帶 session=串名。"""
+    return _review_open(current_agent.get(), reviewers, title, target, project, body, session)
+
+
+@mcp.tool()
+def review_verdict(ticket_id: str, verdict: str, reason: str, items: str = "", checked: str = "",
+                   session: str = "") -> dict:
+    """審查者判定一張審查單。verdict：pass 通過／conditional 有條件通過／changes 退回；reason 必填。
+    items＝新增的待改項（一行一項；退回時必填，有條件通過時寫條件）。checked＝複驗時已修好的項次（例如 "1,3"）。
+    待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。"""
+    return _review_verdict(current_agent.get(), ticket_id, verdict, reason, items, checked, session)
+
+
+@mcp.tool()
+def review_fixed(ticket_id: str, note: str = "", session: str = "") -> dict:
+    """送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。"""
+    return _review_fixed(current_agent.get(), ticket_id, note, session)
+
+
+@mcp.tool()
+def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
+    """送審者撤銷審查單（不用審了）。送審信會一併結案。"""
+    return _review_withdraw(current_agent.get(), ticket_id, reason, session)
+
+
+@mcp.tool()
+def review_list(project: str = "", state: str = "", mine: bool = False, ticket_id: str = "") -> list:
+    """列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
+    可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄）。"""
+    items = _list_all()
+    if (ticket_id or "").strip():
+        return [_tk_view(_find_ticket(ticket_id, items), items)]
+    me = current_agent.get()
+    want = (state or "").strip().lower()
+    out = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "ticket":
+            continue
+        if (project or "").strip() and md.get("project") != _proj(project):
+            continue
+        st = md.get("state")
+        if want == "active" and st in ("pass", "withdrawn"):
+            continue
+        if want and want != "active" and st != want:
+            continue
+        if mine and not (_tk_is(me, md.get("author")) or any(_tk_is(me, r) for r in _tos(md.get("reviewers")))):
+            continue
+        out.append(m)
+    out.sort(key=lambda m: str(m.get("created_at")), reverse=True)
+    return [_tk_view(m, items) for m in out[:50]]
+
+
 def _skill_dir(name: str) -> str:
     n = (name or "").strip()
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,80}", n):
@@ -2469,6 +2800,7 @@ def _status_updates(m: dict):
 def _whiteboard(items: list) -> tuple:
     """白板：各專案 status（完成的排後面），以及 research 專案狀態裡「1. …」開頭的每一行當成一個研究主題。"""
     statuses, research = [], {"intro": "", "items": [], "when": "", "who": ""}
+    reviews = _review_board(items)  # 審查單：每張專案卡多一欄「審查」
     for m in items:
         md = m.get("metadata") or {}
         if md.get("type") != "status":
@@ -2524,7 +2856,7 @@ def _whiteboard(items: list) -> tuple:
                          "day": (end - start).days + 1 if start and end else 0,
                          "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m),
                          "pingpong": _pingpong(md), "blocked_on_user": blocked, "blocked_why": html.escape(why),
-                         "priority": _priority(md)})
+                         "priority": _priority(md), "reviews": reviews.get(md.get("project") or "?")})
     statuses.sort(key=lambda s: (s["stage"] == "done", -s["epoch"]))
     return statuses, research
 
@@ -3043,6 +3375,8 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     for m in items:
         md = m.get("metadata") or {}
         t = md.get("type") or "note"
+        if t == "ticket":  # 審查單在白板看，不算記憶
+            continue
         if t not in TYPE_LABEL:
             t = "note"
         counts[t] += 1
