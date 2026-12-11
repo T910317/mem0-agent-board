@@ -33,7 +33,12 @@
 
 ## 數字一覽
 
-![版本](https://img.shields.io/badge/版本-2.2.0-blue) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+> **這是 3.0.0-beta.1 預覽分支，不是正式版。** 要穩定使用請用 `main`（2.2.0）。
+> 已含：內部新底版（新增 `server/diagnostics.py` 選配耗時診斷、`server/http_pool.py` 共用連線池、`server/op_ledger.py` 重送防重帳本）與補強後的測試。
+> 還沒合入：讀取紀錄批次化、派工只送一次、撤回紀錄、經驗補充、審查修訂、人格權限、編號改版、密碼攔截、相依套件釘版（容器檔在公開版是手寫的，這次沒更新）。
+> 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的測試還沒在 Linux 全套跑過。
+
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.1-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是 2.2.0 實際跑出來的，不是估的；個別沿用舊計數的格子會在該格註明。
 

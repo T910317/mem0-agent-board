@@ -76,7 +76,7 @@ S._close = lambda *a, **k: {"ok": True}
 S._list_all = lambda: []
 S._ui_promote = lambda: "stamp"
 S._ui_state = lambda: {}
-c = TestClient(S.board_app, base_url="http://board.test", headers={"Origin": "http://board.test"})  # 跟真瀏覽器一樣帶 Origin（2026-11-27 起登入後的 POST 沒帶會 403）
+c = TestClient(S.board_app, base_url="http://board.test", headers={"Origin": "http://board.test"})  # 跟真瀏覽器一樣帶 Origin（登入後的 POST 沒帶會 403）
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 
 put("stable", 31, "1.8.0")

@@ -65,6 +65,60 @@ usage.put({"providers": [{"id": "agy", "windows": [{"key": "pool", "used": 40, "
 usage.put({"providers": [{"id": "agy", "windows": [{"key": "pool", "used": 41, "resets_at": t0 + 20 * H, "minutes": 300}]}]}, now=t0 + H)
 check("重置時間往後改不算重置", not [r for r in usage.view(now=t0 + H)["resets"] if r["provider"] == "agy"])
 
+# 2026-11-11：兩個來源輪流送新舊兩期讀數（舊 68%、新 0%），同一次重置只算一筆
+r2, r3 = reset + 7 * 24 * H, reset + 14 * 24 * H
+for i in range(8):
+    old = i % 2 == 0
+    usage.put({"source": "pc", "providers": [{"id": "codex2", "windows": [win(68 if old else 0, r2 if old else r3)]}]},
+              "pc", now=r2 + 60 + i * 300)
+rs2 = [r for r in usage.view(now=r2 + H)["resets"] if r["provider"] == "codex2"]
+check("輪流送新舊讀數：重置只算一筆", len(rs2) == 1 and rs2[0]["at"] == usage._iso(r2))
+
+# 2026-11-25：同一把 key 底下兩組額度（47%、12%，各自的重置時間）一起送，再加一組 0% 的重置時間每次都往後滾，
+# 都還沒到期，不算「比預定早」的重置（原本每 10～20 分鐘就多一筆）
+g = lambda used, rs: {"key": "gemini", "label": "Gemini", "used": used, "resets_at": rs, "minutes": 10080}
+ga, gb = t0 + 120 * H, t0 + 125 * H
+for i in range(36):
+    tn = t0 + i * 600
+    ws = [g(0, tn + 7 * 24 * H)] if i % 3 == 2 else [g(47.4, ga), g(11.6, gb)][:: 1 if i % 2 else -1]
+    usage.put({"providers": [{"id": "agy3", "windows": ws}]}, now=tn)
+rs3 = [r for r in usage.view(now=t0 + 6 * H)["resets"] if r["provider"] == "agy3"]
+check("好幾組額度輪流送：不算重置", rs3 == [])
+
+# 真的提早重置（40% 掉到 0%、之後都是新的一期）照樣算一筆，標大約時間；最新 30 分鐘內的先不判
+te = t0 + 300 * H
+usage.put({"providers": [{"id": "agy4", "windows": [g(40, te + 50 * H)]}]}, now=te)
+for i in range(1, 3):
+    usage.put({"providers": [{"id": "agy4", "windows": [g(0, te + i * 600 + 7 * 24 * H)]}]}, now=te + i * 600)
+check("提早重置、後面還不到 30 分鐘：先不判", not [r for r in usage.view(now=te + H)["resets"] if r["provider"] == "agy4"])
+for i in range(3, 8):
+    usage.put({"providers": [{"id": "agy4", "windows": [g(0, te + i * 600 + 7 * 24 * H)]}]}, now=te + i * 600)
+rs4 = [r for r in usage.view(now=te + 2 * H)["resets"] if r["provider"] == "agy4"]
+check("真的提早重置：算一筆、大約時間", len(rs4) == 1 and rs4[0]["approx"] is True and rs4[0]["at"] == usage._iso(te + 600))
+
+# 5 小時窗重置再多，也擠不掉每週的
+for i in range(50):
+    usage.put({"providers": [{"id": "claude5", "windows": [{"key": "five_hour", "label": "5 小時", "used": 90,
+               "resets_at": t0 + (i + 1) * 5 * H, "minutes": 300}]}]}, now=t0 + i * 5 * H + 10)
+    usage.put({"providers": [{"id": "claude5", "windows": [{"key": "five_hour", "label": "5 小時", "used": 1,
+               "resets_at": t0 + (i + 2) * 5 * H, "minutes": 300}]}]}, now=t0 + (i + 1) * 5 * H + 10)
+allr = usage.view(now=t0 + 260 * H)["resets"]
+wk = [r for r in allr if not usage._is_five(r)]
+check("5 小時和每週各自最多 40 筆、每週的沒被擠掉",
+      len([r for r in allr if usage._is_five(r)]) == 40 and any(r["provider"] == "codex2" for r in wk)
+      and all(r.get("minutes") == 300 for r in allr if r["provider"] == "claude5"))
+
+# Codex 只信一個來源：探針 30 分鐘內好好的，電腦端送的額度 % 不收；探針太久沒報就照收
+tp = r3 + H
+usage.put({"source": "vm819-probe", "providers": [{"id": "codex", "windows": [win(40, r3)], "probe": {"ok": True}}]}, "probe", now=tp)
+g = usage.put({"source": "pc", "providers": [{"id": "codex", "windows": [win(30, r3)], "note": "電腦端"}]}, "pc", now=tp + 600)
+w3 = [p for p in usage.view(now=tp + 600)["providers"] if p["id"] == "codex"][0]
+check("探針新鮮：電腦端的 % 不收、其他欄位照收", w3["windows"][0]["used"] == 40 and w3["note"] == "電腦端"
+      and "codex.windows:probe_fresh" in g["skipped"])
+usage.put({"source": "pc", "providers": [{"id": "codex", "windows": [win(45, r3)]}]}, "pc", now=tp + 2 * H)
+w3 = [p for p in usage.view(now=tp + 2 * H)["providers"] if p["id"] == "codex"][0]
+check("探針超過 30 分鐘沒報：電腦端的照收", w3["windows"][0]["used"] == 45)
+
 # 本地模型的電費
 usage.put({"providers": [{"id": "lmstudio_mini", "name": "Mini", "power": {"kwh_today": 0.4, "ntd_today": 2, "kwh_7d": "x"}}]}, now=t0)
 m = [p for p in usage.view(now=t0)["providers"] if p["id"] == "lmstudio_mini"][0]
@@ -76,6 +130,18 @@ m = [p for p in usage.view(now=t0)["providers"] if p["id"] == "pc"][0]
 check("電源即時瓦數、效率（小數轉百分比）、溫度截上限、時間正規化",
       m["power"]["watts_in"] == 152.3 and m["power"]["watts_out"] == 128 and m["power"]["efficiency"] == 84.1
       and m["power"]["temp_c"] == 200 and m["power"]["at"] == "2026-10-28T03:00:00Z")
+check("沒帶峰值就不存峰值欄位", "max_in" not in m["power"] and "samples" not in m["power"])
+usage.put({"providers": [{"id": "pc", "power": {"kwh_today": 1.2, "watts_in": 150.1, "max_in": 481.7, "min_in": "x",
+                                                   "samples": 60}}]}, now=t0)
+m = [p for p in usage.view(now=t0)["providers"] if p["id"] == "pc"][0]
+check("每秒讀的峰值、最低（壞值變空）、讀取次數有收",
+      m["power"]["max_in"] == 481.7 and m["power"]["min_in"] is None and m["power"]["samples"] == 60)
+check("沒帶細節就不存細節", "detail" not in m["power"])
+usage.put({"providers": [{"id": "pc", "power": {"kwh_today": 1.2, "watts_in": 150.1, "detail": {
+    "v12": [12.1, 11.9, 12.2], "a12_3": [10, 2, "x"], "fan": [0, 0, 0], "hack": [1, 2, 3], "temp": [40, 39]}}}]}, now=t0)
+m = [p for p in usage.view(now=t0)["providers"] if p["id"] == "pc"][0]
+check("電源細節只收認得的欄位、三個數字都正常的才收",
+      m["power"].get("detail") == {"v12": [12.1, 11.9, 12.2], "fan": [0.0, 0.0, 0.0]})
 check("沒送過開關機狀態就是空", m["power_state"] is None)
 usage.put({"providers": [{"id": "desk", "online": False, "power_state": "off"}]}, now=t0)
 E = lambda: [p for p in usage.view(now=t0)["providers"] if p["id"] == "desk"][0]
@@ -211,6 +277,24 @@ tables = {r[0] for r in usage._conn().execute("SELECT name FROM sqlite_master WH
 check("舊資料庫連上就自動補 hourly 表", "hourly" in tables)
 check("舊資料庫的既有資料沒被動到", usage._conn().execute("SELECT info FROM meta WHERE provider = 'codex'").fetchone()[0] == '{"name": "舊的"}'
       and usage.view(now=hn)["providers"][0]["hourly"] == [])
+
+# 2026-11-21 審查修補：毫秒時間戳不收、壞時間戳不讓 _iso 出錯、put 出錯會 rollback
+check("毫秒時間戳 _ts 回 None", usage._ts(1_793_000_000_000) is None)
+check("inf／nan 的 _ts 回 None", usage._ts(float("inf")) is None and usage._ts(float("nan")) is None)
+check("正常 epoch 秒照收", usage._ts(1_793_000_000) == 1_793_000_000.0)
+check("_iso 遇到壞時間戳回 None 不丟例外", usage._iso(1e30) is None and usage._iso(None) is None)
+_c = usage._conn()
+_n0 = _c.execute("SELECT COUNT(*) FROM quota").fetchone()[0]
+_orig = usage._hourly_rows
+usage._hourly_rows = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("故意出錯"))
+try:
+    usage.put({"source": "pc", "providers": [{"id": "codex", "windows": [win(55)], "hourly": [1]}]}, "t", now=t0 + 99 * H)
+    check("put 中途出錯應丟例外", False)
+except RuntimeError:
+    check("put 中途出錯應丟例外", True)
+usage._hourly_rows = _orig
+_c.commit()  # 模擬「下一次別的操作」的 commit
+check("出錯那份的半套 quota 寫入沒被 commit 進去", _c.execute("SELECT COUNT(*) FROM quota").fetchone()[0] == _n0)
 
 print("全部通過" if not fails else f"失敗 {len(fails)} 項")
 sys.exit(1 if fails else 0)

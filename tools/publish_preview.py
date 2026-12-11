@@ -237,7 +237,7 @@ def main():
         if sha(back) != record["sha256"][name] or head_meta(back.decode("utf-8"), kind, "revision") != str(target):
             fail("%s 讀回不符，請用備份 %s 還原" % (name, backup))
     print("完成：預覽版現在是 v%s（內部流水號 %d）。備份在 %s" % (version, target, backup))
-    print("還原：cp %s/{board,memory,versions,monitor}.html %s/ 之後再跑一次本工具登記" % (backup, PREVIEW))
+    print("還原：cp %s/{%s}.html %s/ 之後再跑一次本工具登記" % (backup, ",".join(n[:-len(".html")] for n, _ in PAGES), PREVIEW))
     print("提醒：到 /board/preview 確認畫面，再請使用者決定要不要按「採用成正式版」。")
 
 
