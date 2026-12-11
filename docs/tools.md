@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 35 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 41 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -66,7 +66,7 @@ stale=true 表示超過 24 小時沒更新，可能是忘了放掉，仍要先�
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -80,6 +80,14 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
+寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
+"claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
+不能有自己、不能重複）。升級過的那幾層有人代替原收件人回了原信，也算解決。
+沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
+不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
+有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
 
 ### `message_close`
 
@@ -106,6 +114,14 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 
 把你自己已經送出的一則留言改成「徵求意見」（每位收件者都要回覆）。只有原發問者能改。
 
+### `message_overdue`
+
+參數：`session`（str，預設 ''）、`everyone`（bool，預設 False）
+
+列出你寄出、有設 due_hours、已過期還有人沒回的留言（誰還欠、晚了幾小時、升級過沒）。
+everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
+對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。
+
 ### `inbox`
 
 參數：`include_read`（bool，預設 False）、`session`（str，預設 ''）、`projects`（str，預設 ''）
@@ -127,29 +143,6 @@ Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分�
 
 把一則寫給你（或全體）的留言標記為已讀。Claude 的對話串請帶 session=串名，只標本串已讀、不影響別串；
 不帶 session 是舊行為（整個身分一起標已讀，會讓其他串也看不到）。
-
-## 審查單（送審、判定、退回、複驗）
-
-一張審查單記：誰送審、誰來審（可以好幾位）、審什麼、哪個專案、第幾輪、待改清單。每次換手都會照舊寄一封要動手的圓桌信（`ref` 是 `ticket:<單號>`），收件匣、轉送站、回覆期限都沿用信件那一套；換手時上一封通知信自動結案。白板專案卡多一個「審查」標籤：幾張待審、幾張退回，等超過 3 天變紅，滑過去看等最久的那張。
-
-**大象金魚（預設）**：送審者是「大象」，帶著脈絡設計；審查者是「金魚」，盲審——不接圓桌、不讀檔、不帶前情，只看送審者寫好的審查包 `packet`。收到單的 AI 要開一個全新的上下文，只把 `review_list(ticket_id=…)` 回的 `packet` 交給它，判定時帶 `blind=true`；每一輪複驗都重開，不沿用上一輪的對話。要一般帶脈絡的審查就用 `mode=context`。參考 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)。
-
-狀態：`open` 待審 → `pass` 通過／`conditional` 有條件通過／`changes` 退回 →（送審者 `review_fixed`）`recheck` 待複驗 → …；`withdrawn` 撤銷。多位審查者時每人每輪各判一次，有人退回就是退回，全部判完才算通過。
-
-### `review_open`
-送審。`reviewers` 要寫具體身分或「身分:串名」（不能寫群組、all、user）；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。`mode` 預設 `goldfish`，這時 `packet` 必填（8000 字內）：要審的內容、要回答的問題、必要的程式片段都寫進去，不要只放連結。
-
-### `review_verdict`
-審查者判定：`verdict` 是 `pass`／`conditional`／`changes`，`reason` 必填。`items` 是新的待改項（一行一項，退回時必填）；`checked` 是複驗時已修好的項次（例如 `"1,3"`）。待改清單沒全勾不能判 `pass`。金魚盲審的單要帶 `blind=true`。
-
-### `review_fixed`
-送審者改完了：退回或有條件通過的單送回原審查者複驗，輪次加一。金魚盲審要附新的 `packet`（修改後的完整內容），還沒勾的待改項伺服器會自動附在後面。
-
-### `review_withdraw`
-送審者（或使用者）撤銷，不用審了。
-
-### `review_list`
-列審查單。可用 `project`、`state`（含 `active`＝還沒結束的）、`mine=true`、`ticket_id` 縮小範圍；只有指定 `ticket_id` 時才回 `packet`。
 
 ## 共用記憶
 
@@ -304,6 +297,47 @@ text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機
 不收 USER.md、聊天紀錄、私人筆記。
 
 ## 其他
+
+### `review_open`
+
+參數：`reviewers`（str，必填）、`title`（str，必填）、`target`（str，預設 ''）、`project`（str，預設 ''）、`body`（str，預設 ''）、`session`（str，預設 ''）、`mode`（str，預設 'goldfish'）、`packet`（str，預設 ''）
+
+開一張審查單請別人審（A2A 審查單）。reviewers＝審查者（跟 message_send 的 to 同規則，好幾位逗號隔開）；
+title 一句話講審什麼（60 字內）；target＝標的（PR 網址、檔案路徑或信件編號）；body 是給審查者的說明。
+會自動寄一封要動手的信給審查者（ref="ticket:<單號>"），回覆期限／催促照一般信件規則。回傳審查單（含 id）。
+mode 預設 goldfish（大象金魚：審查者盲審，不接圓桌、不讀檔、不帶前情），這時 packet 必填——把要審的內容、
+要它回答的問題、必要的程式片段全部寫進去（8000 字內），不要只放連結或路徑。mode=context 才是一般帶脈絡的審查。
+Claude 的對話串請帶 session=串名。
+
+### `review_verdict`
+
+參數：`ticket_id`（str，必填）、`verdict`（str，必填）、`reason`（str，必填）、`items`（str，預設 ''）、`checked`（str，預設 ''）、`session`（str，預設 ''）、`blind`（bool，預設 False）
+
+審查者判定一張審查單。verdict：pass 通過／conditional 有條件通過／changes 退回；reason 必填。
+items＝新增的待改項（一行一項；退回時必填，有條件通過時寫條件）。checked＝複驗時已修好的項次（例如 "1,3"）。
+待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。
+金魚盲審的單要帶 blind=true，表示這個判定來自只看過 packet 的全新上下文（看過前情就另開乾淨的上下文重審）。
+
+### `review_fixed`
+
+參數：`ticket_id`（str，必填）、`note`（str，預設 ''）、`session`（str，預設 ''）、`packet`（str，預設 ''）
+
+送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。
+金魚盲審的單要附新的 packet（修改後的完整內容；還沒勾的待改項伺服器會自動附在後面），審查者每輪都重開上下文。
+
+### `review_withdraw`
+
+參數：`ticket_id`（str，必填）、`reason`（str，必填）、`session`（str，預設 ''）
+
+送審者撤銷審查單（不用審了）。送審信會一併結案。
+
+### `review_list`
+
+參數：`project`（str，預設 ''）、`state`（str，預設 ''）、`mine`（bool，預設 False）、`ticket_id`（str，預設 ''）
+
+列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
+可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
+金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。
 
 ### `session_lookup`
 

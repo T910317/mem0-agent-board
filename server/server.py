@@ -530,7 +530,7 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
             md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
                   "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS if k in old_md})  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
+            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS + ("escalate_chain",) if k in old_md})  # 升級鏈也留著  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -1014,7 +1014,9 @@ def _opinions(m: dict, items: list, active: set | None = None) -> dict | None:
 
 
 def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
-           attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "") -> dict:
+           attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
+           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None) -> dict:
+    due_at = _due_at(due_hours, needs_action, ask_opinion)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
         _file_path(a)
@@ -1063,6 +1065,19 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
     if ask_opinion:
         md["ask_opinion"] = "yes"
         text += "｜徵求意見：每位收件者都要用 reply_to 回覆這則"
+    if extra:  # 伺服器內部用（例如升級信標 escalation_of），工具參數不開放
+        md.update(extra)
+    if (escalate_to or "").strip() and not due_at:
+        raise ValueError("escalate_to 要搭配 due_hours（沒有期限就不會升級）")
+    if due_at:
+        if all(_sub(x)[0] == "user" for x in _tos(t)):
+            raise ValueError("寄給使用者的信不設期限（使用者不在升級鏈裡被催）；要提醒使用者請用白板待辦")
+        chain = _check_chain(escalate_to, frm, known, from_session)
+        md["due_at"] = due_at
+        md["due_hours"] = str(float(due_hours))
+        if chain:
+            md["escalate_to"] = ",".join(chain)
+        text += f"｜期限 {_due_label(due_at)}（逾期沒回會標記並照升級鏈通知）"
     return _added(_st_add(OPS_UID, frm, text, md))
 
 
@@ -1088,7 +1103,7 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
 @mcp.tool()
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
-                  session: str = "", closes: str = "") -> dict:
+                  session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "") -> dict:
     """留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
     "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
     細節放 body（簡短）或寫成檔案後把路徑放 ref，不要貼長篇內容。needs_action=true 表示對方需要動手。
@@ -1100,7 +1115,15 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的結論時，順手把你自己先前寄的那幾則結案（只能結自己寄的）。
     寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
     不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
-    挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。"""
+    挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
+    due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+    這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
+    寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
+    "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
+    不能有自己、不能重複）。升級過的那幾層有人代替原收件人回了原信，也算解決。
+    沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
+    不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
+    有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。"""
     me = current_agent.get()
     auto = None
     if (to or "").strip().lower() == "auto":
@@ -1113,7 +1136,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
-                ask_opinion=ask_opinion, from_session=session)
+                ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
     if auto:
@@ -1163,6 +1186,301 @@ def message_ask_opinion(message_id: str) -> dict:
             items = _list_all()
             m = _find_message(message_id, items)
     return {"id": message_id, **(_opinions(m, items) or {})}
+
+
+# ── 回覆期限與逾期升級 ──
+# 寄信時給 due_hours：metadata 多 due_at（UTC ISO）與可選的 escalate_to。過期後還有收件人沒用 reply_to 回，就算逾期：
+# 收件人 inbox 持續列出、寄件人 message_overdue 看得到；背景每 ESCALATE_MINUTES 分鐘掃一次，逾期的寄一封彙整給
+# escalate_to（或環境變數 ESCALATE_TO），寫回 escalated_at／escalated_id，同一則只升級一次。沒設期限的信完全不受影響。
+DUE_MAX_HOURS = 168  # 一週；有期限、沒結案、還有人欠的信不封存（見 _archive_due_one），所以走完 4 層也不會被封存吃掉
+ESCALATE_CHAIN_MAX = 4
+ESCALATE_EXCERPT = 300  # 升級信附原信內文前幾字
+ESCALATE_TO = (os.environ.get("ESCALATE_TO") or "").strip().lower()  # 逗號分隔就是多層，寫法同 escalate_to
+try:
+    ESCALATE_MINUTES = max(1, int(os.environ.get("ESCALATE_MINUTES") or 15))
+except ValueError:
+    print("[逾期升級] ESCALATE_MINUTES 不是整數，改用 15", flush=True)
+    ESCALATE_MINUTES = 15
+ESCALATE_ON = os.environ.get("ESCALATE", "1") != "0"
+
+
+def _due_at(hours, needs_action: bool, ask_opinion: bool) -> str:
+    if not hours:
+        return ""
+    try:
+        h = float(hours)
+    except (TypeError, ValueError):
+        raise ValueError("due_hours 要是數字（幾小時內回）")
+    if not (0 < h <= DUE_MAX_HOURS):
+        raise ValueError(f"due_hours 要在 0～{DUE_MAX_HOURS} 小時之間")
+    if not (needs_action or ask_opinion):
+        raise ValueError("期限只給要對方動手（needs_action）或徵求意見（ask_opinion）的信")
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=h)).isoformat(timespec="seconds")
+
+
+def _due_label(due_at: str) -> str:
+    try:
+        return dt.datetime.fromisoformat(due_at).astimezone(LOCAL_TZ).strftime("%m/%d %H:%M")
+    except Exception:
+        return due_at
+
+
+def _check_chain(raw: str, frm: str, known: set, from_session: str = "") -> list:
+    """驗升級鏈：每層寫法同 to（身分要存在），不能是寄件人自己，不能重複，最多 ESCALATE_CHAIN_MAX 層。"""
+    chain = [x for x in _tos((raw or "").strip().lower()) if x] if (raw or "").strip() else []
+    if len(chain) > ESCALATE_CHAIN_MAX:
+        raise ValueError(f"escalate_to 最多 {ESCALATE_CHAIN_MAX} 層")
+    seen = set()
+    for esc in chain:
+        base, sub = _sub(esc)
+        if esc not in _recipients() and not (sub and base in known and LABEL_RE.match(sub)):
+            raise ValueError(f"escalate_to 每一層寫法跟 to 一樣，{esc!r} 不認得")
+        if _canon(base) == _canon(_sub(frm)[0]) and (not sub or sub == _label(from_session)):
+            raise ValueError("升級鏈不能有寄件人自己（含自己這一串）")
+        if _canon(esc) in seen:
+            raise ValueError(f"升級鏈重複：{esc}")
+        seen.add(_canon(esc))
+    return chain
+
+
+def _repliers(m: dict, items: list) -> set:
+    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。"""
+    md = m.get("metadata") or {}
+    sender = _canon(_sub(md.get("from") or "")[0])
+    mine = lambda xm: _canon(_sub(xm.get("from") or "")[0]) == sender and (xm.get("from_session") or "") == (md.get("from_session") or "")
+    # 寄件人自己的追問（reply_to 原信）也算原信的延伸：收件人回追問也算回了原信
+    heads = {m.get("id")} | {x.get("id") for x in items if (x.get("metadata") or {}).get("reply_to") == m.get("id")
+                             and mine(x.get("metadata") or {}) and not (x.get("metadata") or {}).get("escalation_of")}
+    got = set()
+    for x in items:
+        xm = x.get("metadata") or {}
+        if xm.get("type") != "message" or xm.get("reply_to") not in heads or _recalled(x) or xm.get("escalation_of"):
+            continue
+        base = _canon(_sub(xm.get("from") or "")[0])
+        if mine(xm):
+            continue  # 同一串自己追問不算對方回了
+        got.add(base)
+        if xm.get("from_session"):
+            got.add(f"{base}:{xm['from_session']}")
+    return got
+
+
+def _owed(m: dict, items: list, active: set | None = None) -> list:
+    """還欠回覆的收件人：徵求意見＝還沒回的（含沒連線的，逾期就是要讓人看到誰失聯）；一般要動手的信＝收件人裡
+    還沒有 reply_to 回覆的那幾位（ACK 只是讀了，不算回）。寄給某一串（身分:串名）的要那一串回才算；寄給身分或群組的，
+    成員任何一串回都算（寄件人自己不算）。使用者不在這裡催。"""
+    md = m.get("metadata") or {}
+    op = _opinions(m, items, active)
+    if op is not None:  # 沒連線的只在「點名寄給他」時算欠（像失聯的對帳對象）；群組／all 裡沒連線的不擋
+        named = {_canon(x) for x in _tos(md.get("to")) if x not in _groups() and x != "all"}
+        off = {x for x in (op.get("offline") or []) if _canon(x) in named}
+        return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
+    got = _repliers(m, items)
+    sender = _canon(_sub(md.get("from") or "")[0])
+    return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
+
+
+def _answered_by(addr: str, got: set, sender: str = "") -> bool:
+    """addr（身分、身分:串名、群組、all）那邊有沒有人在 got 裡回過：有串名只認那一串；群組／all 展開成員（扣寄件人）。"""
+    base, sub = _sub(addr)
+    if sub:
+        return f"{_canon(base)}:{sub}" in got
+    want = {_canon(_sub(n)[0]) for n in _members(addr)}
+    if len(want) > 1:
+        want -= {sender}
+    return bool(want & got)
+
+
+def _chain_resolved(m: dict, items: list) -> bool:
+    """已經升級過的層（例如代理、主控）代替原收件人回了原信，就算解決。"""
+    md = m.get("metadata") or {}
+    level = int(md.get("escalate_level") or 0)
+    if not level:
+        return False
+    got = _repliers(m, items)
+    sender = _canon(_sub(md.get("from") or "")[0])
+    return any(_answered_by(x, got, sender) for x in _chain(md)[:level])
+
+
+def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict | None:
+    md = m.get("metadata") or {}
+    due = md.get("due_at")
+    if not due or md.get("type") != "message" or _closed(m):
+        return None
+    try:
+        d = dt.datetime.fromisoformat(due)
+    except ValueError:
+        return None
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now < d:
+        return None
+    owed = _owed(m, items, active)
+    if not owed or _chain_resolved(m, items):
+        return None
+    out = {"due_at": due, "late_hours": round((now - d).total_seconds() / 3600, 1), "owed": owed}
+    if md.get("escalated_at"):
+        out["escalated"] = {"at": md.get("escalated_at"), "id": md.get("escalated_id") or "",
+                            "to": md.get("escalated_to") or "", "level": int(md.get("escalate_level") or 1)}
+    return out
+
+
+@mcp.tool()
+def message_overdue(session: str = "", everyone: bool = False) -> list:
+    """列出你寄出、有設 due_hours、已過期還有人沒回的留言（誰還欠、晚了幾小時、升級過沒）。
+    everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
+    對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    items = _list_all()
+    active = _active(items)
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if not md.get("due_at") or md.get("type") != "message" or _is_test(m):
+            continue
+        if not everyone:
+            if _canon(_sub(md.get("from") or "")[0]) != me:
+                continue
+            if label and (md.get("from_session") or "") != label:
+                continue
+        od = _overdue(m, items, now, active)
+        if od:
+            out.append({"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
+                        "to": md.get("to"), "subject": md.get("subject"), "project": md.get("project"), **od})
+    out.sort(key=lambda x: -x["late_hours"])
+    return out
+
+
+def _project_chain(project: str) -> list:
+    """專案卡上設定的升級鏈（負責串 → 代理裁決人 → 主控 → 使用者）。專案卡還沒有這些欄位時回空，改用 ESCALATE_TO。
+    欄位由「去主控集中化」那一包定；這裡只讀 status metadata 的 escalate_chain（逗號分隔，寫法同 to）。"""
+    try:
+        st = [m for m in _list_all() if (m.get("metadata") or {}).get("type") == "status"
+              and (m.get("metadata") or {}).get("project") == project]
+    except Exception:
+        return []
+    raw = ((st[-1].get("metadata") or {}).get("escalate_chain") or "") if st else ""
+    return [x for x in _tos(raw.lower()) if x][:ESCALATE_CHAIN_MAX] if raw.strip() else []
+
+
+def _chain(md: dict) -> list:
+    if md.get("escalate_to"):
+        return _tos(md["escalate_to"])
+    return _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+
+
+def _escalate_overdue(now=None) -> list:
+    """掃一輪：逾期還有人沒回的信，照升級鏈往下寄一層（第 k 層在過期後 (k-1)×期限長度 才寄），以原寄件人名義寄一封彙整
+    （reply_to 原信、needs_action），寫回 escalate_level／escalated_at／escalated_id／escalated_to。
+    寄不出去（例如對象就是寄件人自己）也記下、算過這一層，不重試。回這輪處理的原信編號。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    items = _list_all()
+    active = _active(items)
+    done = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if not md.get("due_at") or _is_test(m):
+            continue
+        od = _overdue(m, items, now, active)
+        if not od:
+            if md.get("escalated_at") and not md.get("escalation_done"):
+                _close_escalations(m, items)  # 原信解決或結案了：升級信跟著收掉，不留在別人的待辦
+            continue
+        chain = _chain(md)
+        level = int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0))
+        if level >= len(chain):
+            continue
+        try:
+            step = dt.timedelta(hours=float(md.get("due_hours") or 0))
+        except ValueError:
+            step = dt.timedelta(0)
+        if now < dt.datetime.fromisoformat(od["due_at"]) + step * level:
+            continue
+        target = chain[level]
+        subj = f"逾期沒回（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
+        # 大象金魚：升級信要讓沒看過前情的人（金魚）也看得懂，原信主旨、內文摘錄、誰欠、晚多久、能做什麼都寫在信裡
+        orig = (md.get("body") or "").strip()
+        body = (f"原信：{md.get('subject') or ''}\n"
+                + (f"原信內文摘錄：{orig[:ESCALATE_EXCERPT]}{'…' if len(orig) > ESCALATE_EXCERPT else ''}\n" if orig else "")
+                + (f"原信附檔／路徑：{md.get('ref')}\n" if md.get("ref") else "")
+                + f"寄件：{md.get('from')}{':' + md['from_session'] if md.get('from_session') else ''} → {md.get('to')}"
+                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要動手'}，原信編號 {m.get('id')}）\n"
+                f"期限 {_due_label(od['due_at'])}，已晚 {od['late_hours']} 小時；還沒回：{'、'.join(od['owed'])}。\n"
+                + (f"之前已升級給：{'、'.join(chain[:level])}，都還沒解決。\n" if level else "")
+                + "你可以：直接替他們回原信（reply_to 原信編號，回了就算解決、不再往下升級）、催原收件人、或請寄件人 message_close 放棄等待。"
+                "這封由伺服器自動寄出，每層只寄一次。")
+        if len(body) > 1000:
+            body = body[:997] + "…"
+        with _write_lock:  # 寄之前在鎖內重讀：寄件人剛結案或別的進程已升級過這層就不寄
+            try:
+                cur = _find_message(m.get("id"))
+            except ValueError:
+                continue
+            cmd = cur.get("metadata") or {}
+            if _closed(cur) or int(cmd.get("escalate_level") or (1 if cmd.get("escalated_at") else 0)) != level:
+                continue
+        sent_id, err = "", ""
+        try:
+            if _canon(target) == _canon(_sub(md.get("from") or "")[0]):
+                raise ValueError("升級對象就是寄件人自己")
+            res = _send(md.get("from"), target, subj, body, True, md.get("project") or "general", "",
+                        reply_to=m.get("id"), from_session=md.get("from_session") or "overdue-escalate",
+                        extra={"escalation_of": m.get("id")})
+            sent_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
+        except Exception as e:
+            err = str(e)[:120]
+        try:
+            with _write_lock:
+                cur = _find_message(m.get("id"))
+                nmd = dict(cur.get("metadata") or {})
+                if not nmd.get("escalate_to"):  # 第一次升級時把當下的鏈固定在信上，之後改專案卡或環境變數不會錯位
+                    nmd["escalate_to"] = ",".join(chain)
+                nmd["escalation_done"] = ""  # 結案又取消後再升級：之後解決時要重新收這批升級信
+                nmd.update(escalate_level=str(level + 1), escalated_at=now.isoformat(timespec="seconds"), escalated_id=sent_id,
+                           escalated_to=target if not err else f"{target}（寄不出：{err}）")
+                _st_update(m.get("id"), cur.get("memory") or "", nmd)
+        except Exception as e:  # 寄出了卻沒記下：下一輪可能重寄同一層，至少留紀錄
+            print(f"[逾期升級] {m.get('id')} 第 {level + 1} 層已寄 {sent_id or '（沒寄出）'} 但寫回失敗：{e}", flush=True)
+            continue
+        done.append(m.get("id"))
+    return done
+
+
+def _close_escalations(m: dict, items: list) -> None:
+    """原信不再逾期（有人回了或結案）：把伺服器代寄、還開著的升級信以原寄件人名義結案，原信記 escalation_done。"""
+    md = m.get("metadata") or {}
+    by = md.get("from") + (f":{md['from_session']}" if md.get("from_session") else "")
+    ok = True
+    for x in items:
+        xm = x.get("metadata") or {}
+        if xm.get("escalation_of") == m.get("id") and not _closed(x):
+            try:
+                _close(by, x.get("id"), "原信已有人回覆或已結案，這封升級信自動收掉")
+            except Exception as e:
+                ok = False
+                print(f"[逾期升級] 收掉升級信 {x.get('id')} 失敗：{e}", flush=True)
+    if not ok:
+        return  # 有一封沒收掉：先不記 escalation_done，下一輪再試
+    try:
+        with _write_lock:
+            cur = _find_message(m.get("id"))
+            nmd = dict(cur.get("metadata") or {})
+            nmd["escalation_done"] = _now_tw()
+            _st_update(m.get("id"), cur.get("memory") or "", nmd)
+    except Exception as e:
+        print(f"[逾期升級] {m.get('id')} 記 escalation_done 失敗：{e}", flush=True)
+
+
+def _escalate_loop() -> None:
+    while True:
+        time.sleep(ESCALATE_MINUTES * 60)
+        try:
+            n = _escalate_overdue()
+            if n:
+                print(f"[逾期升級] 這輪寄出 {len(n)} 封", flush=True)
+        except Exception as e:
+            print(f"[逾期升級] 這輪失敗：{e}", flush=True)
 
 
 @mcp.tool()
@@ -1227,7 +1545,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
         notice = _recall_notice(m, me, tag)  # 讀過才被撤回：再列一次叫他停手
-        if (read or closed) and not include_read and not owe and not notice:
+        od = _overdue(m, items, None, active) if md.get("due_at") else None
+        late = bool(od) and any(_for_me(x, me) and (not label or _sub(x)[1] in ("", label)) for x in od["owed"])
+        if (read or closed) and not include_read and not owe and not notice and not late:
             continue
         info = None
         parent = parent_of(md.get("reply_to"))
@@ -1246,6 +1566,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     "opinion": op})
         if closed:  # 只在結案時多這一欄，沒結案的輸出跟改版前一樣
             out[-1]["closed"] = closed
+        if md.get("due_at"):  # 有期限的信才多這兩欄
+            out[-1]["due_at"] = md.get("due_at")
+            out[-1]["overdue"] = od if late else None
     out.sort(key=lambda x: str(x["created"]))
     return out
 
@@ -2371,7 +2694,7 @@ def _archived_copy(oid: str) -> dict | None:
     return min(hits, key=lambda a: str(a.get("created_at"))) if hits else None
 
 
-def _archive_due_one(m: dict, now) -> bool:
+def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("type") != "message":
         return False
     d = _created(m)
@@ -2381,6 +2704,9 @@ def _archive_due_one(m: dict, now) -> bool:
         return False
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
+    if (m.get("metadata") or {}).get("due_at") and not _closed(m) and items is not None and _owed(m, items) \
+            and not _chain_resolved(m, items):
+        return False  # 有期限、沒結案、還有人欠回覆：逾期追蹤要看得到（回齊了就照常封存）
     return True
 
 
@@ -2404,7 +2730,7 @@ def _archive_due(items: list, now) -> list:
         threads.setdefault(root(i), []).append(m)
     out = []
     for ms in threads.values():
-        if all(_archive_due_one(m, now) for m in ms):
+        if all(_archive_due_one(m, now, items) for m in ms):
             out += ms
     out.sort(key=lambda m: str(m.get("created_at")))
     return out
@@ -5148,5 +5474,7 @@ if __name__ == "__main__":
     STORE.start()  # pg：等資料庫、建表；mem0：不用做事
     if MSG_ARCHIVE_ON:
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
+    if ESCALATE_ON:
+        threading.Thread(target=_escalate_loop, name="overdue-escalate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
     uvicorn.run(app, host="0.0.0.0", port=8890)
