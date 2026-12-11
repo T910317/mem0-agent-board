@@ -27,6 +27,12 @@
    第 2 次起 `key` 加 `#2`、`#3`（最後一哩才不會當成同一封去重）；Codex 身分只起一次線、不重叫。叫滿還沒人處理就歸到「暫時還沒解決」
    （`stalled.json`，`GET /stalled` 看得到），不再叫、不寫提醒；收件人處理掉（不在收件匣了）就自動拿掉。圓桌那封信本身不動。
 
+6. 看門狗（0.5.0）：佇列裡有信、卻超過 `WATCHDOG_SECONDS`（預設 900 秒）沒有最後一哩來領，轉送站自己用圓桌寄一封警報給 `WATCHDOG_TO`（預設 user），
+   之後同一種警報最多每 `WATCHDOG_REPEAT_SECONDS`（預設 6 小時）再寄一次；最後一哩回來就重置，下次再斷立刻能叫。
+   路由表檔案超過 `ROUTES_STALE_HOURS`（預設 48 小時）沒更新，也寄一封提醒（新開的串沒寫進路由表就收不到信）。
+   警報只有封數、收件串名和時間，**不帶信件主旨與本文**；寄不出去就記在 `/health` 的 `alert_error`，5 分鐘後再試。
+   起因：2026-12 最後一哩停了好幾天沒人發現，轉送站堆了幾百封；轉送站一直知道「沒人來領」，只是沒地方說。
+
 ## 啟用（跟圓桌同一台，docker compose）
 
 最簡單：`./install.sh --with-relay`（第一次安裝或已裝好的都可以跑）。它會把 `RELAY_RT_TOKEN`（第一個身分的權杖）、`RELAY_TOKEN`（隨機產生）補進 `.env`，並把 `relay` 加進 `COMPOSE_PROFILES`，之後 `docker compose up -d` 就會一起帶上；要一起看的其他身分自己在 `.env` 填 `RELAY_EXTRA_TOKENS`。手動做的話照下面。
@@ -50,7 +56,7 @@
 
    不帶 `--profile relay` 時這個服務不會起來，原本的四個服務完全不受影響。停掉：`docker compose --profile relay stop relay`。
 
-3. 狀態檔在 `data/relay/`（seen.json、queue.json、wakes.json、pending.json、pings.json、stalled.json），備份 `data/` 就一起備了；刪掉 seen.json 會把還在收件匣裡的舊信再排一次。
+3. 狀態檔在 `data/relay/`（seen.json、queue.json、wakes.json、pending.json、pings.json、stalled.json、watchdog.json），備份 `data/` 就一起備了；刪掉 seen.json 會把還在收件匣裡的舊信再排一次。
 
 ## 單獨部署到別台（小節點或 k3s）
 
@@ -88,6 +94,10 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `GRACE_SECONDS` | 路由表上 Claude 串的寬限期（秒），預設 600：信寄出後過了這麼久還留在收件匣才排；Codex 身分不等。0 = 都不等 |
 | `MAX_PINGS` | 路由表上 Claude 串的每封信最多叫幾次，預設 3：回報送達後信還在收件匣就再叫，叫滿歸到「暫時還沒解決」。Codex 身分固定只叫 1 次 |
 | `REPING_SECONDS` | 叫過之後隔多久再叫（秒），從最後一哩回報送達算起，預設 600，最少 60 |
+| `WATCHDOG_SECONDS` | 看門狗：有信排隊卻這麼多秒沒人來 `/wait`、`/ack`，就寄警報，預設 900；0 = 關。compose 用 `RELAY_WATCHDOG_SECONDS` |
+| `WATCHDOG_REPEAT_SECONDS` | 同一種警報隔多久才再寄，預設 21600（6 小時），最少 600 |
+| `WATCHDOG_TO` | 警報寄給誰（圓桌 `message_send` 的 `to`），預設 `user` |
+| `ROUTES_STALE_HOURS` | 路由表檔案超過幾小時沒更新就算可能過期（`/health` 標出來、寄一封提醒），預設 48；0 = 不查 |
 
 ## 端點（只給內網）
 
@@ -102,7 +112,9 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
 - `GET /health`（不用權杖）：`queued`、`leased`、`queued_labels`、`pending`（寬限期裡等著的封數）、`stalled`（暫時還沒解決的封數）、
-  `stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、`reping_seconds`、`last_poll`、`last_error`、`pid`、`version`。
+  `stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、`reping_seconds`、`last_poll`、`last_error`、`pid`、`version`，
+  0.5.0 起再加看門狗：`consumer_last_seen`（最後一哩上次來的時間）、`consumer_idle_seconds`、`watchdog_seconds`、
+  `routes_age_hours`、`routes_stale`、`alerts_sent`（各種警報上次寄出時間）、`alert_error`。
   沒有信件內容。
 
 ## 最後一哩要做什麼
