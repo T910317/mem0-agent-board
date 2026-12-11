@@ -132,7 +132,7 @@ STORE.append({"id": str(uuid.uuid4()), "memory": "x", "metadata": {"type": "note
 # ---- 寄信參數檢查 ----
 s = as_("claude-laptop")
 check("沒 needs_action 也沒徵求意見不能設期限", raises(lambda: s.message_send("codex-laptop", "一般信", due_hours=2)))
-check("期限超過上限擋下", raises(lambda: s.message_send("codex-laptop", "太久", needs_action=True, due_hours=9999)))
+check("期限超過上限擋下", raises(lambda: s.message_send("codex-laptop", "太久", needs_action=True, due_hours=200)))
 check("期限負數擋下", raises(lambda: s.message_send("codex-laptop", "負的", needs_action=True, due_hours=-1)))
 check("escalate_to 亂寫擋下", raises(lambda: s.message_send("codex-laptop", "亂寫", needs_action=True, due_hours=1, escalate_to="nobody")))
 
@@ -168,6 +168,7 @@ done = new._escalate_overdue()
 check("升級寄出一封", done == [a] and len(STORE) == n0 + 1)
 esc = STORE[-1]["metadata"]
 check("升級信寄給 escalate_to、回覆原信、要動手", esc["to"] == "user" and esc["reply_to"] == a and esc["needs_action"] == "yes")
+check("升級信不用翻前情也看得懂（主旨、誰欠、編號）", "請核 IP 清單" in esc["body"] and "codex-laptop" in esc["body"] and a in esc["body"])
 check("原信記下 escalated", get(a)["metadata"].get("escalated_id") == STORE[-1]["id"])
 check("第二輪不再寄", new._escalate_overdue() == [] and len(STORE) == n0 + 1)
 check("message_overdue 顯示已升級", as_("claude-laptop").message_overdue()[0].get("escalated", {}).get("to") == "user")
@@ -196,12 +197,62 @@ n0 = len(STORE)
 check("沒填 escalate_to 用 ESCALATE_TO", new._escalate_overdue() == [c] and STORE[-1]["metadata"]["to"] == "codex-pc")
 new.ESCALATE_TO = ""
 
-# ---- 升級對象就是寄件人自己：記下寄不出，不重試 ----
-d = sid(as_("claude-laptop").message_send("codex-laptop", "自己升級給自己", needs_action=True, due_hours=1, escalate_to="claude-laptop"))
+# ---- 送出時就擋的寫法 ----
+check("升級鏈有寄件人自己擋下", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "自己", needs_action=True, due_hours=1, escalate_to="claude-laptop")))
+check("升級鏈重複擋下", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "重複", needs_action=True, due_hours=1, escalate_to="user,user")))
+check("身分打錯字擋下", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "錯字", needs_action=True, due_hours=1, escalate_to="codex-lptop:foo")))
+check("只給 escalate_to 不給期限擋下", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "沒期限", needs_action=True, escalate_to="user")))
+check("只寄給使用者不能設期限", raises(lambda: as_("claude-laptop").message_send("user", "催使用者", needs_action=True, due_hours=1)))
+
+# ---- 寄不出（例如對象不在了）也記下、不重試 ----
+d = sid(as_("claude-laptop").message_send("codex-laptop", "對象寄不出", needs_action=True, due_hours=1, escalate_to="codex-pc"))
 age(d, 2)
+_real_send = new._send
+new._send = lambda *a, **k: (_ for _ in ()).throw(ValueError("模擬寄不出"))
 n0 = len(STORE)
 check("寄不出也記下", new._escalate_overdue() == [d] and len(STORE) == n0 and "寄不出" in get(d)["metadata"]["escalated_to"])
+new._send = _real_send
 check("寄不出不重試", new._escalate_overdue() == [])
+
+# ---- 金魚審抓到的：同身分串間信，升級信和自己追問都不能清掉逾期 ----
+h = sid(as_("claude-laptop").message_send("claude-laptop:worker", "串間要動手", needs_action=True, due_hours=2,
+                                          session="boss", escalate_to="codex-pc,user"))
+age(h, 3)
+as_("claude-laptop").message_send("claude-laptop:worker", "還在嗎", reply_to=h, session="boss")
+check("寄件人自己追問不算回", any(x["id"] == h for x in as_("claude-laptop").message_overdue(session="boss")))
+check("串間信升級第 1 層", new._escalate_overdue() == [h] and STORE[-1]["metadata"]["escalation_of"] == h)
+check("升級信不會讓逾期消失", any(x["id"] == h for x in as_("claude-laptop").message_overdue(session="boss")))
+as_("claude-laptop").message_send("claude-laptop:boss", "我是別串亂回", reply_to=h, session="other")
+check("同身分別串回覆不算指定那串回了", any(x["id"] == h for x in as_("claude-laptop").message_overdue(session="boss")))
+age(h, 2)
+check("串間信升級第 2 層", new._escalate_overdue() == [h] and STORE[-1]["metadata"]["to"] == "user")
+as_("claude-laptop").message_send("claude-laptop:boss", "做完了", reply_to=h, session="worker")
+check("指定那串回了就解除", not any(x["id"] == h for x in as_("claude-laptop").message_overdue(session="boss")))
+
+# ---- 升級對象代回原信就算解決 ----
+k = sid(as_("claude-laptop").message_send("codex-laptop", "代回測試", needs_action=True, due_hours=1, escalate_to="codex-pc,hermes-gamma"))
+age(k, 2)
+check("代回：先升級給 codex-pc", new._escalate_overdue() == [k])
+as_("codex-pc").message_send("claude-laptop", "我替他回：已處理", reply_to=k)
+check("升級對象代回就不再逾期", not any(x["id"] == k for x in as_("claude-laptop").message_overdue()))
+age(k, 5)
+check("代回後不再往下升級", new._escalate_overdue() == [])
+
+# ---- 環境變數寫多層 ----
+q = sid(as_("claude-laptop").message_send("codex-laptop", "環境變數多層", needs_action=True, due_hours=1, project="envchain"))
+age(q, 2)
+new.ESCALATE_TO = "codex-pc,hermes-gamma"
+def esc_for(mid):
+    return [x["metadata"]["to"] for x in STORE if x["metadata"].get("escalation_of") == mid]
+check("環境變數第 1 層只寄第一位", q in new._escalate_overdue() and esc_for(q) == ["codex-pc"])
+age(q, 1)
+check("環境變數第 2 層", q in new._escalate_overdue() and esc_for(q) == ["codex-pc", "hermes-gamma"])
+new.ESCALATE_TO = ""
+
+# ---- 封存不吃掉有期限還沒結案的信 ----
+check("有期限沒結案不封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW) is False)
+as_("claude-laptop").message_close(q, "收掉")
+check("結案後照常封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW) is True)
 
 # ---- 測試信不升級 ----
 e = sid(as_("claude-laptop").message_send("codex-laptop", "上線測試", needs_action=True, due_hours=1, project="inbox-test-1", escalate_to="user"))

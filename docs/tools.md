@@ -80,10 +80,11 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
-due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 720）。過期還有人沒用 reply_to 回，
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
 這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
 寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
-"claude-laptop:負責串,claude-laptop:代理,claude-laptop:navigator,user"，最多 4 層，每層只寄一次）。
+"claude-laptop:負責串,claude-laptop:代理,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
+不能有自己、不能重複）。升級過的那幾層有人代替原收件人回了原信，也算解決。
 沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
 不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
 有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
