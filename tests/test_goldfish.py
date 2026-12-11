@@ -136,6 +136,44 @@ check("判定解析", G.verdict_of("判定：退回\n…") == "退回" and G.ver
 check("遮罩：Bearer、金鑰前綴", "xyz12345678" not in G.redact("Authorization: Bearer xyz12345678")
       and "ghp_" not in G.redact("ghp_ABCDEFGHIJKLMNOP"))
 
+# 審查單：ref=ticket:單號 → packet 當材料、判定寫回 review_verdict
+all_calls = []
+ticket_fail = {"on": False}
+
+
+def fake_rpc_all(url, tok, name, args, timeout=20.0):
+    all_calls.append((tok, name, args))
+    if name == "review_list":
+        return [{"ticket_id": args["ticket_id"], "state": "recheck", "mode": "goldfish", "open_items": 1,
+                 "packet": "送審：登入改版第二輪\n【上一輪留下的待改項】\n1. 補逾時說明",
+                 "items": [{"n": 1, "text": "補逾時說明", "done": False}]}]
+    if name == "review_verdict" and ticket_fail["on"]:
+        raise RuntimeError("同一輪已判過")
+    return [{"ok": True}]
+
+
+G.rpc_all = fake_rpc_all
+rpc_calls.clear()
+relay.queue.append(item("codex-pve:t1", "codex-pve", ref="ticket:RV-7"))
+r.once()
+r.drain()
+pt = json.loads(sorted(calls.iterdir(), key=lambda p: p.stat().st_mtime)[-1].read_text(encoding="utf-8"))["prompt"]
+check("ticket: 用該身分讀審查單，packet 放進包裹", "上一輪留下的待改項" in pt and "已修好" in pt
+      and any(c[1] == "review_list" and c[0] == "tok-codex" and c[2]["ticket_id"] == "RV-7" for c in all_calls))
+vd = [c for c in all_calls if c[1] == "review_verdict"]
+check("判定寫回審查單：有條件通過→conditional、blind、待改一行一項", vd and vd[0][2]["verdict"] == "conditional"
+      and vd[0][2]["blind"] is True and vd[0][2]["items"] == "補逾時說明" and vd[0][2]["ticket_id"] == "RV-7")
+check("寫進審查單就不另寄一般回信，但有標已讀", not [c for c in rpc_calls if c[1] == "message_send"]
+      and [c[2]["message_id"] for c in rpc_calls if c[1] == "message_ack"] == ["t1"])
+ticket_fail["on"] = True
+rpc_calls.clear()
+relay.queue.append(item("codex-pve:t2", "codex-pve", ref="ticket:RV-7"))
+r.once()
+r.drain()
+check("審查單寫不進去就改回一般信", [c for c in rpc_calls if c[1] == "message_send"])
+check("解析待改與已修好", G.parse_lists("判定：退回\n理由：x\n待改：\n1. 補說明\n- 改訊息\n已修好：1, 3")
+      == (["補說明", "改訊息"], [1, 3]))
+
 srv.shutdown()
 fail = [n for n, ok in results if not ok]
 for n, ok in results:

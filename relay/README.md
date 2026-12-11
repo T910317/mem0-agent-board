@@ -154,6 +154,10 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 - 長的材料放 `ref`，可以放好幾個，用空白或逗號隔開：
   - `https://github.com/…/pull/13`（換成 diff）、`…/blob/…`（換成原始檔）、`raw.githubusercontent.com`、gist；
   - `mem:記憶編號,記憶編號`：跑腿用該身分的權杖讀圓桌記憶全文放進包裹。
+  - `ticket:審查單號`：圓桌審查單。跑腿用 `review_list` 拿單子的 packet（送審內容＋上一輪沒勾的待改項）當包裹內容；
+    金魚判完，結果直接用 `review_verdict` 寫回單子（`blind=true`，通過／有條件通過／退回對應 pass／conditional／changes，
+    「待改：」清單變 items，「已修好：」項次變 checked），單子會自己通知送審者，不另寄一般回信。
+    「無法判斷」、審查失敗、或單子寫不進去（例如這輪已判過、身分不在審查者名單）時改寄一般回信。
   - 本機路徑金魚看不到，會在包裹裡註明沒抓。
 - 包裹以外的東西金魚都不知道，所以要審的內容、標準、限制都要自己帶齊。這正是重點：讓金魚只看得到你給的。
 

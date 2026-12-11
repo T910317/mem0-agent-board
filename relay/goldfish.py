@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as R  # noqa: E402  只借 rpc（呼叫圓桌 MCP）
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BODY_MAX = 1000  # 圓桌 message_send 本文上限
 SUBJECT_MAX = 80
 DEFAULT_ENGINES = {
@@ -112,6 +112,76 @@ def redact(text: str) -> str:
     return text
 
 
+def rpc_all(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) -> list:
+    """同 relay.rpc，但不過濾沒有 id 的結果（review_list、review_verdict 的回傳不一定有 id）。"""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": f"Bearer {tok}", "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream"})
+    with urllib.request.build_opener(R._NoRedirect()).open(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+    lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]
+    out = []
+    for ln in lines:
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            continue
+        if obj.get("error"):
+            raise RuntimeError(f"圓桌回錯誤：{str(obj['error'])[:200]}")
+        res = obj.get("result") or {}
+        if res.get("isError"):
+            raise RuntimeError("圓桌回錯誤：" + "；".join(str(c.get("text", ""))[:200] for c in res.get("content") or []))
+        for c in res.get("content") or []:
+            try:
+                v = json.loads(c.get("text") or "")
+            except (ValueError, AttributeError):
+                continue
+            out.extend(v if isinstance(v, list) else [v])
+    return [m for m in out if isinstance(m, dict)]
+
+
+# ---------- 審查單（ticket:單號，配合圓桌審查單 review_list／review_verdict） ----------
+def fetch_ticket(cfg: Config, token: str, tid: str) -> tuple[str, dict | None]:
+    """回（材料文字, 單子）。單子帶 packet（送審內容＋上一輪沒勾的待改項）與 items。"""
+    try:
+        rows = rpc_all(cfg.rt_url, token, "review_list", {"ticket_id": tid})
+    except Exception as e:  # noqa: BLE001
+        return f"（沒讀到審查單 {tid}：{str(e)[:200]}）", None
+    if not rows:
+        return f"（找不到審查單 {tid}）", None
+    t = rows[0]
+    return str(t.get("packet") or "（審查單沒有送審內容）"), t
+
+
+def parse_lists(answer: str) -> tuple[list[str], list[int]]:
+    """從金魚回答抓「待改：」清單（每行一項）與「已修好：」項次。"""
+    todo, fixed, mode = [], [], ""
+    for ln in (answer or "").splitlines():
+        s = ln.strip()
+        if s.startswith("已修好"):
+            fixed += [int(x) for x in re.findall(r"\d+", s.split("：", 1)[-1].split(":", 1)[-1])]
+            mode = ""
+            continue
+        if s.startswith("待改"):
+            mode = "todo"
+            rest = re.split(r"[：:]", s, 1)[1].strip() if re.search(r"[：:]", s) else ""
+            if rest:
+                todo.append(rest)
+            continue
+        if mode == "todo":
+            if not s:
+                continue
+            if re.match(r"^(判定|理由)", s):
+                mode = ""
+                continue
+            todo.append(re.sub(r"^([-*•]|\d+[.、)])\s*", "", s))
+    return [x[:200] for x in todo if x][:30], sorted(set(fixed))
+
+
+VERDICT_CODE = {"通過": "pass", "有條件通過": "conditional", "退回": "changes"}
+
+
 # ---------- 材料：ref 指到的東西由跑腿抓，金魚自己不抓 ----------
 def ref_parts(ref: str) -> list[str]:
     return [x for x in re.split(r"[\s,]+", ref or "") if x]
@@ -156,15 +226,20 @@ def fetch_mem(cfg: Config, token: str, ids: str) -> str:
     return "\n\n".join(f"[{str(m.get('id', ''))[:8]}] {m.get('text', '')}" for m in items) or f"（圓桌記憶 {ids} 是空的）"
 
 
-def materials(cfg: Config, token: str, ref: str) -> list[tuple[str, str]]:
+def materials(cfg: Config, token: str, ref: str, tickets: list | None = None) -> list[tuple[str, str]]:
     out = []
     for part in ref_parts(ref):
-        if part.startswith("mem:"):
+        if part.startswith("ticket:"):
+            text, t = fetch_ticket(cfg, token, part[7:])
+            if t is not None and tickets is not None:
+                tickets.append(dict(t, _tid=part[7:]))
+            out.append((f"審查單 {part[7:]}", text))
+        elif part.startswith("mem:"):
             out.append((part, fetch_mem(cfg, token, part[4:])))
         elif part.startswith("https://"):
             out.append((part, fetch_url(cfg, part)))
         else:
-            out.append((part, "（沒抓：只收 https 網址或 mem:記憶編號；本機路徑金魚看不到，請大象改成上面兩種）"))
+            out.append((part, "（沒抓：只收 https 網址、mem:記憶編號或 ticket:審查單號；本機路徑金魚看不到）"))
     return out
 
 
@@ -178,6 +253,8 @@ def packet(it: dict, mats: list[tuple[str, str]]) -> str:
         "回答格式（全部 900 字以內，繁體中文）：",
         "第一行只寫「判定：通過」「判定：有條件通過」「判定：退回」或「判定：無法判斷」其中一個。",
         "接著逐條列理由；有條件通過或退回時，再列「待改：」清單，每條一句、可以照著改。",
+        "如果送審內容裡有「上一輪留下的待改項」，逐項看這輪改好了沒，另起一行寫「已修好：」加改好的項次（例如 已修好：1,3），"
+        "沒改好的照樣列進「待改：」。",
         "",
         "===== 送審內容 =====",
         f"主旨：{it.get('subject', '')}",
@@ -272,6 +349,30 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             log(f"{label}：標已讀失敗：{str(e)[:200]}")
 
+    def verdict_ticket(self, it: dict, t: dict, answer: str) -> bool:
+        """有審查單：判定寫回單子（review_verdict），成功就標已讀並回 True；無法判斷或寫不進去回 False，改走一般回信。"""
+        code = VERDICT_CODE.get(verdict_of(answer))
+        label = it.get("label") or ""
+        tok = self.cfg.tokens.get(label)
+        if not code or not tok:
+            return False
+        todo, fixed = parse_lists(answer)
+        if code == "changes" and not todo:
+            todo = ["（金魚判退回但沒列待改項，請看理由）"]
+        args = {"ticket_id": t["_tid"], "verdict": code, "reason": answer[:BODY_MAX], "items": "\n".join(todo),
+                "checked": ",".join(str(n) for n in fixed), "blind": True}
+        try:
+            rpc_all(self.cfg.rt_url, tok, "review_verdict", args)
+        except Exception as e:  # noqa: BLE001
+            log(f"{label}：審查單 {t['_tid']} 判定寫不進去，改回信：{str(e)[:200]}")
+            return False
+        try:
+            R.rpc(self.cfg.rt_url, tok, "message_ack", {"message_id": it.get("id", "")})
+        except Exception as e:  # noqa: BLE001
+            log(f"{label}：標已讀失敗：{str(e)[:200]}")
+        log(f"{label}：審查單 {t['_tid']} 判 {code}")
+        return True
+
     def handle(self, it: dict) -> None:
         tag = f"{it.get('label')}：信 {str(it.get('id', ''))[:8]}"
         try:
@@ -285,9 +386,12 @@ class Runner:
                         pass
                 return
             tok = self.cfg.tokens.get(it.get("label") or "", "")
-            prompt = packet(it, materials(self.cfg, tok, it.get("ref") or ""))
+            tickets: list = []
+            prompt = packet(it, materials(self.cfg, tok, it.get("ref") or "", tickets))
             code, ans = self.run_goldfish(it.get("label") or "", prompt)
             ok = code == 0 and bool(ans)
+            if ok and tickets and self.verdict_ticket(it, tickets[0], ans):
+                return
             self.reply(it, ans or "（金魚沒有回答）", ok)
             log(f"{tag} 審完，判定 {verdict_of(ans) if ok else '失敗'}")
         finally:
