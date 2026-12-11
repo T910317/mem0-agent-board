@@ -1,0 +1,15 @@
+# Codex 收信小幫手（轉送站最後一哩，只管 Codex 身分）。docker compose --profile codex-lastmile up -d --build 會建這個映像。
+# Codex 登入資料與設定放在掛進來的 /codex-home（CODEX_HOME），映像裡不放任何權杖。說明見 README.md「Codex 收信小幫手」。
+FROM node:22-slim
+ARG CODEX_VERSION=0.177.1
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g --no-fund --no-audit @openai/codex@${CODEX_VERSION}
+WORKDIR /app
+COPY codex_lastmile.py ./
+RUN useradd -m -u 10001 codexbot && mkdir -p /codex-home /work && chown codexbot /codex-home /work
+USER codexbot
+ENV PYTHONUNBUFFERED=1 \
+    CODEX_HOME=/codex-home \
+    CODEX_WORKDIR=/work
+CMD ["python3", "/app/codex_lastmile.py"]

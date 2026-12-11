@@ -74,7 +74,7 @@ try:
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
@@ -511,8 +511,21 @@ class Relay:
         self.stalled = {k: v for k, v in self.stalled.items() if now - float(v.get("stalled_at") or now) < SEEN_KEEP}
 
     # 交給最後一哩
-    def _deliverable_locked(self, now: float) -> list[dict]:
-        return [it for it in self.queue if it.get("lease_until", 0) <= now]
+    @staticmethod
+    def _wanted(it: dict, want: dict | None) -> bool:
+        """0.6.0：/wait 分流。want={"only": "codex"|"claude"|"", "labels": set()}；None 或空 = 全部都要。"""
+        if not want:
+            return True
+        only = want.get("only") or ""
+        if only == "codex" and not it.get("is_codex"):
+            return False
+        if only == "claude" and it.get("is_codex"):
+            return False
+        labels = want.get("labels")
+        return not labels or it.get("label") in labels
+
+    def _deliverable_locked(self, now: float, want: dict | None = None) -> list[dict]:
+        return [it for it in self.queue if it.get("lease_until", 0) <= now and self._wanted(it, want)]
 
     @staticmethod
     def _public(it: dict) -> dict:
@@ -520,12 +533,12 @@ class Relay:
         out["queued_at"] = now_str(it["queued_at"])
         return out
 
-    def take(self, now: float | None = None) -> list[dict]:
-        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。"""
+    def take(self, now: float | None = None, want: dict | None = None) -> list[dict]:
+        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。want 見 _wanted。"""
         now = time.time() if now is None else now
         gave_up = []
         with self.lock:
-            items = self._deliverable_locked(now)
+            items = self._deliverable_locked(now, want)
             for it in [it for it in items if it.get("attempts", 0) >= self.cfg.max_attempts]:
                 # 0.3.0：交滿 MAX_ATTEMPTS 次還沒回報送達，不再交，歸到「暫時還沒解決」
                 items.remove(it)
@@ -552,19 +565,20 @@ class Relay:
         with self.lock:
             self.last_consumer = time.time() if now is None else now
 
-    def wait(self, max_wait: float) -> list[dict]:
-        """長輪詢：有能交的就立刻回，不然最多等 max_wait 秒。"""
+    def wait(self, max_wait: float, want: dict | None = None) -> list[dict]:
+        """長輪詢：有能交的就立刻回，不然最多等 max_wait 秒。want 只領某些信（見 _wanted）。"""
         self.touch_consumer()
         deadline = time.time() + max(0.0, min(max_wait, MAX_WAIT))
         with self.cond:
             while not self.stop.is_set():
                 now = time.time()
-                if self._deliverable_locked(now) or now >= deadline:
+                if self._deliverable_locked(now, want) or now >= deadline:
                     break
-                nxt = min((it.get("lease_until", 0) for it in self.queue), default=None)  # 租約到期也要醒
+                nxt = min((it["lease_until"] for it in self.queue  # 租約到期也要醒；別人的信不算，免得空轉
+                           if it.get("lease_until", 0) > now and self._wanted(it, want)), default=None)
                 timeout = deadline - now if nxt is None else max(0.05, min(deadline - now, nxt - now))
                 self.cond.wait(timeout)
-        return self.take()
+        return self.take(want=want)
 
     def ack(self, keys, now: float | None = None) -> int:
         """最後一哩回報送達：從佇列移除；這封的「上次叫」時間改成現在，再叫的間隔從送達算起。"""
@@ -732,7 +746,11 @@ class Handler(BaseHTTPRequestHandler):
             max_wait = float((q.get("max_wait") or [MAX_WAIT])[0])
         except ValueError:
             max_wait = MAX_WAIT
-        items = self.server.relay.wait(max_wait)
+        only = (q.get("only") or [""])[0].strip().lower()
+        if only not in ("", "codex", "claude"):
+            return self._send(400, {"ok": False, "error": "only 只能是 codex 或 claude"})
+        labels = {x.strip() for x in ",".join(q.get("labels") or []).split(",") if x.strip()}
+        items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None)
         return self._send(200, {"ok": True, "items": items, "server_time": now_str()})
 
     def do_POST(self):

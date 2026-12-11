@@ -104,6 +104,8 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 權杖放 `Authorization: Bearer …`（或 `?token=…`）。
 
 - `GET /wait?max_wait=50`：長輪詢。有信就回 `{"ok":true,"items":[…]}`，等滿 `max_wait`（上限 50 秒）沒信回空的 `items`。
+  0.6.0 起可分流：`only=codex` 只領 Codex 身分的信、`only=claude` 只領 Claude 串的信，`labels=a,b` 只領這幾個收件串／身分的信。
+  不帶就跟以前一樣全部都領。有兩個最後一哩時（例如個人電腦管 Claude 串、常駐機管 Codex），兩邊要各帶自己的 `only`，不然會互搶。
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
@@ -127,6 +129,38 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 3. 每封送達後 `POST /ack`；送不到（對話串不在、SendMessage 失敗）也回報、不重試、不用另外留提醒：轉送站會隔 `REPING_SECONDS` 再叫，
    叫滿 `MAX_PINGS` 次就歸到「暫時還沒解決」，`GET /stalled` 看得到。
 4. 處理完再把等信器掛回去。
+
+## Codex 收信小幫手（0.6.0）
+
+`codex_lastmile.py` 是只管 Codex 身分的最後一哩。放在一直開著的機器上（PVE 的 VM 或容器都行），Codex 就不用靠某台個人電腦開著才叫得醒，那台重灌、關機也不影響。
+
+它做的事：長輪詢 `/wait?only=codex`，每封信起一條 `codex exec`，派工單叫 Codex 自己用圓桌 `inbox` 讀全文、處理、`message_send` 回信、`message_ack`。起得來就 ack；起不來不 ack，轉送站租約到期會再交，交滿就進「暫時還沒解決」。預設唯讀沙盒，同時最多 2 條，一條最多跑 30 分鐘。
+
+用 compose 起（跟轉送站同一台）：
+
+1. 圓桌 `.env` 給這個 Codex 一個身分，名字要 `codex` 開頭（例如 `MCP_TOKEN_CODEX_PVE`），並把它加進轉送站的 `RELAY_EXTRA_TOKENS`，轉送站才會替它看信。
+2. `mkdir -p data/codex-home data/codex-work && sudo chown 10001 data/codex-home data/codex-work`（容器用 uid 10001 跑）。
+3. 登入一次（月費帳號，不用 API 金鑰）：`docker compose --profile codex-lastmile run --rm codex-lastmile codex login --device-auth`，照畫面到瀏覽器輸入代碼。
+4. `data/codex-home/config.toml` 加圓桌 MCP。同一個 compose 裡網址用 `http://roundtable:8890/mcp`，權杖用第 1 步那個身分的。寫法同主 README 的 Codex 那段。
+5. 人設、審查標準寫在 `data/codex-work/AGENTS.md`（Codex 每次都會讀）。換機器只要搬這個檔和第 4 步的設定，記憶本來就在圓桌上。
+6. `docker compose --profile relay --profile codex-lastmile up -d --build`，`docker compose logs -f codex-lastmile` 看它領信。
+
+另一台電腦上原本的最後一哩（管 Claude 串的那個）要改成帶 `only=claude`，不然它會先把 Codex 的信領走。
+
+不用 compose 也行：任何裝了 Python 3 和 Codex CLI 的機器，設 `RELAY_URL`、`RELAY_TOKEN` 後跑 `python3 codex_lastmile.py`。`--once` 只領一批、跑完就結束；`--print-job` 印派工單範例。
+
+| 變數 | 說明 |
+|---|---|
+| `RELAY_URL` | 轉送站網址（必填） |
+| `RELAY_TOKEN` | 同轉送站那把（必填） |
+| `CODEX_LABELS` | 只管這幾個身分，逗號分隔；空的就是全部 Codex 身分 |
+| `CODEX_BIN` | codex 指令，預設 `codex` |
+| `CODEX_ARGS` | 給 `codex exec` 的參數，預設 `--skip-git-repo-check --sandbox read-only` |
+| `CODEX_WORKDIR` | Codex 在哪個資料夾跑（放 AGENTS.md），容器裡是 `/work` |
+| `CODEX_MAX_PARALLEL` | 同時最多幾條，預設 2 |
+| `CODEX_TIMEOUT` | 一條最多跑幾秒，預設 1800 |
+
+注意：看門狗看的是「最後一哩多久沒來」，任何一個最後一哩來過都算。兩個最後一哩時，其中一個停了看門狗不一定發現，請各自看 `docker compose ps` 或日誌。
 
 ## 安全須知
 

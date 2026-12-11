@@ -4,6 +4,11 @@
 
 ## 未發布
 
+**轉送站 0.5.0 → 0.6.0：Codex 收信小幫手（Codex 不再靠某台個人電腦開著）**
+- 新增 `relay/codex_lastmile.py`：只管 Codex 身分的最後一哩，放在一直開著的機器上。每封信起一條 `codex exec`，讓 Codex 自己用圓桌讀信、處理、回信。附 `relay/Dockerfile.codex` 和 compose 選用服務 `codex-lastmile`（`--profile codex-lastmile`），登入走月費帳號，不用 API 金鑰。
+- `/wait` 可分流：`only=codex`／`only=claude`、`labels=a,b`。不帶就跟以前一樣。**有兩個最後一哩時，原本那個要改帶 `only=claude`**，不然會先把 Codex 的信領走。
+- 測試：轉送站 143 項（新增 8 項分流），小幫手 12 項。
+
 **轉送站 0.4.0 → 0.5.0：看門狗**
 - 佇列有信、卻超過 15 分鐘（`WATCHDOG_SECONDS`）沒有最後一哩來領，轉送站自己用圓桌寄一封警報給 `user`；同一種警報最多每 6 小時再寄一次，最後一哩回來就重置。
 - 路由表檔案超過 48 小時（`ROUTES_STALE_HOURS`）沒更新也寄一封提醒，`/health` 多標 `routes_stale`。

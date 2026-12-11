@@ -151,3 +151,26 @@ services:
       interval: 30s
       timeout: 6s
       retries: 3
+
+  codex-lastmile:
+    # Codex 收信小幫手（選用）：只領寄給 Codex 身分的信，每封起一條 codex exec 讓它自己讀信、回信。
+    # 放在一直開著的機器上，就不用靠某台個人電腦開著。要用：
+    #   1. .env 設 RELAY_TOKEN（同轉送站）；只想管某幾個身分再設 CODEX_LABELS=codex-pve,codex-xxx
+    #   2. 先登入一次（月費帳號）：docker compose --profile codex-lastmile run --rm codex-lastmile codex login --device-auth
+    #   3. 在 ./data/codex-home/config.toml 設好圓桌 MCP（那個 Codex 身分的權杖），人設／審查標準寫在 ./data/codex-work/AGENTS.md
+    #   4. docker compose --profile relay --profile codex-lastmile up -d --build
+    # 說明見 relay/README.md「Codex 收信小幫手」。
+    build:
+      context: ./relay
+      dockerfile: Dockerfile.codex
+    profiles: ["codex-lastmile"]
+    restart: unless-stopped
+    environment:
+      RELAY_URL: http://relay:8891
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
+      CODEX_LABELS: ${CODEX_LABELS:-}
+      CODEX_MAX_PARALLEL: ${CODEX_MAX_PARALLEL:-2}
+      CODEX_TIMEOUT: ${CODEX_TIMEOUT:-1800}
+    volumes:
+      - ./data/codex-home:/codex-home
+      - ./data/codex-work:/work
