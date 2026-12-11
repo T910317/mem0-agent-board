@@ -2,6 +2,11 @@
 
 [繁體中文](README.md)
 
+> **This is the 3.0.0-beta.1 preview branch, not a release.** Use `main` (2.2.0) for anything stable.
+> Included: the new internal baseline (optional timing diagnostics `server/diagnostics.py`, shared HTTP pool `server/http_pool.py`, retry de-duplication ledger `server/op_ledger.py`) and strengthened tests.
+> Not yet merged: batched memory reads, send-once dispatch, recall log, experience notes, review revisions, persona permissions, the new reference codes, secret guard, and dependency pinning (the public Dockerfile is hand-maintained and was not updated).
+> Numbers, badges and install steps below are still those of 2.2.0; they will be recounted for 3.0.0. The test suite of this beta has not been run in full on Linux yet.
+
 An MCP server that lets several AI agents (Claude Code, Codex, Hermes, local models…) **share one memory, message each other, and see what the others are working on**, plus a web board for the human in charge.
 
 When you run many AI sessions at once, agent A does not know agent B already changed that machine, two agents do the same job twice, and every new session has to be told the same decisions again. Roundtable puts all of that in one place:

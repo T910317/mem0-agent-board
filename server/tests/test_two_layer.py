@@ -218,8 +218,10 @@ check("memory_get 拿得到交流層的留言", S.memory_get(m_new["id"][:8])[0]
 check("memory_list 兩層都列（type=message 有新舊兩層的信）",
       {m_old, m_new["id"]} <= {x["id"] for x in S.memory_list(type="message", limit=200)["items"]})
 DB.append({**copy.deepcopy(row(m_old)), "user_id": OPS})  # 搬到一半：同一則兩邊都在
+S._list_invalidate()
 check("搬到一半同一則兩邊都在：合併列表只算一次", sum(1 for m in S._list_all() if m["id"] == m_old) == 1)
 DB.pop()
+S._list_invalidate()
 
 # ── 3. memory_search 選層 ──
 S._kw_snap.clear()
@@ -256,6 +258,7 @@ moved = 0
 for m in DB:  # 等同 UPDATE memories SET payload.user_id='roundtable-ops' WHERE user_id='roundtable' AND type IN (message, claim)
     if m["user_id"] == MEM and (m["metadata"] or {}).get("type") in ("message", "claim"):
         m["user_id"], moved = OPS, moved + 1
+S._list_invalidate()  # 直接搬假資料沒有經過正式寫入路徑；after 必須重讀兩層。
 after = (S._feed(500), S._whiteboard(S._list_all()), S.inbox(include_read=True),
          sorted(x["id"] for x in S.claim_check()), S.memory_list(limit=200)["total"])
 check("搬了舊的留言和認領", moved == 2)
@@ -290,6 +293,10 @@ a1 = seed(OPS, "[訊息] codex-laptop→all｜交流層的舊通知", {"type": "
           "subject": "交流層的舊通知", "body": "", "needs_action": "no", "read_by": "", "project": "mem0"}, created=old_t)
 a2 = seed(MEM, "[訊息] codex-laptop→all｜沒搬到的舊通知", {"type": "message", "to": "all", "from": "codex-laptop",
           "subject": "沒搬到的舊通知", "body": "", "needs_action": "no", "read_by": "", "project": "mem0"}, created=old_t)
+# 列表快取：程式 f40ff75／664f379 起 _list_all 預設記 5 秒，過期後同步重抓；只有另開 RT_LIST_STALE_S 才先給舊的。
+# seed() 直接寫假資料庫、沒走伺服器的寫入路徑，
+# 快取不知道多了兩則舊留言，封存就看不到它們。所以在直接塞資料後手動作廢快取（正式環境的寫入都會作廢或換單筆）。
+S._list_invalidate()
 r = S._archive_old_messages(now=dt.datetime(2026, 11, 10, tzinfo=dt.timezone.utc))
 arch = {(m["metadata"] or {}).get("orig_id") for m in DB if m["user_id"] == S.MSG_ARCHIVE_UID}
 check("封存：交流層的舊留言搬進封存區、原處刪掉", a1 in arch and row(a1) is None)

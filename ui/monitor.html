@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="monitor-version" content="2.22.3"><meta name="monitor-revision" content="2"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="monitor-version" content="2.24.20"><meta name="monitor-revision" content="3"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -59,6 +59,7 @@ main{min-width:0;padding:18px 24px 48px;max-width:1240px;width:100%;margin:0 aut
 .anom header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-bottom:8px}.anom h2{font-size:15.5px;margin:0}.anom .sub{font-size:12.5px;color:var(--mut)}
 .anom .cp{margin-left:auto;border:1px solid var(--bd);border-radius:6px;background:none;padding:3px 12px;font-size:13px;color:var(--tx);white-space:nowrap}.anom .cp:hover{background:var(--hover)}
 .anom ol{list-style:none;margin:0;padding:0}.anom li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:10px 0;border-top:1px solid var(--bd)}.anom li:first-child{border-top:0}
+.anom .guess{display:inline-block;margin:0 2px 0 6px;padding:0 6px;border:1px solid var(--bd);border-radius:99px;color:var(--mut);font-size:11px;font-weight:400;line-height:18px;vertical-align:1px}
 .anom .at{font-weight:600;font-variant-numeric:tabular-nums}.anom .at .tag{display:inline-block;margin-left:8px;padding:0 8px;border-radius:99px;background:var(--badbg);color:var(--bad);font-size:12px;font-weight:600;line-height:22px}
 .anom .kv{font-size:13.5px;color:var(--mut);overflow-wrap:anywhere}.anom .kv b{color:var(--tx);font-weight:600}.anom .kv .bad{color:var(--bad);font-weight:600}
 .anom li .cp{grid-column:2;grid-row:1/span 3;align-self:start;margin:0}.anom .none2{margin:4px 0;color:var(--mut);font-size:14px}
@@ -176,11 +177,46 @@ main{max-width:1680px}
 .releasebar .rbpop a,.releasebar .rbpop button{display:flex!important;width:100%;margin:0!important;justify-content:flex-start;text-align:left;min-height:34px;padding:0 10px;border:0!important;border-radius:6px;background:none;font-size:13.5px;text-decoration:none;color:var(--tx)}
 .releasebar .rbpop a:hover,.releasebar .rbpop button:hover{background:var(--hover)}
 .releasebar .rbpop .vswitch{color:var(--ac)}.releasebar .rbpop .rlback{color:var(--rl-danger);border-top:1px solid var(--bd)!important;border-radius:0 0 6px 6px;margin-top:4px!important}
-@media(max-width:760px){.heading{gap:8px}.refresh{width:100%;justify-content:flex-start}.refresh .rlab{order:0}.side .acctrow{display:none}
+@media(max-width:760px){.heading{gap:8px}.refresh{width:100%;justify-content:flex-start}.refresh .rlab{order:0}.side .acctrow{margin:4px 0 0;justify-content:flex-end}.side .acctrow a,.side .acctrow button{display:inline-flex;align-items:center;min-height:36px;padding:4px 10px}
 .health{padding:8px 10px;font-size:14px;margin-bottom:10px}.health a{margin-left:0}
 .tile .sub{display:none}.tile .cmp{font-size:12.5px;white-space:normal}.dtl{padding:16px 14px 14px}.dtl .big .v{font-size:26px}}
 /* uPlot 1.6.32 的樣式（npm 套件 uplot，MIT）內嵌，不靠 CDN */
 .uplot, .uplot *, .uplot *::before, .uplot *::after {box-sizing: border-box;}.uplot {font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";line-height: 1.5;width: min-content;}.u-title {text-align: center;font-size: 18px;font-weight: bold;}.u-wrap {position: relative;user-select: none;}.u-over, .u-under {position: absolute;}.u-under {overflow: hidden;}.uplot canvas {display: block;position: relative;width: 100%;height: 100%;}.u-axis {position: absolute;}.u-legend {font-size: 14px;margin: auto;text-align: center;}.u-inline {display: block;}.u-inline * {display: inline-block;}.u-inline tr {margin-right: 16px;}.u-legend th {font-weight: 600;}.u-legend th > * {vertical-align: middle;display: inline-block;}.u-legend .u-marker {width: 1em;height: 1em;margin-right: 4px;background-clip: padding-box !important;}.u-inline.u-live th::after {content: ":";vertical-align: middle;}.u-inline:not(.u-live) .u-value {display: none;}.u-series > * {padding: 4px;}.u-series th {cursor: pointer;}.u-legend .u-off > * {opacity: 0.3;}.u-select {background: rgba(0,0,0,0.07);position: absolute;pointer-events: none;}.u-cursor-x, .u-cursor-y {position: absolute;left: 0;top: 0;pointer-events: none;will-change: transform;}.u-hz .u-cursor-x, .u-vt .u-cursor-y {height: 100%;border-right: 1px dashed #607D8B;}.u-hz .u-cursor-y, .u-vt .u-cursor-x {width: 100%;border-bottom: 1px dashed #607D8B;}.u-cursor-pt {position: absolute;top: 0;left: 0;border-radius: 50%;border: 0 solid;pointer-events: none;will-change: transform;/*this has to be !important since we set inline "background" shorthand */background-clip: padding-box !important;}.u-axis.u-off, .u-select.u-off, .u-cursor-x.u-off, .u-cursor-y.u-off, .u-cursor-pt.u-off {display: none;}
+/* 2.24.14 監控總表 */
+.mb{background:var(--card);border:1px solid var(--bd);border-radius:10px;margin:0 0 14px;box-shadow:0 1px 2px rgba(0,0,0,.08),0 6px 18px rgba(0,0,0,.07);min-width:0}
+.mb>header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:12px 16px 10px;border-bottom:1px solid var(--bd)}
+.mb>header h2{margin:0;font-size:17px;font-weight:700}.mb>header .mbw{font-size:13px;color:var(--mut)}
+.mbV{padding:12px 16px;border-bottom:1px solid var(--bd);display:flex;gap:10px;align-items:flex-start}
+.mbV .mbi{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;color:#fff;background:var(--st-unk);margin-top:1px}
+.mbV.ok .mbi{background:var(--st-ok)}.mbV.warn .mbi{background:var(--st-warn)}.mbV.bad .mbi{background:var(--st-bad)}
+.mbV b{font-size:16px}.mbV p{margin:2px 0 0;font-size:13.5px;color:var(--mut)}.mbV .mbvt{min-width:0;overflow-wrap:anywhere}
+.mbH,.mbR{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.35fr) minmax(0,.9fr) minmax(0,.85fr);gap:4px 14px;padding:10px 16px;align-items:start}
+.mbH{padding-top:8px;padding-bottom:6px;font-size:12px;color:var(--mut);letter-spacing:.04em;border-bottom:1px solid var(--bd)}
+.mbR{border-bottom:1px solid var(--bd);border-left:4px solid transparent;padding-left:12px}.mbR:last-of-type{border-bottom:0}
+.mbR.bad{border-left-color:var(--st-bad);background:var(--badbg)}.mbR.warn{border-left-color:var(--st-warn)}
+.mbN{min-width:0}.mbN b{display:block;font-size:15px}.mbN small{display:block;color:var(--mut);font-size:12.5px;line-height:1.45}
+.mbN code{font:inherit;font-size:12px;color:var(--mut)}
+.mbX{min-width:0;font-variant-numeric:tabular-nums}.mbX .big{font-size:22px;font-weight:700;line-height:1.2;letter-spacing:-.01em}
+.mbX .big small{font-size:13px;font-weight:500;color:var(--mut);margin-left:2px}.mbX .p50{font-size:12.5px;color:var(--mut)}
+.mbBar{position:relative;height:3px;border-radius:2px;background:var(--grid);margin:6px 0 2px;max-width:220px}
+.mbBar i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--st-ok);width:0;transition:width .4s cubic-bezier(.2,.7,.3,1)}
+.mbR.warn .mbBar i{background:var(--st-warn)}.mbR.bad .mbBar i{background:var(--st-bad)}
+.mbBar u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--tx);opacity:.55;border-radius:1px}
+.mbL{min-width:0;font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums}.mbL b{color:var(--tx);font-weight:600}
+.mbS{min-width:0;font-size:13px}.mbS .st{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:11px;font-size:12px;font-weight:600;background:var(--okbg);color:var(--st-ok-tx);white-space:nowrap}
+.mbR.warn .st{background:var(--warnbg);color:var(--st-warn-tx)}.mbR.bad .st{background:var(--st-bad);color:#fff}.mbR.unk .st{background:var(--hover);color:var(--st-unk-tx)}
+.mbS small{display:block;color:var(--mut);font-size:12.5px;margin-top:3px;line-height:1.45;overflow-wrap:anywhere}
+.mbF{padding:10px 16px 12px;font-size:12.5px;color:var(--mut);border-top:1px solid var(--bd);line-height:1.6}
+.mmT{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 12px;padding:10px 14px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);font-weight:600;text-align:left}
+.mmT:hover{background:var(--hover)}.mmT .car{display:inline-block;transition:transform .16s cubic-bezier(.2,.7,.3,1)}.mmT[aria-expanded="true"] .car{transform:rotate(90deg)}
+.mmT small{font-weight:400;color:var(--mut);font-size:13px}
+@keyframes mbUp{from{opacity:.001;transform:translateY(8px)}to{opacity:1;transform:none}}
+.mbR.in{animation:mbUp .16s cubic-bezier(.2,.7,.3,1) both}#monMore.in{animation:mbUp .16s cubic-bezier(.2,.7,.3,1) both}
+@media (prefers-reduced-motion:reduce){.mbR.in,#monMore.in{animation:none}.mbBar i,.mmT .car{transition:none}}
+@media (max-width:760px){.mbH{display:none}.mbR{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px 10px 10px}
+.mbR .mbX{grid-column:1/-1;grid-row:2}.mbR .mbL{grid-column:1/-1;grid-row:3}.mbR .mbS{grid-column:2;grid-row:1;text-align:right}
+.mbR .mbS small{display:none}.mbR .mbL .lt{display:inline}.mbV{padding:10px 12px}.mb>header{padding:10px 12px}.mbF{padding:10px 12px}}
+@media (min-width:761px){.mbL .lt{display:none}}
 </style><script>/* 預覽跟正式版一樣（沒有待採用的修改）就直接回正式版頁，不讓使用者看到預覽 */(()=>{const m=/^\/board\/preview(\/memory|\/versions|\/monitor)?\/?$/.exec(location.pathname);if(!m)return;try{if(window.frameElement&&window.rtPageHidden())return}catch(e){}/* 2.22.3 外殼背景預載（藏著）的頁不自己轉正式版，由外殼管；正在看的頁照舊轉 */const d=document.documentElement,show=()=>{d.style.visibility=''};d.style.visibility='hidden';setTimeout(show,2500);const own=(document.querySelector('meta[name$="-revision"]')||{}).content;fetch('/board',{cache:'no-store'}).then(r=>r.ok?r.text():'').then(t=>{const s=(/board-revision" content="(\d+)/.exec(t)||[])[1];if(own&&s===own)location.replace('/board'+(m[1]||'')+location.search+location.hash);else show()}).catch(show)})()</script><style>
 /* 本機採用項 M02/M03/M07/M08/M10 */
 .charts{grid-template-columns:repeat(2,minmax(0,1fr))}#c-errors,#c-primary{grid-column:1/-1}.tile .lb{white-space:normal}.term{font-size:11px;font-weight:400;color:var(--mut);margin-left:5px}.group-title{font-size:18px;margin:24px 0 12px;grid-column:1/-1}.jump .group-label{font-size:12px;color:var(--mut);padding:12px 10px 3px}.node.down{color:var(--st-warn-tx)}.node.down i{background:var(--st-warn)}.node.unknown i{background:transparent;border:1.5px dashed var(--mut)}.node.off i{background:var(--st-unk)}.node.off{color:var(--mut)}.nodes{align-items:flex-start}.node{white-space:normal;max-width:100%}.node small{max-width:200px}.chart header{align-items:center}.plot-options{display:flex;flex-wrap:wrap;gap:5px;margin-left:auto}.plot-options select,.monitor-settings select{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px;font-size:12px;max-width:100%}.monitor-settings{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-top:24px;min-width:0}.monitor-settings h2{font-size:16px;margin:0 0 10px}.monitor-settings label{display:flex;flex-direction:column;gap:5px;margin:12px 0;font-size:13px}.monitor-settings .hint{font-size:12px;color:var(--mut)}
@@ -280,7 +316,7 @@ const pageName=()=>{const m=/^\/board(?:\/preview)?(?:\/([a-z]+))?/.exec(locatio
 const ver=()=>meta('version').replace(/-rc\.\d+$/,''),build=()=>{const m=document.querySelector('meta[name="ui-build"]');return m?m.content:''};
 /* 版號：v2.15.0 · 內部 <git 短碼> / rev <內部流水號> */
 const tail=()=>{const b=build(),r=meta('revision');return b||r?' · 內部 '+(b||'—')+(r?' / rev '+r:''):''};
-const label=el=>{const t=el.textContent;if(!/^v\d/.test(t)||t.includes('內部'))return;el.textContent=t+tail()};
+const label=el=>{const x=tail().replace(/^ · /,'');if(/^v\d/.test(el.textContent)&&x&&el.title!==x)el.title=x};
 const watch=()=>document.querySelectorAll('[data-ui-version]').forEach(el=>{label(el);new MutationObserver(()=>label(el)).observe(el,{childList:true,characterData:true,subtree:true})});
 /* 左側目錄：目前捲到哪一段就把那一項標亮（只在捲動時算，用 requestAnimationFrame 合併） */
 const spy=()=>{const links=[...document.querySelectorAll('.side .jump a[href^="#"]')];if(!links.length)return;const tg=links.map(a=>document.querySelector(a.getAttribute('href')));let raf=0;
@@ -313,27 +349,29 @@ const info=['','── 自動附上 ──','頁面：'+location.pathname+locati
 const body=(d+'\n'+info).slice(0,1000);
 const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done('已送到 Claude（公告欄負責串）');say('已送出，Claude 會處理。','ok');go.hidden=true}
+tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
 catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
-const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver()+tail():'')};
+const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
-const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title='這一頁的版本：'+v});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent='這一頁的版本：'+v}};
+const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title='這一頁的版本：'+v+tail()});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent='這一頁的版本：'+v}};
 fill();setTimeout(fill,1500);document.querySelectorAll('[data-open-versions]').forEach(b=>b.addEventListener('click',fill))};
 const ready=()=>{watch();spy();setup();verTip()};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready()})();</script>
 <!-- side-common:end --><div class="preview" id="pvbar" hidden><b>監控頁預覽</b><span>只改顯示，不改任何資料。按下面的「採用成正式版」，公告欄、記憶、監控、額度 4 頁會一起換。</span></div>
-<div class="releasebar" hidden><b data-ui-version>版本</b><span data-release-state></span><div class="rbmenu" id="rbMenu"><button type="button" class="rbbtn" id="rbBtn" aria-haspopup="true" aria-expanded="false" aria-controls="rbPop">版本紀錄 ▾</button><div class="rbpop" id="rbPop" hidden><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions" id="rbAll">看全部版本（含最舊版）</a></div></div></div><script>/* 2.17.0「版本紀錄」清單：點按鈕開關；點清單外、按 Esc 關 */(()=>{const b=document.getElementById('rbBtn'),p=document.getElementById('rbPop');if(!b||!p)return;const set=o=>{p.hidden=!o;b.setAttribute('aria-expanded',String(o))};b.addEventListener('click',e=>{e.stopPropagation();set(p.hidden)});document.addEventListener('click',e=>{if(!p.hidden&&!p.contains(e.target))set(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!p.hidden){set(false);b.focus()}});if(!/^\/board\/preview(\/|$)/.test(location.pathname))document.getElementById('rbAll').href='/board/versions'})();</script><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶 */(()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'看正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 */const get=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'');Promise.all([get('/board'),get(other)]).then(([s,o])=>{const sr=(/<meta name="board-revision" content="(\d+)"/.exec(s)||[])[1],orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})})();</script>
+<div class="releasebar" hidden><b data-ui-version>版本</b><span data-release-state></span><div class="rbmenu" id="rbMenu"><button type="button" class="rbbtn" id="rbBtn" aria-haspopup="true" aria-expanded="false" aria-controls="rbPop">版本紀錄 ▾</button><div class="rbpop" id="rbPop" hidden><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions" id="rbAll">看全部版本（含最舊版）</a></div></div><button type="button" class="vsw2" id="vSwitch2">切到正式版</button><button type="button" class="rbk" id="rbTop" hidden disabled title="正式版退回上一版">回滾正式版</button></div><script>/* 2.17.0「版本紀錄」清單：點按鈕開關；點清單外、按 Esc 關 */(()=>{const b=document.getElementById('rbBtn'),p=document.getElementById('rbPop');if(!b||!p)return;const set=o=>{p.hidden=!o;b.setAttribute('aria-expanded',String(o))};b.addEventListener('click',e=>{e.stopPropagation();set(p.hidden)});document.addEventListener('click',e=>{if(!p.hidden&&!p.contains(e.target))set(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!p.hidden){set(false);b.focus()}});if(!/^\/board\/preview(\/|$)/.test(location.pathname))document.getElementById('rbAll').href='/board/versions'})();</script><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶 */(()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'看正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 */const get=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'');Promise.all([get('/board'),get(other)]).then(([s,o])=>{const sr=(/<meta name="board-revision" content="(\d+)"/.exec(s)||[])[1],orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})})();</script>
 <div class="app"><aside class="side" aria-label="監控頁導覽">
 <nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a class="on" href="/board/monitor" id="navMonitor" aria-current="page">監控</a><a href="/board/usage" id="navUsage">額度</a></nav>
-<div class="toc"><div class="tocc j"><h2>看哪一段</h2><nav class="jump" aria-label="跳到哪一段"><a href="#s-stats">今天的數字</a><a href="#s-nodes">節點</a><a href="#c-writes">寫入筆數</a><a href="#c-calls">使用次數</a><a href="#c-tool">工具與搜尋要多久</a><a href="#c-emb">搜尋用的向量服務<span class="term">EMB</span></a><a href="#c-primary">主節點接住比例</a><a href="#c-eval">搜尋找得準不準</a><a href="#c-totals">記憶總數</a><a href="#c-errors">錯誤數</a><a href="#s-anom">異常紀錄</a></nav></div>
+<div class="toc"><div class="tocc j"><h2>看哪一段</h2><nav class="jump" aria-label="跳到哪一段"><a href="#s-stats">近 24 小時的數字</a><a href="#s-nodes">節點</a><a href="#c-writes">寫入筆數</a><a href="#c-calls">使用次數</a><a href="#c-tool">工具與搜尋要多久</a><a href="#c-emb">搜尋用的向量服務<span class="term">EMB</span></a><a href="#c-primary">主節點接住比例</a><a href="#c-eval">搜尋找得準不準</a><a href="#c-totals">記憶總數</a><a href="#c-errors">錯誤數</a><a href="#s-anom">異常紀錄</a></nav></div>
 <div class="tocc"><h2>更新</h2><div class="upd" id="upd">讀取中…</div></div></div>
-<div class="acctrow"><a class="acct" href="/board/login" id="acct">帳號</a><form method="post" action="/board/logout" id="logout"><button type="submit">登出</button></form></div>
+<div class="acctrow"><a class="acct" href="/board/preview/login" id="acct">帳號</a><form method="post" action="/board/preview/logout" id="logout"><button type="submit">登出</button></form></div>
 </aside><main>
-<div class="heading"><h1>圓桌運作監控</h1><div class="refresh" id="refresh"><span class="rlab">最後更新 <b id="rfTime">—</b></span><span class="rfmsg" id="rfMsg" role="status"></span><svg class="ring" viewBox="0 0 20 20" aria-hidden="true"><circle class="rt" cx="10" cy="10" r="8"/><circle class="rp" id="rfRing" cx="10" cy="10" r="8" stroke-dasharray="50.27" stroke-dashoffset="0"/></svg><button type="button" id="rfBtn" title="立刻重抓資料（每 60 秒也會自己抓）"><i aria-hidden="true"></i>更新</button></div></div>
+<div class="heading"><h1>圓桌運作監控</h1><div class="refresh" id="refresh"><span class="rlab">最後更新 <b id="rfTime">—</b></span><span class="rfmsg" id="rfMsg" role="status"></span><svg class="ring" viewBox="0 0 20 20" aria-hidden="true"><circle class="rt" cx="10" cy="10" r="8"/><circle class="rp" id="rfRing" cx="10" cy="10" r="8" stroke-dasharray="50.27" stroke-dashoffset="0"/></svg><button type="button" id="rfBtn" title="立刻更新（每 60 秒也會自己更新）"><i aria-hidden="true"></i>更新</button></div></div>
 <div class="health" id="health" role="status"><span class="hic" aria-hidden="true">…</span><b id="hlTx">讀取中…</b><span class="hs" id="hlSub"></span><a href="#s-anom" id="hlGo" hidden>看細節</a></div>
-<p class="summary" id="sum">共用記憶（Mem0）這幾天的寫入、調用、EMB 反應速度和節點狀態。</p>
+<section class="mb" id="monBoard" aria-label="哪一段有問題"><header><h2>哪一段有問題</h2><span class="mbw" id="mbW">讀取中…</span></header><div class="mbV" id="mbV" role="status"><span class="mbi" aria-hidden="true">…</span><div class="mbvt"><b>讀取中…</b></div></div><div class="mbH" aria-hidden="true"><span>哪一段</span><span>近 24 小時（最慢 5%＝p95）</span><span>門檻</span><span>狀態</span></div><div id="mbRows"></div><div class="mbF" id="mbF"></div></section>
+<p class="summary" id="sum">共用記憶（Mem0）這幾天的寫入、使用、向量服務反應速度和節點狀態。</p>
 <div class="errbox" id="err" hidden role="alert"><span id="errTx"></span><button type="button" id="retry">再試一次</button></div>
+<button type="button" class="mmT" id="mmT" aria-expanded="false" aria-controls="monMore"><span class="car" aria-hidden="true">›</span>圖表和全部細節<small>每小時趨勢、各節點、異常紀錄</small></button><div id="monMore" hidden>
 <section class="stats" id="s-stats" aria-label="最近 24 小時（點一張看近 7 天）">
 <div class="tile" data-k="writes" role="button" tabindex="0" aria-haspopup="dialog"><div class="lb">24 小時寫入</div><div class="v" id="t-writes">—</div><div class="cmp" id="t-writes-c"></div><div class="sub" id="t-writes-s"></div></div>
 <div class="tile" data-k="calls" role="button" tabindex="0" aria-haspopup="dialog"><div class="lb">24 小時使用</div><div class="v" id="t-calls">—</div><div class="cmp" id="t-calls-c"></div><div class="sub" id="t-calls-s"></div></div>
@@ -342,11 +380,11 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <div class="tile" data-k="eval" role="button" tabindex="0" aria-haspopup="dialog"><div class="lb">前 5 名裡找得到的比例<span class="term">hit@5</span></div><div class="v" id="t-eval">—</div><div class="cmp" id="t-eval-c"></div><div class="sub" id="t-eval-s"></div></div>
 <div class="tile" data-k="errors" role="button" tabindex="0" aria-haspopup="dialog"><div class="lb">24 小時錯誤</div><div class="v" id="t-errors">—</div><div class="cmp" id="t-errors-c"></div><div class="sub" id="t-errors-s"></div></div>
 </section>
-<section class="nodes" id="s-nodes" aria-label="節點狀態"><span class="t">節點</span><span class="t" id="nodesNone">讀取中…</span><span class="t rqh" id="rqHint">「每秒」＝近 1 分鐘平均每秒幾個請求；拿不到次數的寫 —</span></section>
+<section class="nodes" id="s-nodes" aria-label="節點狀態"><span class="t">節點</span><span class="t" id="nodesNone">讀取中…</span></section>
 <section class="rstrip" id="rstrip" aria-label="圖的時間範圍"><div class="rrow"><div class="range" role="group" aria-label="時間範圍"><button type="button" data-range="6h" aria-pressed="false">近 6 小時</button><button type="button" data-range="24h" aria-pressed="true">近 24 小時</button><button type="button" data-range="7d" aria-pressed="false">近 7 天</button><button type="button" data-range="30d" aria-pressed="false">近 30 天</button></div><span class="rnow" id="rnow"></span><button type="button" class="rrst" id="rrst" hidden title="回到上面按鈕選的範圍">還原</button><span class="rh">拖下面這條的兩端或中間，或在任一張圖上按住拖一段放大；點兩下還原</span></div><div class="ov" id="ovBox" aria-label="時間範圍條：拖兩端改起訖、拖中間平移、在空白處拖一段重新框，下面的圖一起換"></div></section>
 <div class="charts">
 <section class="chart wide" id="c-writes"><header><h2>寫入筆數</h2><span class="sub" data-sub>新增／更新／刪除</span></header><div class="plot"></div></section>
-<section class="chart wide" id="c-calls"><header><h2>使用次數</h2><span class="sub" data-sub></span><div class="seg" role="group" aria-label="調用分法"><button type="button" data-mode="hp" aria-pressed="true">人用／自動查詢</button><button type="button" data-mode="tool" aria-pressed="false">按工具</button><button type="button" data-mode="agent" aria-pressed="false">按使用者</button></div></header><div class="plot"></div></section>
+<section class="chart wide" id="c-calls"><header><h2>使用次數</h2><span class="sub" data-sub></span><div class="seg" role="group" aria-label="使用次數分法"><button type="button" data-mode="hp" aria-pressed="true">人用／自動查詢</button><button type="button" data-mode="tool" aria-pressed="false">按工具</button><button type="button" data-mode="agent" aria-pressed="false">按使用者</button></div></header><div class="plot"></div></section>
 <section class="chart" id="c-tool"><header><h2>工具與搜尋要多久</h2><span class="overn" data-over></span><span class="sub" data-sub>通常要多久／最慢那 5% 要多久</span></header><div class="plot"></div></section>
 <section class="chart" id="c-emb"><header><h2>搜尋用的向量服務<span class="term">EMB</span></h2><span class="overn" data-over></span><span class="sub" data-sub>通常要多久／最慢那 5% 要多久</span></header><div class="plot"></div></section>
 <section class="chart" id="c-primary"><header><h2>主節點接住比例</h2><span class="overn" data-over></span><span class="sub" data-sub>低於 100% 代表有請求落到備援</span></header><div class="plot"></div></section>
@@ -354,8 +392,8 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <section class="chart" id="c-totals"><header><h2>記憶總數</h2><span class="sub" data-sub>各區</span></header><div class="plot"></div></section>
 <section class="chart" id="c-errors"><header><h2>錯誤數</h2><span class="sub" data-sub>圓桌連線／工具／向量服務</span></header><div class="plot"></div></section>
 </div>
-<section class="anom" id="s-anom" aria-label="異常紀錄"><header><h2>異常紀錄</h2><span class="sub" id="anomSub">超過門檻的時段，新的在上；連續超線併成一筆</span><button type="button" class="cp" id="anomAll" hidden>全部複製</button></header><div id="anomList"><p class="none2">讀取中…</p></div></section>
-</main></div>
+<section class="anom" id="s-anom" aria-label="異常紀錄"><header><h2>異常紀錄</h2><span class="sub" id="anomSub">超過門檻的時段，新的在上；連續的併成一筆</span><button type="button" class="cp" id="anomAll" hidden>全部複製</button></header><div id="anomList"><p class="none2">讀取中…</p></div></section>
+</div></main></div>
 <dialog class="dtl" id="dtl" aria-labelledby="dtlT"><button type="button" class="dx" id="dtlX" aria-label="關閉">✕</button><h2 id="dtlT"></h2><p class="dsub" id="dtlS"></p><div id="dtlB"></div></dialog>
 <script>/* uPlot 1.6.32（npm 套件 uplot，MIT）內嵌，不靠 CDN */
 /*! https://github.com/leeoniya/uPlot (v1.6.32) */
@@ -382,7 +420,7 @@ function fmtAgo(d){d=d instanceof Date?d:new Date(d);if(isNaN(d))return '';const
 const TS=s=>fmtTime(dt(s)),TONLY=s=>fmtTime(dt(s)).replace(/^\d+\/\d+ /,'');
 // 圖的時間刻度：12 小時制、不帶秒（刻度太擠），例「下午 3:00」
 const HM12=d=>(d.getHours()<12?'上午':'下午')+' '+(d.getHours()%12||12)+':'+pad(d.getMinutes());
-const ZONE={roundtable:'原則層','roundtable-ops':'交流層',archive:'封存','roundtable-archive':'封存',profile:'經歷區','profile-history':'經歷歷史',personas:'人格備份',experience:'經歷區'};
+const ZONE={roundtable:'共用記憶','roundtable-ops':'留言與進度',archive:'封存','roundtable-archive':'封存',profile:'經歷區','profile-history':'經歷舊版',personas:'人格備份',experience:'經歷區'};
 const sp=s=>(/^[A-Za-z0-9]/.test(s)?' ':'')+s+(/[A-Za-z0-9]$/.test(s)?' ':'');
 
 // ---- 顏色：跟公告欄的代理顏色同一套，深淺色各一組 ----
@@ -409,13 +447,11 @@ function nodeState(n){const key=String(n.key||'').toLowerCase(),m=key.match(/^(?
 let powerAt=0;async function loadPower(force){if(!force&&Date.now()-powerAt<300000)return;powerAt=Date.now();try{const r=await fetch('/board/api/usage',{cache:'no-store'});if(!r.ok)throw new Error('power unavailable');const j=await r.json(),ps={};for(const row of (Array.isArray(j.providers)?j.providers:Object.entries(j.providers||{}).map(([id,v])=>({...v,id})))){const k=String(row.id||row.key||row.provider||'').toLowerCase();if(/^(?:codex-)?(pc|desk)$/.test(k)&&row.power_state==='off')ps[k.replace(/^codex-/,'')]='off'}powerStates=ps;if(data){renderNodes();renderHealth()}}catch(e){powerStates={};if(data){renderNodes();renderHealth()}}}
 function setupMonitor(){
 const groups=[['有沒有出事',['s-nodes','c-errors','s-anom']],['快不快',['c-tool','c-emb','c-calls','c-primary']],['記憶有沒有長',['c-writes','c-totals','c-eval']]];
-const nav=document.querySelector('.jump'),grid=document.querySelector('.charts');nav.innerHTML='<a href="#s-stats">今天的數字</a>';
+const nav=document.querySelector('.jump'),grid=document.querySelector('.charts');nav.innerHTML='<a href="#s-stats">近 24 小時的數字</a>';
 for(const [title,ids]of groups){const label=document.createElement('div');label.className='group-label';label.textContent=title;nav.append(label);const head=document.createElement('h2');head.className='group-title';head.textContent=title;grid.append(head);for(const id of ids){const sec=$(id);if(id==='s-nodes'||id==='s-anom'){sec.style.gridColumn='1/-1';sec.style.margin='0'}grid.append(sec);const a=document.createElement('a');a.href='#'+id;a.innerHTML=id==='s-nodes'?'節點狀態':sec.querySelector('h2').innerHTML;nav.append(a)}}
 for(const sec of document.querySelectorAll('.chart')){const id=sec.id,p=pref(id),opts=document.createElement('div');opts.className='plot-options';opts.innerHTML='<select aria-label="圖形式"><option value="line">折線</option><option value="scatter">散點</option></select><select aria-label="數字刻度"><option value="linear">一般刻度</option><option value="log">對數刻度</option></select>';sec.querySelector('header').append(opts);[...opts.children].forEach((el,i)=>{const key=i?'scale':'mode';el.value=p[key];el.onchange=()=>{p[key]=el.value;LSset('monitor:'+id+':'+key,p[key]);if(data){draw(CHARTS.find(c=>c.id===id));plainTerms();queueMicrotask(applyView)}}})}
-const panel=document.createElement('section');panel.className='monitor-settings';panel.id='monitor-settings';panel.setAttribute('aria-label','監控設定');panel.innerHTML='<h2>監控設定</h2><label>時間範圍<select id="settingRange"><option value="6h">近 6 小時</option><option value="24h">近 24 小時</option><option value="7d">近 7 天</option><option value="30d">近 30 天</option></select></label><label>全部圖形式<select id="settingMode"><option value="">各圖自行選擇</option><option value="line">全部折線</option><option value="scatter">全部散點</option></select></label><label>自動重抓<select id="settingAuto"><option value="on">每 60 秒</option><option value="off">暫停</option></select></label><label>深淺色<select id="settingTheme"><option value="system">跟著系統</option><option value="light">淺色</option><option value="dark">深色</option></select></label><p class="hint">每張圖右上可選圖形式與刻度。對數刻度保留正數，零值不畫；較少的人用次數也看得清。</p>';document.querySelector('main').append(panel);
-$('settingRange').value=preset;$('settingRange').onchange=e=>document.querySelector('.rstrip button[data-range="'+e.target.value+'"]').click();
-$('settingMode').onchange=e=>{if(!e.target.value)return;document.querySelectorAll('.plot-options select:first-child').forEach(s=>{s.value=e.target.value;s.dispatchEvent(new Event('change'))})};
-$('settingAuto').value=autoRefresh?'on':'off';$('settingAuto').onchange=e=>{autoRefresh=e.target.value==='on';LSset('monitor:auto',e.target.value);clearTimeout(timer);clearInterval(tick);if(data)renderSummary();if(failed&&!data)renderHealthFail();if(autoRefresh)schedule(EVERY);else{$('refresh').title='自動重抓已暫停';$('rfRing').setAttribute('stroke-dashoffset','50.27')}};
+const panel=document.createElement('section');panel.className='monitor-settings';panel.id='monitor-settings';panel.setAttribute('aria-label','監控設定');panel.innerHTML='<h2>監控設定</h2><label>自動更新<select id="settingAuto"><option value="on">每 60 秒</option><option value="off">暫停</option></select></label><label>深淺色<select id="settingTheme"><option value="system">跟著系統</option><option value="light">淺色</option><option value="dark">深色</option></select></label>';document.querySelector('main').append(panel);
+$('settingAuto').value=autoRefresh?'on':'off';$('settingAuto').onchange=e=>{autoRefresh=e.target.value==='on';LSset('monitor:auto',e.target.value);clearTimeout(timer);clearInterval(tick);if(data)renderSummary();if(failed&&!data)renderHealthFail();if(autoRefresh)schedule(EVERY);else{$('refresh').title='自動更新已暫停';$('rfRing').setAttribute('stroke-dashoffset','50.27')}};
 const theme=$('settingTheme');theme.value=LSget('monitor:theme')||'system';if(!['system','light','dark'].includes(theme.value))theme.value='system';const applyTheme=()=>{if(theme.value==='system')delete document.documentElement.dataset.monitorTheme;else document.documentElement.dataset.monitorTheme=theme.value;LSset('monitor:theme',theme.value);if(data)render()};theme.onchange=applyTheme;applyTheme();
 }
 
@@ -425,14 +461,14 @@ const theme=$('settingTheme');theme.value=LSget('monitor:theme')||'system';if(![
 const RETRY=15*1000;let nextAt=0,waitMs=EVERY,failed=false,busy=false,tick=null,lastTxt='',drawn=null;
 async function load(fresh=false){const r0=range;clearTimeout(timer);busy=true;$('rfBtn').classList.add('busy');$('rfBtn').setAttribute('aria-busy','true');
 try{const r=await fetch(API+'?range='+r0,{cache:'no-store',headers:{Accept:'application/json',...(fresh===true?{'X-RT-Fresh':'1'}:{})}});
-const txt=await r.text().catch(()=>'');let j;try{j=JSON.parse(txt)}catch(e){j={error:'回應不是資料（'+r.status+'）'}}if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+const txt=await r.text().catch(()=>'');let j;try{j=JSON.parse(txt)}catch(e){j={error:'讀不到資料（'+r.status+'）'}}if(!r.ok)throw new Error(j.error||('讀不到資料（'+r.status+'）'));
 // 2.22.2 回來的資料跟上次畫的一模一樣（每 5 分鐘才有新點，60 秒輪詢多半沒變）就不整頁重畫，只更新時間
 if(r0!==range)return;const same=!!data&&txt===lastTxt&&drawn===r0;data=j;lastTxt=txt;loadPower(fresh===true);loadedAt=Date.now();failed=false;$('err').hidden=true;if(r0==='7d'){wk=j;wkAt=loadedAt}if(!same)render();
 const b=$('rfTime');b.textContent=fmtTime(new Date(loadedAt));b.title=new Date(loadedAt).toLocaleString('zh-TW',{hour12:true});b.classList.add('flash');setTimeout(()=>b.classList.remove('flash'),120);
 $('refresh').classList.remove('fail');$('rfMsg').textContent='';loadWeek()}
 catch(e){failed=true;$('refresh').classList.add('fail');
 // 已經有資料就只把更新列變紅、不蓋掉畫面；連第一次都抓不到才出橫條
-if(!data){$('errTx').textContent='讀不到監控資料：'+e.message+'。';$('err').hidden=false;$('upd').innerHTML='<div class="ut"><b>讀不到資料</b>・'+fmtTime(new Date())+' 試過</div>';renderHealthFail(e.message)}
+if(!data){$('errTx').textContent=(String(e.message).indexOf('讀不到資料')===0?String(e.message).replace('讀不到資料','讀不到監控資料'):'讀不到監控資料：'+e.message)+'。';$('err').hidden=false;$('upd').innerHTML='<div class="ut"><b>讀不到資料</b>・'+fmtTime(new Date())+' 試過</div>';renderHealthFail(e.message)}
 $('rfBtn').title='上次失敗：'+e.message}
 finally{busy=false;$('rfBtn').classList.remove('busy');$('rfBtn').removeAttribute('aria-busy');if(!window.rtPageHidden()&&autoRefresh)schedule(failed?RETRY:EVERY)}}
 window.addEventListener('rt:data-updated',e=>{if(e.detail.startsWith(API+'?range='+range)&&!window.rtPageHidden()&&!busy)load()});
@@ -454,26 +490,26 @@ function tile(id,val,cls,sub){const v=$(id);v.innerHTML=val;v.className='v'+(cls
 function spotToday(es){if(!es)return '';let d=0,pl=0;for(const k of ['random','idle']){const x=es[k]||{};d+=+x.today_done||0;pl+=+x.today_planned||0}return pl||d?'・今天白天抽考 '+d+'／'+pl+' 次':''}
 function renderSummary(){const s=data.summary||{},w=s.writes_24h||{},c=s.calls_24h||{},e=s.emb_24h||{},er=s.errors_24h||{},ev=s.eval,ib=s.inbox||{};
 tile('t-writes',N((w.add||0)+(w.update||0)+(w.delete||0))+'<small>筆</small>','','新增 '+N(w.add||0)+'・更新 '+N(w.update||0)+'・刪除 '+N(w.delete||0));
-tile('t-calls',N(c.total||0)+'<small>次</small>','','人用 '+N(c.human||0)+'・輪詢 '+N(c.poll||0));
-tile('t-emb',e.p50_ms==null?'—':N(e.p50_ms)+'<small>ms</small>','','p95 '+MS(e.p95_ms)+'・共 '+N(e.calls||0)+' 次');
+tile('t-calls',N(c.total||0)+'<small>次</small>','','人用 '+N(c.human||0)+'・自動查詢 '+N(c.poll||0));
+tile('t-emb',e.p50_ms==null?'—':N(e.p50_ms)+'<small>ms</small>','','最慢 5%：'+MS(e.p95_ms)+'・共 '+N(e.calls||0)+' 次');
 const ps=e.primary_share;tile('t-primary',ps==null?'—':PCT(ps),ps!=null&&ps<0.99?'warn':'','落到備援 '+N(e.fallback||0)+' 次'+(e.primary?'・主節點 '+host(String(e.primary).replace(/^[a-z]+:\/\//i,'')).name:''));
-if(ev&&ev.hit5!=null)tile('t-eval',PCT(ev.hit5),'','hit@1 '+PCT(ev.hit1)+'・'+(ev.date||'')+'・可計分 '+N(ev.scored)+' 題'+spotToday(s.eval_spot));else tile('t-eval','—','','還沒有考題結果');
-const errs=(er.mcp||0)+(er.tool||0)+(er.emb||0);tile('t-errors',N(errs)+'<small>次</small>',errs>0?'warn':'','MCP '+N(er.mcp||0)+'・工具 '+N(er.tool||0)+'・EMB '+N(er.emb||0));
-const tot=s.totals||{},tz=Object.keys(tot).map(k=>(ZONE[k]||k)+' '+N(tot[k])).join('・');
-$('sum').innerHTML='最近 24 小時的數字；下面的圖是'+({'24h':'最近 24 小時（每 5 分鐘一點）','7d':'最近 7 天（每小時一點）','30d':'最近 30 天（每天一點）'}[range])+'。'+(tz?'記憶總數：<b>'+tz+'</b>。':'')+(ib.unread!=null?'收件匣沒人讀 <b>'+N(ib.unread)+'</b>・要動手 <b>'+N(ib.needs_action)+'</b>・認領 <b>'+N(ib.claims)+'</b>'+(ib.stale_claims?'（過期 <b>'+N(ib.stale_claims)+'</b>）':'')+'。':'');
-const gen=data.generated?new Date(data.generated):null,ok=gen&&!isNaN(gen);$('upd').innerHTML='<div class="ut">伺服器資料 <b>'+(ok?fmtAgo(gen):'—')+'</b></div><table class="updt"><tbody><tr><td>伺服器資料</td><td>'+(ok?fmtTime(gen):'—')+'</td></tr><tr><td>頁面重抓</td><td>'+fmtTime(new Date(loadedAt))+'</td></tr><tr><td>多久重抓</td><td>'+(autoRefresh?'每 60 秒':'已暫停（手動更新）')+'</td></tr></tbody></table>';}
+if(ev&&ev.hit5!=null)tile('t-eval',PCT(ev.hit5),'','第一名就找到 '+PCT(ev.hit1)+'・'+(ev.date||'')+'・可計分 '+N(ev.scored)+' 題'+spotToday(s.eval_spot));else tile('t-eval','—','','還沒有考題結果');
+const errs=(er.mcp||0)+(er.tool||0)+(er.emb||0);tile('t-errors',N(errs)+'<small>次</small>',errs>0?'warn':'','連線 '+N(er.mcp||0)+'・工具 '+N(er.tool||0)+'・向量 '+N(er.emb||0));
+const tot=s.totals||{},tz=Object.keys(tot).map(k=>esc(ZONE[k]||k)+' '+N(tot[k])).join('・');
+$('sum').innerHTML='最近 24 小時的數字；「圖表和全部細節」裡的圖是'+({'24h':'最近 24 小時（每 5 分鐘一點）','7d':'最近 7 天（每小時一點）','30d':'最近 30 天（每天一點）'}[range])+'。'+(tz?'記憶總數：<b>'+tz+'</b>。':'')+(ib.unread!=null?'收件匣沒人讀 <b>'+N(ib.unread)+'</b>・要動手 <b>'+N(ib.needs_action)+'</b>・認領 <b>'+N(ib.claims)+'</b>'+(ib.stale_claims?'（過期 <b>'+N(ib.stale_claims)+'</b>）':'')+'。':'');
+const gen=data.generated?new Date(data.generated):null,ok=gen&&!isNaN(gen);$('upd').innerHTML='<div class="ut">資料時間 <b>'+(ok?fmtAgo(gen):'—')+'</b></div><table class="updt"><tbody><tr><td>資料時間</td><td>'+(ok?fmtTime(gen):'—')+'</td></tr><tr><td>這頁更新</td><td>'+fmtTime(new Date(loadedAt))+'</td></tr><tr><td>更新間隔</td><td>'+(autoRefresh?'每 60 秒':'已暫停（手動更新）')+'</td></tr></tbody></table>';}
 function renderNodes(){const box=$('s-nodes');[...box.querySelectorAll('.node,.laya')].forEach(n=>n.remove());const ns=data.nodes||[];$('nodesNone').hidden=ns.length>0;$('nodesNone').textContent='還沒有節點資料';
 for(const n of ns){if(n.key==='laya')continue;const el=document.createElement('span'),state=nodeState(n),rh0=rpsHist(n.key);el.className='node '+state;
-const hostInfo=host(n.label||n.key),since=n.since?new Date(n.since):null;const status=state==='up'?'在線':state==='slow'?'慢'+(n.slow_ms?'・超過 '+N(n.slow_ms)+' ms':''):state==='off'?'關機':state==='down'?'離線'+(since&&!isNaN(since)?'・從 '+fmtTime(since)+' 開始':'・開始時間不明'):'不明・還沒回報';
+const hostInfo=host(n.label||n.key),since=n.since?new Date(n.since):null;const status=state==='up'?'在線':state==='slow'?'慢'+(n.slow_ms?'・超過 '+N(n.slow_ms)+' ms':''):state==='off'?'關機':state==='down'?'離線'+(since&&!isNaN(since)?'・從 '+fmtTime(since)+' 開始':''):'還沒回報';
 el.innerHTML='<i aria-hidden="true"></i><span class="nm">'+esc(hostInfo.name)+(hostInfo.ip?'<em>'+esc(hostInfo.ip)+'</em>':'')+'</span><small>'+esc(status)+((state==='up'||state==='slow')&&n.ms!=null?'・'+MS(n.ms):'')+'</small><small class="rq">每秒 '+RPS(n.rps)+(n.rps!=null?' 次':'')+'</small>'+(rh0?spark(rh0):'');
 el.title=status+(since&&!isNaN(since)?'；狀態開始：'+since.toLocaleString('zh-TW',{hour12:true}):'')+(n.last_seen?'；最後成功：'+new Date(n.last_seen).toLocaleString('zh-TW',{hour12:true}):'')+'；'+rqTitle(n)+(rh0?'；小折線＝最後 '+rpsSpan()+'的每秒請求數':'');box.appendChild(el)}
 // 2.16.2 使用者問「除了 EMB 之外，RNK、LAYA 呢」：這兩台由後端 monitor.py 探測（key＝rerank／laya）；後端還沒上線前先佔位、寫「等資料」
-for(const w of WANT_NODES){if(w.key==='laya'||ns.some(n=>n.key===w.key))continue;const el=document.createElement('span');el.className='node unknown wait';const h=host(w.label);
-el.innerHTML='<i></i><span class="nm">'+esc(h.name)+(h.ip?'<em>'+esc(h.ip)+'</em>':'')+'</span> <small>不明・還沒回報</small>';el.title='不明：'+w.why;box.appendChild(el)}
+for(const w of WANT_NODES){if(w.key==='laya'||ns.some(n=>n.key===w.key))continue;const el=document.createElement('span');el.className='node unknown wait';
+el.innerHTML='<i></i><span class="nm">'+esc(w.label)+'</span> <small>還沒回報</small>';el.title=w.why+'（位址 '+w.addr+'）';box.appendChild(el)}
 const rh=$('rqHint');if(rh)box.appendChild(rh);renderLaya(box,ns);
 $('nodesNone').hidden=ns.length>0||WANT_NODES.length>0}
-const WANT_NODES=[{key:'rerank',label:'RNK 重排序 192.0.2.88:8300',why:'重排序服務（搜尋結果重新排名次）。監控後端還沒開始探測這台，上線後會顯示狀態和反應時間'},
-{key:'laya',label:'LAYA 客服分類 192.0.2.88:8765',why:'客服訊息分類模型。監控後端還沒開始探測這台，上線後會顯示狀態和反應時間'}];
+const WANT_NODES=[{key:'rerank',label:'重排序',addr:'192.0.2.88:8300',why:'重排序服務（搜尋結果重新排名次）。還沒接上監控'},
+{key:'laya',label:'客服分類',addr:'192.0.2.88:8765',why:'客服訊息分類模型。還沒接上監控'}];
 // 10/29 每秒請求數（近 1 分鐘）：後端 rps＝近 60 秒請求數 ÷ 60；null＝拿不到次數（顯示 —，不放假數字）
 const RPS=v=>v==null||isNaN(v)?'—':v===0?'0':v<10?String(+Number(v).toFixed(v<1?2:1)):N(v);
 function rqTitle(n){return n.rps==null?'每秒請求數：這台拿不到請求次數，所以寫 —':'每秒請求數（近 1 分鐘）：'+RPS(n.rps)+' 次（1 分鐘共 '+N(n.req_1m)+' 次）'}
@@ -489,7 +525,7 @@ return '<svg class="spk" viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'" 
 // 10/29 LAYA 卡：狀態四種（正常／慢／不通／不明）、回應時間、最後成功時間、每秒請求數
 function renderLaya(box,ns){const n=ns.find(x=>x.key==='laya'),st=n?nodeState(n):'unknown';
 const word={up:'正常',slow:'慢',down:'不通'}[st]||'不明';
-const why=!n?'監控後端還沒開始探測這台。':st==='slow'?'有回應，但超過 '+N(n.slow_ms)+' ms 才回。':st==='down'?'3 秒內沒回應或回了錯誤'+(n.since?'，從 '+fmtTime(n.since)+' 開始':'')+'。':st==='unknown'?'超過 3 分鐘沒有探測結果。':'';
+const why=!n?'還沒接上監控。':st==='slow'?'有回應，但超過 '+N(n.slow_ms)+' ms 才回。':st==='down'?'3 秒內沒回應或回了錯誤'+(n.since?'，從 '+fmtTime(n.since)+' 開始':'')+'。':st==='unknown'?'超過 3 分鐘沒有探測結果。':'';
 const el=document.createElement('div');el.className='laya '+(st==='off'?'unknown':st);el.id='layaCard';
 el.innerHTML='<div class="lh"><i aria-hidden="true"></i><b>Laya（GPU 主機 GPU）</b><span class="lst">'+word+'</span></div>'
 +'<p class="ld">客服訊息分類：把客人傳來的訊息分給帳務、技術、業務或其他。'+esc(why)+'</p>'
@@ -521,7 +557,7 @@ if(s.shape==='sq')ctx.rect(x-r*.85,y-r*.85,r*1.7,r*1.7);else{ctx.moveTo(x,y-r*1.
 ctx.fillStyle=s.color;ctx.fill();ctx.lineWidth=1.5*k;ctx.strokeStyle=C.card;ctx.stroke()}});ctx.restore()}}
 const CHARTS=[
 {id:'c-writes',t:()=>data.series.t,fmt:N,gap:'zero',build(){const w=series('writes');return [S('新增',w.add,C.codex),S('更新',w.update,C.claude),S('刪除',w.delete,C.hot)]}},
-{id:'c-calls',t:()=>data.series.t,fmt:N,gap:'zero',build(){if(callMode==='hp'){const c=series('calls');return [S('人用',c.human,C.claude),S('自動查詢（輪詢）',c.poll,C.other)]}
+{id:'c-calls',t:()=>data.series.t,fmt:N,gap:'zero',build(){if(callMode==='hp'){const c=series('calls');return [S('人用',c.human,C.claude),S('自動查詢',c.poll,C.other)]}
 const by=series(callMode==='tool'?'calls_by_tool':'calls_by_agent'),keys=Object.keys(by);return keys.map((k,i)=>S(k,by[k],callMode==='agent'?agentColor(k,i):C.order[i%C.order.length],{dash:callMode==='agent'&&keys.slice(0,i).some(o=>agentColor(o,0)===agentColor(k,0))?[6,4]:null}))}},
 {id:'c-tool',t:()=>data.series.t,fmt:MS,gap:'span',build(){const a=series('tool_ms'),b=series('search_ms');return [S('工具通常耗時（中位數）',a.p50,C.claude),S('工具最慢那 5%（p95）',a.p95,C.claude,{dash:[6,4]}),S('搜尋通常耗時（中位數）',b.p50,C.hermes),S('搜尋最慢那 5%（p95）',b.p95,C.hermes,{dash:[6,4]})]}},
 {id:'c-emb',t:()=>data.series.t,fmt:MS,gap:'span',build(){const e=series('emb');return [S('通常耗時（中位數）',e.p50_ms,C.ping),S('最慢那 5%（p95）',e.p95_ms,C.ping,{dash:[6,4]})]}},
@@ -583,7 +619,7 @@ const limitKey=(cfg)=>RULES[cfg.id]?'<span class="lim" data-lim></span>':'';
 const LIM_DOTS=8;
 function limitHook(cfg){return u=>{const rs=RULES[cfg.id]||[],ctx=u.ctx,b=u.bbox,k=devicePixelRatio||1,sy=u.scales.y,done=new Set(),keys=[];ctx.save();
 for(const r of rs){if(done.has(r.lim))continue;done.add(r.lim);const same=rs.filter(x=>x.lim===r.lim).map(x=>x.sl).join('、'),inR=r.lim>=sy.min&&r.lim<=sy.max;
-keys.push({inR,tx:'門檻 '+r.fmt(r.lim)+(rs.length>1?'（'+same+'）':'')+(inR?'':r.low?'，目前都高於門檻':'，目前都遠低於門檻')});
+keys.push({inR,tx:'門檻 '+r.fmt(r.lim)+(rs.length>1?'（'+same+'）':'')+(inR?'':'・都在門檻內')});
 if(inR){const y=Math.round(u.valToPos(r.lim,'y',true))+.5;ctx.strokeStyle=C.bad;ctx.lineWidth=1.5*k;ctx.lineCap='round';ctx.setLineDash([1.5*k,4*k]);ctx.beginPath();ctx.moveTo(b.left,y);ctx.lineTo(b.left+b.width,y);ctx.stroke();ctx.setLineDash([]);ctx.lineCap='butt'}}
 const el=u.root.parentNode&&u.root.parentNode.parentNode.querySelector('.yu [data-lim]');
 if(el){const all=keys.every(x=>x.inR),h=(all?'<i></i>':'')+esc(keys.map(x=>x.tx).join('；'));if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;el.className='lim'+(all?'':' far')}}
@@ -602,29 +638,29 @@ const med=a=>{const v=a.filter(x=>x!=null&&!isNaN(x)).sort((p,q)=>p-q);return v.
 // 可能原因：看同一段時間的其他圖推一句，最多三句
 function causeOf(r,i0,i1){const t=data.series.t,c=series('calls'),e=series('emb'),er=series('errors'),out=[],rng=f=>{const v=[];for(let i=i0;i<=i1;i++)v.push(f(i));return v};
 const tot=i=>((c.human||[])[i]||0)+((c.poll||[])[i]||0),base=med(t.map((_,i)=>tot(i)).filter(v=>v>0)),peak=Math.max(...rng(tot));
-if(base&&peak>=base*2&&peak-base>=10)out.push('同時段調用暴增（最多 '+N(peak)+' 次／'+PER()+'，平常約 '+N(base)+' 次）');
+if(base&&peak>=base*2&&peak-base>=10)out.push('同時段使用暴增（最多 '+N(peak)+' 次／'+PER()+'，平常 ≈'+N(base)+' 次）');
 const ps=rng(i=>(e.primary_share||[])[i]).filter(v=>v!=null),pmin=ps.length?Math.min(...ps):null;
 if(r.sl==='主節點接住')out.push('EMB 主節點沒接住、落到備援'+(pmin!=null?'（最低只接住 '+PCT(pmin)+'）':''));
 else if(pmin!=null&&pmin<LIM.primary_share_min)out.push('EMB 主節點沒接住、落到備援（接住比例最低 '+PCT(pmin)+'），備援比較慢');
 if(r.sl!=='p95'){const ep=rng(i=>(e.p95_ms||[])[i]).filter(v=>v!=null),em=ep.length?Math.max(...ep):null;if(em!=null&&em>LIM.emb_p95_ms)out.push('EMB 反應變慢（p95 最高 '+MS(em)+'），連帶拖慢搜尋')}
 const es=k=>rng(i=>(er[k]||[])[i]||0).reduce((p,q)=>p+q,0),em=es('mcp'),et=es('tool'),ee=es('emb');if(em+et+ee>0)out.push('同時段有錯誤 '+N(em+et+ee)+' 次（MCP '+N(em)+'・工具 '+N(et)+'・EMB '+N(ee)+'）');
 const st=data.step_sec||300,endT=t[i1]+st;for(const n of data.nodes||[])if(n.up===false){const since=n.since?Date.parse(n.since)/1000:null;if(since==null||since<=endT)out.push(host(n.label||n.key).name+' 連不上'+(since?'（從 '+FULL(since)+' 起）':''))}
-if(!out.length)out.push(r.sl==='主節點接住'?'主節點短暫沒回應，請求改由備援處理':r.sl==='p95'?'同時段調用量正常，可能是 EMB 主機本身忙（例如同一台在跑別的模型）':'同時段其他圖沒有明顯異狀，可能是單次慢查詢或網路抖動');
+if(!out.length)out.push(r.sl==='主節點接住'?'主節點短暫沒回應，請求改由備援處理':r.sl==='p95'?'同時段使用量正常，EMB 主機本身忙（例如同一台在跑別的模型）':'同時段其他圖沒有明顯異狀，單次慢查詢或網路抖動');
 return out.slice(0,3).join('；')}
 const span2=(a,z)=>{const d0=dt(a),d1=dt(z);return TS(a)+' – '+(d0.toDateString()===d1.toDateString()?TONLY(z):TS(z))};
 // 複製給 AI 診斷用的純文字：上面的欄位＋前後 30 分鐘的相關數值
 function evText(x){const t=data.series.t,st=data.step_sec||300,a=series('tool_ms'),s2=series('search_ms'),e=series('emb'),c=series('calls'),er=series('errors');
 const f=(arr,i,fm)=>{const v=(arr||[])[i];return v==null?'—':fm(v)},rows=[];
-for(let i=0;i<t.length;i++){if(t[i]<x.t0-1800||t[i]>=x.t1+1800)continue;const mark=i>=x.i0&&i<=x.i1?' ←超線':'';
+for(let i=0;i<t.length;i++){if(t[i]<x.t0-1800||t[i]>=x.t1+1800)continue;const mark=i>=x.i0&&i<=x.i1?' ←超過門檻':'';
 rows.push(FULL(t[i])+' | '+f(a.p95,i,MS)+' | '+f(s2.p95,i,MS)+' | '+f(e.p95_ms,i,MS)+' | '+f(e.primary_share,i,PCT)+' | '+N(((c.human||[])[i]||0)+((c.poll||[])[i]||0))+' | '+N(((er.mcp||[])[i]||0)+((er.tool||[])[i]||0)+((er.emb||[])[i]||0))+mark)}
 return ['【圓桌監控異常】','時間：'+span2(x.t0,x.t1)+'（連續 '+x.n+' 點，'+PER()+'一點）','機器／服務：'+x.svc,
-'指標：'+x.r.name+(x.r.low?' 最低 ':' 最高 ')+x.r.fmt(x.peak)+'，門檻 '+x.r.fmt(x.lim||x.r.lim)+'（'+(x.r.low?'低於':'超過')+'門檻）','可能原因：'+x.cause,
-'前後 30 分鐘的相關數值（'+PER()+'一點）：','時間 | 工具 p95 | 搜尋 p95 | EMB p95 | 主節點接住 | 調用次數 | 錯誤數'].concat(rows,['資料來源：圓桌監控頁（'+location.pathname+'，範圍：'+RNAME()+'）']).join('\n')}
+'指標：'+x.r.name+(x.r.low?' 最低 ':' 最高 ')+x.r.fmt(x.peak)+'，門檻 '+x.r.fmt(x.lim||x.r.lim)+'（'+(x.r.low?'低於':'超過')+'門檻）','原因（推估）：'+x.cause,
+'前後 30 分鐘的相關數值（'+PER()+'一點）：','時間 | 工具 p95 | 搜尋 p95 | EMB p95 | 主節點接住 | 使用次數 | 錯誤數'].concat(rows,['資料來源：圓桌監控頁（'+location.pathname+'，範圍：'+RNAME()+'）']).join('\n')}
 // 使用者自己按「複製」才放進剪貼簿；navigator.clipboard 不能用時（例如不是 https）改用選取文字再複製的老方法
 async function copyText(btn,txt){const old=btn.dataset.lb||(btn.dataset.lb=btn.textContent);let ok=false;try{await navigator.clipboard.writeText(txt);ok=true}catch(e){
 try{const ta=document.createElement('textarea');ta.value=txt;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.appendChild(ta);ta.select();ok=document.execCommand('copy');ta.remove()}catch(e2){}}
 btn.textContent=ok?'已複製':'複製失敗';setTimeout(()=>{btn.textContent=old},1600)}
-function renderAnoms(){for(const id in RULES){const h=$(id)&&$(id).querySelector('[data-over]');if(!h)continue;const n=EVENTS.filter(x=>x.id===id).length;h.textContent=n?'⚑ '+RNAME()+'超線 '+n+' 次':''}
+function renderAnoms(){for(const id in RULES){const h=$(id)&&$(id).querySelector('[data-over]');if(!h)continue;const n=EVENTS.filter(x=>x.id===id).length;h.textContent=n?'⚑ '+RNAME()+'超過門檻 '+n+' 次':''}
 const box=$('anomList');$('anomSub').textContent=RNAME()+'超過門檻的時段；同一種併成一列，點開看每次';$('anomAll').hidden=!EVENTS.length;
 if(!EVENTS.length){box.innerHTML='<p class="none2">✓ '+RNAME()+'沒有超過門檻的時段</p>';return}
 // 2.17.0（M09）：同一個指標的超線併成一列「× N 次」，列上只放最近一次；點開看每次的時間
@@ -632,7 +668,7 @@ const ol=document.createElement('ol');anomGroups().forEach(g=>{const x=g.list[0]
 const worst=g.list.reduce((p,q)=>x.r.low?(q.peak<p.peak?q:p):(q.peak>p.peak?q:p));
 li.innerHTML='<div class="at"><span class="tag">⚑ '+esc(x.r.name)+'</span><span class="times">× '+g.list.length+' 次</span>'+(g.list.length>1?'<span class="more">點開看每次</span>':'')+'</div>'+
 '<div class="kv">最近一次 '+esc(span2(x.t0,x.t1))+'・'+esc(x.svc)+'・<span class="bad">'+(x.r.low?'最低 ':'最高 ')+esc(x.r.fmt(worst.peak))+'</span>，門檻 '+esc(x.r.fmt(x.r.lim))+'</div>'+
-'<div class="kv">可能原因：<b>'+esc(x.cause)+'</b></div><button type="button" class="cp">複製</button>';
+'<div class="kv">原因<span class="guess">推估</span>：<b>'+esc(x.cause)+'</b></div><button type="button" class="cp">複製</button>';
 li.querySelector('.cp').addEventListener('click',e=>{e.stopPropagation();copyText(e.currentTarget,g.list.map(evText).join('\n\n────────\n\n'))});
 li.addEventListener('click',()=>openAnom(g,li));li.addEventListener('keydown',e=>{if(e.target===li&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openAnom(g,li)}});ol.appendChild(li)});box.innerHTML='';box.appendChild(ol)}
 function anomGroups(){const m=new Map();for(const x of EVENTS){const k=x.id+'|'+x.r.sl;if(!m.has(k))m.set(k,{key:k,list:[]});m.get(k).list.push(x)}return [...m.values()].sort((a,b)=>b.list[0].t1-a.list[0].t1)}
@@ -666,9 +702,9 @@ for(let i=t.length-1;i>=0&&out.length<7;i--)if(h[i]!=null)out.push({t:t[i],v:h[i
 const DAYNAME=b=>b===0?'今天（近 24 小時）':DAYSHORT(b);
 const DAYSHORT=b=>b===0?'今天':b===1?'昨天':b===2?'前天':b+' 天前';
 // 每張卡的設定：怎麼取值、什麼方向算變好（better：up／down／null＝沒有好壞）、比的是百分比還是百分點
-const TM={writes:{name:'24 小時寫入',unit:'筆',better:null,fmt:N},calls:{name:'24 小時調用',unit:'次',better:null,fmt:N},
-emb:{name:'EMB 反應時間中位數',unit:'ms',better:'down',fmt:v=>v==null?'—':(v<10?v.toFixed(1):N(v))},
-primary:{name:'主節點接住比例',unit:'',better:'up',fmt:PCT,pts:true},eval:{name:'每晚考題 hit@5',unit:'',better:'up',fmt:PCT,pts:true},
+const TM={writes:{name:'24 小時寫入',unit:'筆',better:null,fmt:N},calls:{name:'24 小時使用',unit:'次',better:null,fmt:N},
+emb:{name:'向量服務通常要多久',unit:'ms',better:'down',fmt:v=>v==null?'—':'≈'+(v<10?v.toFixed(1):N(v))},
+primary:{name:'主節點接住比例',unit:'',better:'up',fmt:PCT,pts:true},eval:{name:'前 5 名裡找得到的比例',unit:'',better:'up',fmt:PCT,pts:true},
 errors:{name:'24 小時錯誤',unit:'次',better:'down',fmt:N}};
 // 回傳 {vals:[{lb,v,today}], avg, cur, n}；n＝有資料的天數
 function weekOf(k){if(k==='eval'){const e=evalDays();if(!e.length)return {vals:[],n:0};const vals=e.slice().reverse().map((x,i,a)=>({lb:MD(dt(x.t)),full:MD(dt(x.t))+' 那晚',v:x.v,today:i===a.length-1}));
@@ -703,27 +739,91 @@ return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(m.name)+'近
 function niceTop(v){if(v<=0)return {top:1,n:4};const p=Math.pow(10,Math.floor(Math.log10(v))-1);for(const m of [1,2,2.5,5,10,20,25,50,100]){const st=m*p,n=Math.ceil(v*1.08/st);if(n<=5)return {top:st*Math.max(n,3),n:Math.max(n,3)}}return {top:v*1.1,n:4}}
 function openTile(k,from){const m=TM[k],w=weekOf(k),c=cmpOf(k,w),box=document.createElement('div'),bigv=$('t-'+k).innerHTML;
 box.innerHTML='<div class="big"><span class="v">'+bigv+'</span><span class="cmp">'+(c.cls==='na'?'<span class="na">'+c.html+'</span>':c.html)+'</span></div>';
-if(!w.vals.length||w.n<2){box.insertAdjacentHTML('beforeend','<p class="note">還沒有 7 天資料：近 7 天的資料'+(wk?'只有 '+w.n+' 天':'抓不到')+'，滿兩天以上才畫得出比較。</p>');showDtl(m.name,'近 7 天',box,from);return}
+if(!w.vals.length||w.n<2){box.insertAdjacentHTML('beforeend','<p class="note">資料'+(wk?'只有 '+w.n+' 天':'抓不到')+'，還不能比</p>');showDtl(m.name,'近 7 天',box,from);return}
 const bars=document.createElement('div');bars.className='bars';bars.innerHTML=barsSVG(k,w)+'<div class="tip" hidden></div>';box.appendChild(bars);
 const tip=bars.querySelector('.tip'),svg=bars.querySelector('svg'),show=p=>{const x=w.vals[+p.dataset.i],r=p.getBoundingClientRect(),o=bars.getBoundingClientRect();tip.textContent=x.full+'：'+m.fmt(x.v)+(m.unit?' '+m.unit:'');tip.style.left=(r.left+r.width/2-o.left)+'px';tip.style.top=(r.top-o.top-6)+'px';tip.hidden=false};
 svg.querySelectorAll('.bar').forEach(p=>{p.addEventListener('mouseenter',()=>show(p));p.addEventListener('focus',()=>show(p));p.addEventListener('mouseleave',()=>tip.hidden=true);p.addEventListener('blur',()=>tip.hidden=true)});
 // 表格版（看不清顏色或要抄數字時用）
 const rows=w.vals.slice().reverse().map(x=>'<tr><td>'+esc(x.full)+'</td><td>'+(x.v==null?'沒資料':esc(m.fmt(x.v))+(m.unit?' '+m.unit:''))+'</td></tr>').join('');
 box.insertAdjacentHTML('beforeend','<table><thead><tr><th>哪一天</th><th>數值</th></tr></thead><tbody>'+rows+'<tr><td><b>平均</b></td><td><b>'+esc(m.fmt(w.avg))+(m.unit?' '+m.unit:'')+'</b></td></tr></tbody></table>'+
-'<p class="note">'+(k==='eval'?'每晚考一次，一根是一晚；平均是這幾晚的平均。':'一根是一段 24 小時（從現在往回推），用近 7 天每小時的資料加總'+(k==='emb'?'；中位數是用每小時中位數照次數加權估算，跟卡上伺服器算的會差一點':k==='primary'?'；比例照 EMB 次數加權':'')+'。卡上的大數字是伺服器直接算的近 24 小時。')+'</p>');
+'<p class="note">'+(k==='eval'?'一根＝一晚':'一根＝一段 24 小時')+'</p>');
 const sub=$('t-'+k+'-s');if(sub&&sub.textContent)box.insertAdjacentHTML('afterbegin','<p class="dsub" style="margin-top:-4px">'+esc(sub.textContent)+'</p>');
 showDtl(m.name,'近 7 天，跟平均比',box,from);plainTerms()}
 
 // ---- 2.17.0 總狀態燈 ----
 function setHealth(lv,ic,tx,sub,go){const h=$('health');h.className='health '+lv;h.querySelector('.hic').textContent=ic;$('hlTx').textContent=tx;$('hlSub').textContent=sub||'';const a=$('hlGo');a.hidden=!go;if(go)a.setAttribute('href',go)}
-function renderHealthFail(msg){setHealth('unk','?','讀不到監控資料',autoRefresh?'每 15 秒會再試一次':'自動重抓已暫停，可按更新重試',null)}
+
+// ---- 2.24.14 監控總表----
+// 大數字一律是伺服器算好的「近 24 小時整體」；「圖上這段有幾格超線」另起一行、寫明每格多長，兩種口徑不放在同一個數字裡
+const MB_STEP=()=>{const s=data.step_sec||300;return s>=86400?'每格 1 天':s>=3600?'每格 '+Math.round(s/3600)+' 小時':'每格 '+Math.round(s/60)+' 分鐘'};
+function mbEv(sl){const ev=EVENTS.filter(x=>x.r.sl===sl);if(!ev.length)return null;const cells=ev.reduce((a,x)=>a+x.n,0),pk=ev.reduce((a,x)=>!a||x.peak>a.peak?x:a,null);return {segs:ev.length,cells,peak:pk.peak,at:pk.t0}}
+function mbSum24(key){const t=(data.series||{}).t||[],a=(((data.series||{}).calls_by_tool||{})[key])||[],gen=data.generated?Date.parse(data.generated)/1000:Date.now()/1000;
+if(!t.length||t[0]>gen-86400+(data.step_sec||300))return null;let s=0;for(let i=0;i<t.length;i++)if(t[i]>=gen-86400&&a[i]!=null)s+=a[i];return s}
+function mbRowMs(o){const p95=o.p95,lim=o.lim,ev=o.ev,isBad=p95!=null&&p95>lim,cls=p95==null?'unk':isBad?'bad':ev?'warn':'ok';
+const w=p95==null?0:Math.min(1,p95/(lim*1.5));
+const evTx=ev?'圖上這段（'+RNAME()+'，'+MB_STEP()+'）有 '+N(ev.segs)+' 次超過門檻'+(ev.cells>ev.segs?'（連著的算一次，共 '+N(ev.cells)+' 格）':'')+'，最慢 '+MS(ev.peak)+'（'+fmtTime(new Date(ev.at*1000))+'）':'圖上這段（'+RNAME()+'）沒有超過門檻';
+return {cls,name:o.name,code:o.code,what:o.what,
+x:'<div class="big">'+(p95==null?'—':N(p95)+'<small>ms</small>')+'</div><div class="mbBar" title="p95 對門檻：刻度是門檻 '+N(lim)+' ms"><i data-w="'+(w*100).toFixed(1)+'%"></i><u style="left:66.7%"></u></div><div class="p50">通常（p50）'+MS(o.p50)+'</div>',
+l:'<span class="lt">門檻 </span>p95 ≤ <b>'+N(lim)+'</b> ms<br>樣本 '+(o.n==null?'—':'<b>'+N(o.n)+'</b> '+o.nu)+(o.err?'<br>'+o.err:''),
+s:'<span class="st">'+(cls==='bad'?'⚑ 超過門檻':cls==='warn'?'! 有時段超過門檻':cls==='unk'?'? 沒資料':'✓ 正常')+'</span><small>'+(isBad?'超出 '+N(p95-lim)+' ms・':'')+esc(evTx)+'</small>',
+tip:isBad?o.short+' p95 '+N(p95)+' ms，門檻 '+N(lim)+' ms':ev?o.short+'有 '+N(ev.segs)+' 次一時超過門檻（最慢 '+MS(ev.peak)+'）':''}}
+function renderBoard(){const box=$('mbRows');if(!box)return;const s=data.summary||{},c=s.calls_24h||{},e=s.emb_24h||{},er=s.errors_24h||{},ns=data.nodes||[],tm=s.tool_ms_24h||{},sm=s.search_ms_24h||{};
+const HN={},nm=n=>{if(!n)return '—';const ip=(String(n.label||'').match(/\d+\.\d+\.\d+\.\d+/)||[])[0];return esc(ip?(HN[ip]||ip):host(n.label||n.key).name)};
+const nd=k=>ns.find(n=>n.key===k),stx=n=>{const st=n?nodeState(n):'unknown';return st==='up'?'在線':st==='slow'?'變慢':st==='down'?'離線':st==='off'?'關機':'不明'};
+const rows=[];
+const ter=er.tool||0,tot=c.total||0;
+rows.push(mbRowMs({name:'圓桌工具',code:'MCP',what:'每次呼叫圓桌工具要多久',short:'圓桌工具',p50:tm.p50,p95:tm.p95,lim:LIM.tool_p95_ms,n:tot,nu:'次呼叫',ev:mbEv('工具 p95'),
+err:'工具出錯 <b>'+N(ter)+'</b> 次'+(tot?'（'+PCT(ter/tot)+'）':'')+'<br>連線出錯 <b>'+N(er.mcp||0)+'</b> 次'}));
+rows.push(mbRowMs({name:'記憶搜尋',code:'memory_search',what:'從問題到拿到結果（含向量、重排序）',short:'記憶搜尋',p50:sm.p50,p95:sm.p95,lim:LIM.search_p95_ms,n:mbSum24('memory_search'),nu:'次搜尋',ev:mbEv('搜尋 p95')}));
+const ee=er.emb||0;rows.push(mbRowMs({name:'向量服務',code:'embedding',what:'把文字變成向量要多久',short:'向量服務',p50:e.p50_ms,p95:e.p95_ms,lim:LIM.emb_p95_ms,n:e.calls,nu:'次',ev:mbEv('p95'),err:'出錯 <b>'+N(ee)+'</b> 次'}));
+// 重排序：伺服器只有每分鐘探一次的單次回應時間，沒有 p50／p95
+const rk=nd('rerank'),rst=rk?nodeState(rk):'unknown',rkc=rst==='up'?'ok':rst==='slow'?'warn':rst==='down'?'bad':'unk',rkh=rk?host(rk.label||rk.key):null;
+rows.push({cls:rkc,name:'重排序',code:'rerank',what:'把搜尋結果重新排名次'+(rkh?'・在 '+esc(nm(rk)):''),
+x:'<div class="big">'+(rk&&rk.ms!=null?N(rk.ms)+'<small>ms</small>':'—')+'</div><div class="p50">最近一次探測（每分鐘一次）</div>',
+l:'<span class="lt">門檻 </span>'+(rk&&rk.slow_ms?'超過 <b>'+N(rk.slow_ms)+'</b> ms 算變慢':'3 秒內有回應算在線')+'<br>單次探測',
+s:'<span class="st">'+(rkc==='ok'?'✓ 在線':rkc==='warn'?'! 變慢':rkc==='bad'?'⚑ 離線':'? 不明')+'</span>',tip:rkc==='bad'?'重排序離線':rkc==='warn'?'重排序變慢':''});
+// 主備援：現在是一主一備（負載平衡還是提案）
+const ps=e.primary_share,pr=nd('emb-primary'),bk=nd('emb-backup'),low=ps!=null&&ps<LIM.primary_share_min,bst=bk?nodeState(bk):'unknown',pst=pr?nodeState(pr):'unknown';
+const fcls=ps==null?'unk':(low||pst==='down')?'bad':(bst!=='up')?'warn':'ok';
+rows.push({cls:fcls,name:'主備援',code:'failover',what:'向量服務一主一備：主節點 '+nm(pr)+'、備援 '+nm(bk),
+x:'<div class="big">'+(ps==null?'—':PCT(ps))+'</div><div class="mbBar" title="主節點接住比例；刻度是 '+PCT(LIM.primary_share_min)+'"><i data-w="'+(ps==null?0:(ps*100).toFixed(1))+'%"></i><u style="left:'+(LIM.primary_share_min*100)+'%"></u></div><div class="p50">主節點接住的比例・落到備援 '+N(e.fallback||0)+' 次</div>',
+l:'<span class="lt">門檻 </span>接住 ≥ <b>'+PCT(LIM.primary_share_min)+'</b><br>樣本 <b>'+N(e.calls||0)+'</b> 次<br>主節點'+stx(pr)+(pr&&pr.ms!=null?' '+N(pr.ms)+' ms':'')+'・備援'+stx(bk)+(bk&&bk.ms!=null?' '+N(bk.ms)+' ms':''),
+s:'<span class="st">'+(fcls==='ok'?'✓ 正常':fcls==='warn'?'! 備援不在線':fcls==='bad'?'⚑ '+(pst==='down'?'主節點離線':'接住不夠'):'? 沒資料')+'</span>',tip:fcls==='bad'?(pst==='down'?'向量主節點離線':'主節點只接住 '+PCT(ps)):fcls==='warn'?'向量備援'+stx(bk):''});
+// 其他服務：上面沒列到的節點
+const used=new Set(['rerank','emb-primary','emb-backup']),rest=ns.filter(n=>!used.has(n.key)),dn=rest.filter(n=>nodeState(n)==='down'),sl=rest.filter(n=>nodeState(n)==='slow'),off=rest.filter(n=>nodeState(n)==='off'),up=rest.filter(n=>nodeState(n)==='up');
+const ocls=!rest.length?'unk':dn.length?'bad':sl.length?'warn':'ok',nmL=a=>a.map(n=>n.key==='laya'?'Laya':esc(host(n.label||n.key).name)).join('、');
+rows.push({cls:ocls,name:'其他服務',code:'',what:'資料庫、記憶服務、Laya 等',
+x:'<div class="big">'+N(up.length)+'<small>/ '+N(rest.length-off.length)+' 在線</small></div><div class="p50">'+(off.length?N(off.length)+' 台關機':'各服務探測結果')+'</div>',
+l:'<span class="lt">門檻 </span>3 秒內有回應算在線',
+s:'<span class="st">'+(ocls==='ok'?'✓ 全部在線':ocls==='bad'?'⚑ '+N(dn.length)+' 個離線':ocls==='warn'?'! '+N(sl.length)+' 個變慢':'? 沒資料')+'</span>'+(dn.length||sl.length?'<small>'+nmL(dn.concat(sl))+'</small>':''),tip:dn.length?nmL(dn)+' 離線':sl.length?nmL(sl)+' 變慢':''});
+const first=!box.dataset.done;box.innerHTML=rows.map((r,i)=>'<div class="mbR '+r.cls+(first?' in':'')+'"'+(first?' style="animation-delay:'+(i*30)+'ms"':'')+'><div class="mbN"><b>'+esc(r.name)+'</b><small>'+r.what+'</small></div><div class="mbX">'+r.x+'</div><div class="mbL">'+r.l+'</div><div class="mbS">'+r.s+'</div></div>').join('');
+box.dataset.done='1';setTimeout(()=>box.querySelectorAll('.mbBar i[data-w]').forEach(i=>{i.style.width=i.dataset.w}),30);
+// 一句話結論：先講超過門檻的、再講一時超線的；有向量和重排序的數字就直接說是不是那兩段
+const bad=rows.filter(r=>r.cls==='bad'&&r.tip),warn=rows.filter(r=>r.cls==='warn'&&r.tip),V=$('mbV');
+const embOk=e.p95_ms!=null&&e.p95_ms<=LIM.emb_p95_ms,rkOk=rkc==='ok',srBad=sm.p95!=null&&sm.p95>LIM.search_p95_ms;
+let cls,ic,head,sub=[];
+if(bad.length){cls='bad';ic='!';head=bad.map(r=>r.tip).join('；')}else if(warn.length){cls='warn';ic='!';head='要注意：'+warn.map(r=>r.tip).join('；')}else if(rows.some(r=>r.cls==='unk')){cls='unk';ic='?';head='有幾項沒資料，其他都在門檻內'}else{cls='ok';ic='✓';head='全部在門檻內'}
+if(srBad||rows[0].cls!=='ok'){if(embOk&&rkOk)sub.push('向量、重排序都正常，慢在圓桌本身');else if(!embOk)sub.push('向量服務也變慢（p95 '+MS(e.p95_ms)+'），先看向量主節點。')}
+V.className='mbV '+cls;V.innerHTML='<span class="mbi" aria-hidden="true">'+ic+'</span><div class="mbvt"><b>'+esc(head)+'</b>'+(sub.length?'<p>'+esc(sub.join(''))+'</p>':'')+'</div>';
+const gen=data.generated?new Date(data.generated):null,ok=gen&&!isNaN(gen);
+$('mbW').textContent='近 24 小時・資料時間 '+(ok?fmtAgo(gen)+'（'+fmtTime(gen)+'）':'—')+'・每 60 秒更新';
+$('mbF').innerHTML='p50＝通常要多久；p95＝最慢那 5%。'}
+// 「圖表和全部細節」：預設收起；收著的時候圖量不到寬度，所以打開時整頁重畫一次
+(()=>{const b=$('mmT'),m=$('monMore');if(!b||!m)return;let on=false;try{on=localStorage.getItem('mon:more')==='1'}catch(e){}
+const set=(v,save,anim)=>{on=v;m.hidden=!v;b.setAttribute('aria-expanded',String(v));if(save)try{localStorage.setItem('mon:more',v?'1':'0')}catch(e){}
+if(v){if(anim){m.classList.remove('in');void m.offsetWidth;m.classList.add('in')}if(data&&data.series)setTimeout(render,0)}};
+b.addEventListener('click',()=>set(!on,true,true));
+const openFor=h=>{if(!h||!/^#(s-|c-|t-)/.test(h)||on)return;set(true,false,false);setTimeout(()=>{const el=document.getElementById(h.slice(1));if(el)el.scrollIntoView({block:'start'})},60)};
+document.addEventListener('click',ev=>{const a=ev.target.closest&&ev.target.closest('a[href^="#"]');if(a)openFor(a.getAttribute('href'))},true);
+openFor(location.hash);if(on)set(true,false,false)})();
+function renderHealthFail(msg){setHealth('unk','?','讀不到監控資料',autoRefresh?'每 15 秒會再試一次':'自動更新已暫停，可按更新重試',null)}
 function renderHealth(){const s=data.summary||{},bad=[],warn=[];for(const n of data.nodes||[])if(nodeState(n)==='down')bad.push(host(n.label||n.key).name+' 離線');for(const n of data.nodes||[])if(nodeState(n)==='slow')warn.push((n.key==='laya'?'Laya':host(n.label||n.key).name)+' 變慢');
-const since=Date.now()/1000-DAY;for(const g of anomGroups()){const r=g.list.filter(x=>x.t1>=since);if(r.length)warn.push(g.list[0].r.name+' 超線 '+r.length+' 次')}
+const since=Date.now()/1000-DAY;for(const g of anomGroups()){const r=g.list.filter(x=>x.t1>=since);if(r.length)warn.push(g.list[0].r.name+' 超過門檻 '+r.length+' 次')}
 const ps=(s.emb_24h||{}).primary_share;if(ps!=null&&ps<LIM.primary_share_min&&!warn.some(x=>x.indexOf('主節點')===0))warn.push('主節點只接住 '+PCT(ps));
 const er=s.errors_24h||{},ne=(er.mcp||0)+(er.tool||0)+(er.emb||0);if(ne>0)warn.push('24 小時錯誤 '+N(ne)+' 次');
 if(bad.length)setHealth('bad','✕',bad.join('、'),warn.length?'另外 '+warn.length+' 項要注意：'+warn.slice(0,2).join('、'):'其他正常','#s-nodes');
-else if(warn.length)setHealth('warn','!','要注意：'+warn.slice(0,2).join('、')+(warn.length>2?' 等 '+warn.length+' 項':''),'已回報的節點狀態請見節點列','#s-anom');
-else setHealth((data.nodes||[]).some(n=>nodeState(n)==='unknown')?'unk':'ok',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'?':'✓',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'有節點狀態不明':'一切正常',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'有節點還沒回報；近 24 小時沒有超線':'近 24 小時沒有超線',null)}
+else if(warn.length)setHealth('warn','!','要注意：'+warn.slice(0,2).join('、')+(warn.length>2?' 等 '+warn.length+' 項':''),'','#s-anom');
+else setHealth((data.nodes||[]).some(n=>nodeState(n)==='unknown')?'unk':'ok',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'?':'✓',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'有節點狀態不明':'一切正常',(data.nodes||[]).some(n=>nodeState(n)==='unknown')?'有節點還沒回報':'近 24 小時沒有超過門檻',null)}
 
 function xValues(u,splits,ax,space,incr){const span=u.scales.x.max-u.scales.x.min;return splits.map(s=>{const d=dt(s);if(incr>=86400||range==='30d')return MD(d);if(span>2*86400)return (d.getHours()===0&&d.getMinutes()===0)?MD(d):HM12(d);return HM12(d)})}
 function plotHeight(el){return innerWidth<760?190:220}
@@ -747,12 +847,12 @@ scales:{x:{time:true},y:log?{distr:3,range:(u,mn,mx)=>{const vals=rows.flat().fi
 axes:[{stroke:C.mut,font:'12px system-ui, sans-serif',grid:{stroke:C.grid,width:1},ticks:{stroke:C.grid,width:1},values:xValues,space:innerWidth<760?74:84,gap:6},
 {stroke:C.mut,font:'12px system-ui, sans-serif',grid:{stroke:C.grid,width:1},ticks:{show:false},size:innerWidth<760?46:56,gap:6,incrs:pct?[0.01,0.02,0.05,0.1,0.2,0.25,0.5]:[1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4,2e4,5e4,1e5,2e5,5e5,1e6],values:(u,vals)=>vals.map(v=>pct?Math.round(v*100)+'%':(fmt===MS?N(v):N(v)))}],
 series:[{label:'時間',value:(u,v)=>v==null?'—':TS(v)}].concat(ss.map((s,i)=>({label:s.label,stroke:s.color,width:scatter?0:2,paths:scatter?()=>null:undefined,dash:s.dash||undefined,spanGaps:false,points:{show:scatter||!!s.points||cfg.daily||n<=2,size:6,fill:C.card,stroke:s.color,width:2},value:(u,v)=>v==null?'—':fmt(v)})))};
-if(log){delete opts.axes[1].incrs;opts.axes[1].values=(u,vals)=>vals.map(v=>v==null?'':pct?Number((v*100).toPrecision(3))+'%':Number(v.toPrecision(3)).toLocaleString('zh-TW'));yu.insertAdjacentHTML('beforeend','<span>對數刻度・零值不畫</span>')}
+if(log){delete opts.axes[1].incrs;opts.axes[1].values=(u,vals)=>vals.map(v=>v==null?'':pct?Number((v*100).toPrecision(3))+'%':Number(v.toPrecision(3)).toLocaleString('zh-TW'));yu.insertAdjacentHTML('beforeend','<span>對數刻度</span>')}
 if(cfg.daily)opts.axes[0].values=(u,sp)=>sp.map(s=>MD(dt(s)));
 ss.forEach((x,i)=>{const o=opts.series[i+1];if(x.span)o.spanGaps=true;if(x.shape){o.width=0;o.paths=()=>null;o.points={show:false}}});
 if(cfg.id==='c-eval'){const spot=ss.some(x=>x.shape),sub=sec.querySelector('[data-sub]');if(sub)sub.textContent=spot?'第一名／前 5 名找得到的比例（hit@1／hit@5）；線是每晚那次，散點是白天抽考':'第一名／前 5 名找得到的比例（hit@1／hit@5），每天一點';
 let key=sec.querySelector('.evkey');if(!key){key=document.createElement('div');key.className='evkey';box.after(key)}
-key.innerHTML=spot?'<span><i class="c"></i>每晚固定一次（連線）</span><span><i></i>白天隨機抽考</span><span><i class="t"></i>空閒時抽考</span><br>白天抽考每次 20 題，單點誤差約 ±8%，看趨勢':''}
+key.innerHTML=spot?'<span><i class="c"></i>每晚固定一次（連線）</span><span><i></i>白天隨機抽考</span><span><i class="t"></i>空閒時抽考</span><br>白天抽考每次 20 題（±8%）':''}
 const u=charts[cfg.id]=new uPlot(opts,[t].concat(rows),box);
 // 圖例小樣：虛線的那條（p95）畫成一段一段，跟實線（中位數）一眼分得出來
 ss.forEach((x,i)=>{if(!x.dash)return;const m=u.root.querySelectorAll('.u-legend .u-series')[i+1],mk=m&&m.querySelector('.u-marker');if(mk)mk.style.cssText='border:0;width:16px;background:repeating-linear-gradient(90deg,'+x.color+' 0 5px,transparent 5px 8px)'});
@@ -762,10 +862,10 @@ const roots=document.querySelectorAll('.tile,.chart header,.u-legend,.anom,.dtl,
 const names=[['EMB','搜尋用的向量服務'],['p95','最慢那 5% 要多久'],['hit@5','前 5 名裡找得到的比例'],['hit@1','第一名就找得到的比例'],['MCP','圓桌連線'],['輪詢','自動查詢'],['中位數','通常要多久']];
 for(const root of roots){const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);for(const n of nodes){if(n.parentElement.closest('.term,script,style,select,option'))continue;let s=n.textContent;if(!names.some(([word])=>s.includes(word)))continue;const frag=document.createDocumentFragment(),re=/(EMB|p95|hit@5|hit@1|MCP|輪詢|中位數)/g;let pos=0,m;while((m=re.exec(s))){frag.append(document.createTextNode(s.slice(pos,m.index)));const desc=names.find(([word])=>word===m[0])[1],before=s.slice(Math.max(0,m.index-24),m.index);if(!before.includes(desc)&&!before.match(/最慢那 5%|通常耗時|向量服務|自動查詢|第一名|前 5 名/))frag.append(document.createTextNode(desc));const tag=document.createElement('small');tag.className='term';tag.textContent=m[0];frag.append(tag);pos=m.index+m[0].length}frag.append(document.createTextNode(s.slice(pos)));n.replaceWith(frag)}}
 }
-function render(){if(!data||!data.series){return}readColors();try{EVENTS=computeEvents()}catch(e){EVENTS=[];console.error('超線計算失敗',e)}renderSummary();renderNodes();drawn=range;
+function render(){if(!data||!data.series){return}readColors();try{EVENTS=computeEvents()}catch(e){EVENTS=[];console.error('超線計算失敗',e)}renderSummary();renderNodes();try{renderBoard()}catch(e){console.error('總表失敗',e)}drawn=range;
 // 2.22.2 先把 9 張圖和範圍條的寬度一次讀完再畫（讀寫交錯＝每張都逼瀏覽器重排版一次）
 const W={};for(const c of CHARTS)W[c.id]=$(c.id).querySelector('.plot').clientWidth;W.ov=$('ovBox').clientWidth;
-for(const c of CHARTS){try{draw(c,W[c.id])}catch(e){console.error('畫圖失敗',c.id,e);$(c.id).querySelector('.plot').innerHTML='<div class="none">這張圖畫不出來：'+esc(e.message)+'</div>'}}
+for(const c of CHARTS){try{draw(c,W[c.id])}catch(e){console.error('畫圖失敗',c.id,e);$(c.id).querySelector('.plot').innerHTML='<div class="none">這張圖畫不出來</div>'}}
 try{renderAnoms()}catch(e){console.error('異常紀錄算不出來',e)}
 try{renderHealth()}catch(e){console.error('總狀態燈算不出來',e)}
 try{renderCmp()}catch(e){console.error('跟 7 天平均比算不出來',e)}
@@ -782,7 +882,7 @@ let rsz=null;new ResizeObserver(()=>{clearTimeout(rsz);rsz=setTimeout(sizeAll,80
 {/* 2.22.3 預載的頁藏著時系統切深淺色不整頁重畫，記下來，顯示時補一次 */let thDirty=false;matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(window.rtPageHidden()){thDirty=true;return}render()});document.addEventListener('visibilitychange',()=>{if(thDirty&&!window.rtPageHidden()){thDirty=false;render()}})}
 
 // ---- 按鈕 ----
-document.querySelectorAll('.rstrip .range button').forEach(b=>b.addEventListener('click',()=>{preset=b.dataset.range;$('settingRange').value=preset;LSset('monitor:range',preset);view={p:preset,min:null,max:null};
+document.querySelectorAll('.rstrip .range button').forEach(b=>b.addEventListener('click',()=>{preset=b.dataset.range;LSset('monitor:range',preset);view={p:preset,min:null,max:null};
 const need=PRE[preset].load;if(need!==range){range=need;document.querySelectorAll('.rstrip .range button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));load()}else applyView()}));
 $('rrst').addEventListener('click',()=>{view={p:preset,min:null,max:null};applyView()});
 document.querySelectorAll('#c-calls .seg button').forEach(b=>b.addEventListener('click',()=>{callMode=b.dataset.mode;LSset('monitor:calls',callMode);
@@ -803,7 +903,8 @@ setupMonitor();load();
 .releasebar .rlgo:disabled{opacity:.55;cursor:default}.releasebar .rlgo:not([hidden])~.vswitch{margin-left:0}
 .releasebar .rlback{display:inline-flex;align-items:center;min-height:30px;margin-left:14px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--rl-danger);font:inherit;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
 .releasebar .rlback:hover{background:color-mix(in srgb,var(--rl-danger) 12%,transparent)}.releasebar .rlback:disabled{opacity:.5;cursor:default}
-.releasebar .rlgo[hidden],.releasebar .rlback[hidden],.releasebar .rlmsg:empty{display:none}.releasebar .rlmsg{color:var(--warn);font-size:12.5px}
+.releasebar .rlgo[hidden],.releasebar .rlback[hidden],.releasebar .rlmsg:empty{display:none}#rbPop .vswitch,#rbPop .rlback{display:none!important}.releasebar .rlmsg{color:var(--warn);font-size:12.5px}
+.releasebar .vsw2,.releasebar .rbk{display:inline-flex;align-items:center;min-height:30px;padding:0 12px;border:1px solid var(--ac);border-radius:6px;background:transparent;color:var(--ac);font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer}.releasebar .vsw2:hover{background:color-mix(in srgb,var(--ac) 14%,transparent)}.releasebar .rbk{border-color:var(--rl-danger);color:var(--rl-danger)}.releasebar .rbk:hover{background:color-mix(in srgb,var(--rl-danger) 12%,transparent)}.releasebar .rbk:disabled{opacity:.5;cursor:default}.releasebar .rbk[hidden]{display:none}.releasebar .vsw2:focus-visible,.releasebar .rbk:focus-visible{outline:2px solid var(--ac);outline-offset:2px}@media(max-width:760px){.releasebar .vsw2,.releasebar .rbk{min-height:36px}}
 .releasebar .rlgo:focus-visible,.releasebar .rlback:focus-visible,#rlAsk button:focus-visible,#rlNotice button:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 div.preview.same{background:transparent;color:var(--mut);font-size:12.5px;padding:3px 14px;border-bottom:1px solid var(--bd)}
 @media(max-width:760px){.releasebar .rlgo,.releasebar .rlback{min-height:36px}.releasebar .rlback{margin-left:6px}}
@@ -852,8 +953,8 @@ const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴�
 async function releaseDoc(){const t=await get(versionsUrl);return t?new DOMParser().parseFromString(t,'text/html'):null}
 async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
 function askBox(o){return new Promise(res=>{const d=$('rlAsk'),y=$('rlAskYes'),c=$('rlAskC');$('rlAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rlAskB'),o.lines);fill($('rlAskW'),o.warn);fill($('rlAskF'),o.fast);$('rlAskL').hidden=!o.need;$('rlAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rlAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rlAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'讀不到版號的那一版';
-const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||'讀不到版號的那一版';
+async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
+const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||(kind==='rollback'?'上一版':'這一版');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?r.when.slice(5)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
 const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
@@ -868,8 +969,8 @@ return askBox({title:'採用 '+nm(b)+' 成正式版？',
 async function act(path,ask,payload){if(uiBusy||!uiState||(path==='/board/promote'&&!uiState.can_promote))return;await refreshVersionLabels();if(!await ask())return;
 uiBusy=true;uiAction=path;syncUIActions();let reloadPage=false,title='',body='';const before=verS,target=verP;
 try{const r=await fetch(path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(payload||{})});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
-if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='這個版本本來就是正式版，沒有重複採用。'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。'+PAGES+'一起換了。'}}
-else if(j.changed===false){title='沒有變動';body='正式版本來就是這一版，或剛剛已經回滾過，這次沒有再換。'}
+if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='已經是這一版'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。'+PAGES+'一起換了。'}}
+else if(j.changed===false){title='沒有變動';body='已經是這一版'}
 else{const after=verOf(await get('/board'));title='已回滾';body='正式版從 '+vName(before)+' 換回 '+vName(after)+'。'+PAGES+'一起換了。'}
 reloadPage=!isPreview&&j.changed!==false}catch(e){title='沒有成功';body=String(e.message||e)}
 finally{if(reloadPage){try{sessionStorage.setItem('boardNotice',JSON.stringify({title,body}))}catch(e){}location.reload();return}notify(title,body);uiState=null;syncUIActions();await load();await refreshVersionLabels();uiBusy=false;uiAction='';syncUIActions()}}
@@ -877,4 +978,45 @@ pg.onclick=()=>act('/board/promote',()=>askRelease('promote',revStable,revPrevie
 function rollbackTo(rev){if(!uiState||!rev)return;const cur=uiState.stable_rev||revStable;if(rev===cur)return;act('/board/rollback',()=>askRelease('rollback',revStable||cur,rev),{rev})}
 function rollbackPrev(){const cur=uiState&&(uiState.stable_rev||revStable),older=(uiState&&uiState.rollback_to||[]).map(x=>x.rev).filter(r=>r<cur);if(older.length)rollbackTo(Math.max(...older))}
 rb.onclick=rollbackPrev;
-load().then(refreshVersionLabels);setInterval(()=>{if(!window.rtPageHidden()&&!uiBusy)load()},30000)})();</script></body></html>
+load().then(refreshVersionLabels);setInterval(()=>{if(!window.rtPageHidden()&&!uiBusy)load()},30000)})();</script><script>/* 2.24.3 版本條的切換與回滾 */(()=>{const $=i=>document.getElementById(i),pv=/^\/board\/preview(\/|$)/.test(location.pathname),bar=document.querySelector('.releasebar');const sw=$("vSwitch2"),rk=$("rbTop");if(!bar||!sw||!rk)return;const anc=bar.querySelector("[data-open-versions],#rbMenu,#vMenu");if(anc)anc.after(sw,rk);sw.textContent=pv?"切到正式版":"看預覽版";sw.addEventListener("click",()=>{const a=$("vSwitch");if(a&&a.getAttribute("href"))a.click();else location.href=(pv?location.pathname.replace(/^\/board\/preview/,"/board"):location.pathname.replace(/^\/board/,"/board/preview"))+location.search+location.hash});const o=document.querySelector("button.rlback");if(!o){rk.remove();return}rk.addEventListener("click",()=>{if(!o.disabled)o.click()});const sync=()=>{rk.hidden=o.hidden;rk.disabled=o.disabled};sync();new MutationObserver(sync).observe(o,{attributes:true,attributeFilter:["hidden","disabled"]})})();</script>
+<script>/* 2.24.4 正式網址：預覽跟正式一樣時原本的切換鈕會藏起來，替身跟著藏 */(()=>{const a=document.getElementById("vSwitch"),b=document.getElementById("vSwitch2");if(!a||!b||/^\/board\/preview(\/|$)/.test(location.pathname))return;const st=document.createElement("style");st.textContent="#vSwitch2[hidden]{display:none!important}";document.head.append(st);const s=()=>{b.hidden=a.hidden};s();new MutationObserver(s).observe(a,{attributes:true,attributeFilter:["hidden"]})})();</script>
+<!-- 2.24.13 記憶待審提醒（四頁共用） --><style>
+:root{--mr-at:#c2410c;--mr-atbg:#fff3ea;--mr-bad:#c62828;--mr-badbg:#fdecec;--mr-on:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}}
+:root[data-theme="dark"]{--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}
+.mrDot{display:inline-block;min-width:18px;height:18px;line-height:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--mr-at);color:var(--mr-on);font-size:12px;font-weight:700;vertical-align:1px;box-sizing:border-box;text-align:center}
+.mrDot.red{background:var(--mr-bad)}.mrDot.unk{background:#6b6b6b}a.on .mrDot{box-shadow:0 0 0 1.5px var(--mr-on)}
+.mrBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 14px;background:var(--mr-atbg);border-bottom:1px solid var(--mr-at);font-size:14px}
+.mrBar b{color:var(--mr-at)}.mrBar.red{background:var(--mr-badbg);border-bottom-color:var(--mr-bad)}.mrBar.red b{color:var(--mr-bad)}
+.mrBar .mrWhy{min-width:0;overflow-wrap:anywhere}
+.mrBar a.mrGo{background:var(--mr-at);color:var(--mr-on);border-radius:6px;padding:3px 12px;text-decoration:none;font-weight:700}.mrBar.red a.mrGo{background:var(--mr-bad)}
+.mrBar .mrX{margin-left:auto;font:inherit;cursor:pointer;background:transparent;color:inherit;border:0;border-radius:6px;padding:3px 8px}.mrBar .mrX:hover{background:rgba(127,127,127,.18)}
+@media (max-width:760px){.mrBar{padding:6px 10px;font-size:13px}}
+</style><script>(()=>{
+const pv=/^\/board\/preview(\/|$)/.test(location.pathname),onMem=/\/memory\/?$/.test(location.pathname.replace(/\/+$/,'')),go=(pv?'/board/preview/memory':'/board/memory')+'#review';
+let st=null,bar=null;const E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function dots(){if(!st)return;document.querySelectorAll('nav.top a[href$="/memory"],#gtNav a[href$="/memory"]').forEach(a=>{let d=a.querySelector('.mrDot');
+if(!st.n&&!st.red&&!st.err){if(d)d.remove();return}if(!d){d=document.createElement('span');d.className='mrDot';a.append(d)}
+d.classList.toggle('red',st.red);d.classList.toggle('unk',!!st.err);d.textContent=st.err?'?':st.red?'!':String(st.n);d.title=st.err?'審核清單讀不到':st.red?'記憶紅燈：'+(st.why||'')+(st.at?'（'+st.at+' 檢查）':'')+(st.n?'（待審核 '+st.n+' 筆）':''):'待審核 '+st.n+' 筆'})}
+const hk=()=>st.lid+'|'+st.at+'|'+st.n+'|'+st.red+'|'+st.why;
+function hidden(){try{return localStorage.getItem('mrBar:hide')===hk()}catch(e){return false}}
+function paint(){dots();window.dispatchEvent(new CustomEvent('rt-memreview',{detail:st}));if(onMem)return;
+const show=st&&!st.err&&(st.n>0||st.red)&&!hidden();if(!show){if(bar)bar.hidden=true;return}
+if(!bar){bar=document.createElement('div');bar.className='mrBar';bar.id='mrBar';bar.setAttribute('role','status');
+const at=document.getElementById('pending')||document.querySelector('.releasebar');if(at)at.after(bar);else document.body.prepend(bar)}
+bar.hidden=false;bar.classList.toggle('red',st.red);
+bar.innerHTML=(st.red?'🔴 <b>記憶亮紅燈：</b><span class="mrWhy">'+E(st.why||'有記憶要處理')+(st.at?'（'+E(st.at)+' 檢查）':'')+(st.n?'・待審核 <b>'+st.n+'</b> 筆':'')+'</span>':'📝 <b>有記憶等你審核：</b><span class="mrWhy"><b>'+st.n+'</b> 筆</span>')
++'<a class="mrGo" href="'+E(st.red&&st.lid?go.replace('#review','?rv='+encodeURIComponent(st.lid)+'#review'):go)+'">去審核</a><button type="button" class="mrX" aria-label="先收起來" title="先收起來">✕</button>';
+bar.querySelector('.mrX').onclick=()=>{try{localStorage.setItem('mrBar:hide',hk())}catch(e){}bar.hidden=true}}
+// 2.24.16 紅燈看最新一份「有 stats 的非 dry_run 清單」，不跟使用者選過的清單走；cache:'reload' 才會穿過頁面共用快取
+window.rtMemRed=window.rtMemRed||(s=>!!s&&(s.red===true||s.red===1||['true','1'].includes(String(s.red).trim().toLowerCase())));
+async function load(){let l;try{const r=await fetch('/board/api/review/list',{cache:'reload',headers:{Accept:'application/json'}});if(!r.ok)throw 0;l=await r.json();if(!Array.isArray(l))throw 0}
+catch(e){if(st&&!st.err)return;st={n:0,red:false,err:true,why:'',at:'',lid:'',stats:null};paint();return}
+const real=l.filter(x=>x&&!x.dry_run),sig=real.find(x=>x.stats&&typeof x.stats==='object')||null;let id=null;try{id=JSON.parse(localStorage.getItem('memreview:id'))}catch(e){}
+const c=real.find(x=>x.id===id)||real[0];const s=sig?sig.stats:null;
+st={n:c?(+c.open||0):0,red:window.rtMemRed(s),why:s?String(s.red_reason||''):'',at:s?String(s.checked_at||sig.created||''):'',lid:sig?String(sig.id):'',stats:s};paint()}
+const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hidden}catch(e){return document.hidden}};
+const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
+const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+</body></html>

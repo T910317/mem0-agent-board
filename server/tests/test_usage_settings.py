@@ -53,6 +53,7 @@ spec.loader.exec_module(S)
 U = S._usage
 results = []
 DEF = {"radar_avg_threshold": 60, "normal_floor": 30, "radar_floor": 15, "agy_gemini_floor": 0, "agy_claude_gpt_floor": 0,
+       "claude_burn_hours": 6, "claude_burn_ceiling": 97,
        "updated_at": None, "updated_by": None}
 
 
@@ -246,6 +247,16 @@ r = web.post(URL, headers=ORIG, json={"normal_floor": 25})
 check("舊版頁面（沒帶版號）改門檻：409", r.status_code == 409)
 S.BOARD_REV_CHECK = False
 
+# 11/11 Claude 兩個設定：燒額度小時數（0～48，預設 6）、燒到幾 % 停（50～100，預設 97）
+r = web.post(URL, headers=ORIG, json={"claude_burn_hours": 0})
+check("端點 claude_burn_hours 0（不自動燒）：200、天花板沿用 97", r.status_code == 200 and r.json()["settings"]["claude_burn_hours"] == 0
+      and r.json()["settings"]["claude_burn_ceiling"] == 97 and U.settings_get()["claude_burn_hours"] == 0)
+r = web.post(URL, headers=ORIG, json={"claude_burn_hours": 49})
+check("端點 claude_burn_hours 49：400、原因寫小時", r.status_code == 400 and "小時" in r.json()["error"] and U.settings_get()["claude_burn_hours"] == 0)
+r = web.post(URL, headers=ORIG, json={"claude_burn_ceiling": 49})
+check("端點 claude_burn_ceiling 49：400、範圍 50 到 100", r.status_code == 400 and "50% 到 100%" in r.json()["error"])
+r = web.post(URL, headers=ORIG, json={"claude_burn_ceiling": 100, "claude_burn_hours": 12})
+check("端點兩鍵一起改 100／12：200 且讀回", r.status_code == 200 and U.settings_get()["claude_burn_ceiling"] == 100 and U.settings_get()["claude_burn_hours"] == 12)
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)

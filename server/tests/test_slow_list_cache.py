@@ -82,8 +82,12 @@ class Clock:
 
 
 CLOCK = Clock()
-S.time = types.SimpleNamespace(monotonic=CLOCK.monotonic)
+# 程式在 _list_all 等鎖前多用 time.perf_counter() 量等待時間（只進診斷欄 list_lock_wait_ms，
+# 不影響 TTL 判斷），所以假時間物件也要有 perf_counter；TTL 照舊用受控的 monotonic。
+import time as _real_time
+S.time = types.SimpleNamespace(monotonic=CLOCK.monotonic, perf_counter=_real_time.perf_counter)
 S.LIST_CACHE_S = 5.0
+S.LIST_STALE_S = 0.0  # 本測試驗預設的同步重抓；另開過期舊值的行為由 test_list_stale 驗。
 FAILS = []
 
 

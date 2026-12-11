@@ -34,7 +34,11 @@ HOURLY_KEEP_DAYS = 60   # 每小時 token 留多久（put() 時順手刪更舊�
 HOURLY_VIEW_DAYS = 14   # view() 輸出最近幾天的每小時 token
 HOURLY_MAX_PUT = 60 * 24  # 單次報告每家最多收幾筆每小時資料（多的截掉）
 STALE_HOURS = 3         # 額度多久沒更新就標「舊資料」
-RESETS_SHOWN = 40       # 頁面列幾筆重置紀錄（快照留 KEEP_DAYS 天，最多反推到那麼久以前）
+RESETS_SHOWN = 40       # 頁面列幾筆重置紀錄（快照留 KEEP_DAYS 天，最多反推到那麼久以前）；每週和 5 小時各自最多這麼多筆
+RESET_SAME = 600        # 兩次推算出的重置時間差不到這麼多秒，算同一次重置
+PROBE_FRESH = 1800      # Codex：VM819 探針這麼多秒內回報成功過，就只信探針的額度 %，電腦端送的不收
+PSU_DETAIL = frozenset(("in", "out", "eff", "temp", "fan", "v12", "a12", "v5", "a5", "v33", "a33")
+                        + tuple(f"{c}12_{n}" for c in "va" for n in range(1, 6)))  # 電源細節認得的欄位
 TOK15_KEEP = 24 * 3600  # 近 15 分 token 的歷史留多久（存在 meta.info 的 tok15_hist，不另開表）
 TOK15_STEP = 300        # 歷史最多每 5 分鐘一筆
 ORDER = ("claude", "codex", "agy", "lmstudio")
@@ -64,11 +68,15 @@ RF_HOUR_MAX = 30        # 每小時最多幾次
 RF_TTL = 3600           # 請求放多久沒人來收就作廢（電腦關機時按的，不要隔天才收）
 ST_NAME = "settings"    # flags 表裡「用量門檻」那一列（Codex 門檻＋Antigravity 兩池保底，整組一份）
 ST_DEFAULT = {"radar_avg_threshold": 60, "normal_floor": 30, "radar_floor": 15,
-              "agy_gemini_floor": 0, "agy_claude_gpt_floor": 0}  # 舊資料庫沒有 agy 兩鍵 → 用這裡的 0（等於加滑桿前的行為）
+              "agy_gemini_floor": 0, "agy_claude_gpt_floor": 0,
+              "claude_burn_hours": 6, "claude_burn_ceiling": 97}  # 舊資料庫沒有 agy 兩鍵 → 用這裡的 0（等於加滑桿前的行為）；11/11 加 Claude 兩鍵：重置前 6 小時開始燒、燒到 97% 停
 ST_RANGE = {"radar_avg_threshold": (0, 100, "提早重置機率門檻"), "normal_floor": (0, 100, "Codex 平常保底"),
             "radar_floor": (0, 100, "提早重置時放寬的保底"),
             "agy_gemini_floor": (0, 100, "Antigravity Gemini 池保底"),
-            "agy_claude_gpt_floor": (0, 100, "Antigravity Claude 和 GPT 池保底")}  # 頁面可改的鍵（白名單）；radar_floor 10/28 起開放（使用者要自訂放寬的額度）
+            "agy_claude_gpt_floor": (0, 100, "Antigravity Claude 和 GPT 池保底"),
+            "claude_burn_hours": (0, 48, "Claude 重置前幾小時開始燒（0＝不自動燒）"),
+            "claude_burn_ceiling": (50, 100, "Claude 每週燒到幾 % 停")}  # 頁面可改的鍵（白名單）；radar_floor 10/28 起開放（使用者要自訂放寬的額度）
+ST_UNIT = {"claude_burn_hours": " 小時"}  # 沒列的鍵都是 %
 ST_STEP = 1             # 一格 1%
 ST_MIN_MAX = 20         # 每分鐘最多改幾次
 _MONTH = re.compile(r"^\d{4}-\d{2}$")
@@ -111,7 +119,9 @@ def _num(v, lo=0.0, hi=None):
 def _ts(v):
     """resets_at 收 ISO 字串或 epoch 秒。"""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float(v)
+        x = float(v)
+        # 只收合理的 epoch 秒（約 2001～2286 年）；毫秒時間戳、inf、nan 一律當沒帶，免得存進庫後 _iso 每次出錯
+        return x if 1e9 <= x <= 1e10 else None
     s = _txt(v, 40)
     if not s:
         return None
@@ -121,11 +131,18 @@ def _ts(v):
         return None
     if t.tzinfo is None:
         t = t.replace(tzinfo=dt.timezone.utc)
-    return t.timestamp()
+    x = t.timestamp()
+    # ISO 也一樣只收合理範圍：Antigravity 池子閒置時送 1970-01-01（＝沒有重置時間）
+    return x if 1e9 <= x <= 1e10 else None
 
 
 def _iso(ts):
-    return None if ts is None else dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if ts is None:
+        return None
+    try:
+        return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError, TypeError):  # 庫裡已有壞時間戳也不讓頁面出錯
+        return None
 
 
 def _when(v, now):
@@ -419,7 +436,20 @@ def _claude_status(res: dict, now: float) -> dict:
 
 
 def put(report: dict, agent: str = "", now: float = None) -> dict:
-    """收一份報告。格式不對的欄位丟掉、其他照收；回傳收了幾家、幾個額度、幾天。"""
+    """收一份報告。格式不對的欄位丟掉、其他照收；回傳收了幾家、幾個額度、幾天。
+    處理到一半出錯就 rollback，不讓半套寫入被下一次別的操作一起 commit。"""
+    try:
+        return _put(report, agent, now)
+    except BaseException:
+        with _lock:
+            try:
+                _conn().rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+
+
+def _put(report: dict, agent: str = "", now: float = None) -> dict:
     if not isinstance(report, dict):
         raise ValueError("report 要是物件")
     provs = report.get("providers")
@@ -505,7 +535,9 @@ def put(report: dict, agent: str = "", now: float = None) -> dict:
                 pw["estimated"] = p["power"].get("estimated") is not False
                 # 有實測電源（PSU）的機器多帶即時瓦數、效率、溫度、量測時間；沒帶就不存（Max/Mini 不受影響）
                 src = p["power"]
-                for k, lo, hi in (("watts_in", 0.0, 1e5), ("watts_out", 0.0, 1e5), ("temp_c", -50.0, 200.0)):
+                # 11/18：主機本機每秒讀時多帶近 1 分鐘最高、最低瓦數與讀取次數（watts_in 這時是 1 分鐘平均）
+                for k, lo, hi in (("watts_in", 0.0, 1e5), ("watts_out", 0.0, 1e5), ("temp_c", -50.0, 200.0),
+                                  ("max_in", 0.0, 1e5), ("min_in", 0.0, 1e5), ("samples", 0.0, 1e4)):
                     if k in src:
                         pw[k] = _num(src.get(k), lo, hi)
                 if "efficiency" in src:
@@ -513,8 +545,25 @@ def put(report: dict, agent: str = "", now: float = None) -> dict:
                     pw["efficiency"] = None if e is None else (round(e * 100, 1) if e <= 1 else e)
                 if "at" in src:
                     pw["at"] = _iso(_ts(src.get("at")))
+                # 11/18：主機本機每秒讀時多帶近 1 分鐘各路讀數 {欄位: [平均, 最低, 最高]}；只收認得的欄位名
+                det = src.get("detail")
+                if isinstance(det, dict):
+                    d = {}
+                    for k, v in det.items():
+                        if k in PSU_DETAIL and isinstance(v, (list, tuple)) and len(v) == 3:
+                            t = [_num(x, -1e5, 1e5) for x in v]
+                            if None not in t:
+                                d[k] = t
+                    if d:
+                        pw["detail"] = d
                 info["power"] = pw
             labels = info.get("labels") or {}
+            pv = info.get("probe") or {}
+            if pid == "codex" and not probe and p.get("windows") and pv.get("ok") and now - (pv.get("ts") or 0) < PROBE_FRESH:
+                # 2026-11-11：電腦端的 status.json 常是舊一期的數字，跟探針輪流寫會讓 % 來回跳、重置被重複判；
+                # 探針 30 分鐘內好好的就只信探針，電腦端這次的額度 % 不收（其他欄位照收）
+                got["skipped"].append("codex.windows:probe_fresh")
+                p = dict(p, windows=[])
             for w in (p.get("windows") or [])[:6]:
                 if not isinstance(w, dict):
                     continue
@@ -558,7 +607,26 @@ def put(report: dict, agent: str = "", now: float = None) -> dict:
         c.execute("DELETE FROM hourly WHERE hour < ?", (now - HOURLY_KEEP_DAYS * 86400,))
         c.commit()
         got["settings"] = _st_view(_st_get(c))  # 收集程式把它存進本機快取，給額度摘要提醒照著用
+        try:  # 2026-11-17：順手回 Claude 各窗最新讀數，電腦端寫進本機快取給「額度過線先寫斷點」提醒用；出錯不影響收資料
+            got["claude_windows"] = _claude_brief(c)
+        except Exception:  # noqa: BLE001
+            pass
     return got
+
+
+def _claude_brief(c) -> list:
+    """Claude 每個窗最後一筆讀數的精簡版：key、label、used、resets_at（ISO）、minutes、as_of（epoch 秒，這筆是幾時讀到的）。
+    不管多舊都回，新不新由電腦端照 as_of 判斷。"""
+    row = c.execute("SELECT info FROM meta WHERE provider = 'claude'").fetchone()
+    labels = (json.loads(row[0]).get("labels") or {}) if row else {}
+    out = []
+    for key, label in list(labels.items())[:8]:
+        r = c.execute("SELECT ts, used, resets_at, minutes FROM quota WHERE provider = 'claude' AND wkey = ? "
+                      "ORDER BY ts DESC LIMIT 1", (key,)).fetchone()
+        if r:
+            out.append({"key": key, "label": label, "used": r[1], "resets_at": _iso(r[2]), "minutes": r[3],
+                        "as_of": round(r[0])})
+    return out
 
 
 # ---------------------------------------------------------------- 「請立刻收」旗標
@@ -732,7 +800,8 @@ def settings_set(data, who: str = "user", now: float = None) -> dict:
                 if v is None:
                     why = f"{name}（{k}）要是整數"
                 elif not lo <= v <= hi:
-                    why = f"{name}（{k}）要在 {lo}% 到 {hi}% 之間，收到 {v}"
+                    u = ST_UNIT.get(k, "%")
+                    why = f"{name}（{k}）要在 {lo}{u} 到 {hi}{u} 之間，收到 {v}"
                 if why:
                     break
                 new[k] = v
@@ -811,19 +880,40 @@ def _resets(c, pid, key):
     """從快照反推這個窗重置過幾次：重置時間往後跳、而且舊的重置時間已經過了（或已用 % 明顯掉下來）才算。
     沒有重置時間的窗，只看已用 % 掉 20 點以上，時間是「大約」（看到掉下來的那一筆）。"""
     rows = c.execute("SELECT ts, used, resets_at FROM quota WHERE provider = ? AND wkey = ? ORDER BY ts", (pid, key)).fetchall()
-    out = []
-    for (pt, pu, pr), (ct, cu, cr) in zip(rows, rows[1:]):
+    # 舊資料裡存成 0（1970）的重置時間＝沒有重置時間，不然出現真時間時會被當成一次重置
+    rows = [(t, u, r if r and r >= 1e9 else None) for t, u, r in rows]
+    out, kept = [], []
+    for i, ((pt, pu, pr), (ct, cu, cr)) in enumerate(zip(rows, rows[1:])):
+        if ct - pt < 1:
+            continue  # 同一次讀到的兩組額度，互相比沒有意義
         if pr is not None and cr is not None:
             if cr - pr <= 600 or not (pr <= ct + 600 or cu < pu - 5):
                 continue  # 同一期（秒級晃動），或只是重置時間被往後改
+            if pr > ct + 600:
+                # 2026-11-25：「比預定早」的重置，舊的那期之後還會再出現就不是重置——同一把 key 底下有好幾組額度輪流送
+                # （例如 Antigravity 的 Gemini：兩組各自的重置時間，加一組 0% 的每次讀都往後滾），跳來跳去會被誤判。
+                # 最新 30 分鐘內的先不判，等後面的讀數進來再說
+                later = rows[i + 2:]
+                if not later or later[-1][0] - ct < 1800 or any(r is not None and abs(r - pr) <= RESET_SAME for _, _, r in later):
+                    continue
             at, approx = min(pr, ct), pr > ct
         elif pr is None and cr is None and cu <= pu - 20:
             at, approx = ct, True
         else:
             continue
+        # 2026-11-11：兩個來源輪流送新舊兩期讀數，同一次重置會被判好幾次；跟已留下的差不到 600 秒算同一次
+        if any(abs(at - k) < RESET_SAME for k in kept):
+            continue
+        kept.append(at)
         out.append({"at": _iso(at), "approx": approx, "used_before": pu, "used_after": cu,
                     "last_seen": _iso(pt), "first_seen": _iso(ct)})
     return out
+
+
+def _is_five(r):
+    """5 小時窗的重置紀錄（跟頁面 WEEKLY_RS 同一套判法）。"""
+    m = r.get("minutes") or 0
+    return r.get("key") == "five_hour" or 0 < m <= 300 or "5 小時" in (r.get("label") or "")
 
 
 def _tok15_out(t):
@@ -858,8 +948,10 @@ def view(now: float = None) -> dict:
         for pid, info, ts, source in sorted(metas, key=lambda m: (ORDER.index(m[0]) if m[0] in ORDER else 99, m[0])):
             info = json.loads(info)
             wins = [w for w in (_window(c, pid, k, lab, now) for k, lab in (info.get("labels") or {}).items()) if w]
+            wmin = {w["key"]: w.get("minutes") for w in wins}
             for k, lab in (info.get("labels") or {}).items():
-                resets += [dict(r, provider=pid, name=info.get("name") or pid, key=k, label=lab) for r in _resets(c, pid, k)]
+                resets += [dict(r, provider=pid, name=info.get("name") or pid, key=k, label=lab, minutes=wmin.get(k))
+                           for r in _resets(c, pid, k)]
             daily = [dict(zip(("day", "input", "output", "cache_read", "total", "requests"), r)) for r in c.execute(
                 "SELECT day, input, output, cache_read, total, requests FROM daily WHERE provider = ? AND day >= ? ORDER BY day",
                 (pid, days[0]))]
@@ -881,7 +973,11 @@ def view(now: float = None) -> dict:
                         "tok15_series": [[_iso(t), n] for t, n in (info.get("tok15_hist") or []) if t >= now - TOK15_KEEP],
                         "hourly": hourly})
     resets.sort(key=lambda r: r["at"], reverse=True)
-    res = {"generated": _iso(now), "days": days, "providers": out, "resets": resets[:RESETS_SHOWN], "model_totals": None,
+    # 5 小時窗一天重置好幾次，以前會把 40 筆名額擠滿、每週的被擠掉：分開各取 40 筆，順序照舊新的在前
+    five = [r for r in resets if _is_five(r)]
+    resets = [r for r in resets if not _is_five(r)][:RESETS_SHOWN] + five[:RESETS_SHOWN]
+    resets.sort(key=lambda r: r["at"], reverse=True)
+    res = {"generated": _iso(now), "days": days, "providers": out, "resets": resets, "model_totals": None,
            "reset_radar": None, "refresh": refresh, "settings": settings, "codex_machines": {}}
     for pr in out:  # 各家的 Codex 機器合成一份給頁面底部；同一台出現在兩家時留最近回報的
         for k, v in pr["codex_machines"].items():

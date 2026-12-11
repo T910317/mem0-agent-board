@@ -40,6 +40,7 @@
   TZ_OFFSET_HOURS        當地時區（預設 8）
 """
 import collections
+import diagnostics as _diag
 import contextvars
 import datetime as dt
 import json
@@ -174,11 +175,58 @@ def record_call(agent: str, tool: str, ms: float, ok: bool, err: str = "", poll=
         pass
 
 
+# 協定版本被退（用戶端帶伺服器還不認得的 MCP-Protocol-Version，被退一次後自己降版重送，不影響使用）。
+# 使用者定「只改監控」：這一種另外記成 PROTO_STATUS，不算進連線錯誤數，另外給一個 mcp_proto 計數。
+# 沿用 mcp_err_raw 的 status 欄，不改資料表；改版前已經記成 400 的舊資料不回頭改。
+PROTO_STATUS = 4001
+
+
 def record_mcp_error(status: int) -> None:
     try:
         _queue.append(("mcp_err", time.time(), int(status)))
     except Exception:
         pass
+
+
+# ── /mcp 回 400 的原因（2026-11-21 負載查核加）──
+# 監控只記狀態碼，查不出 400 是誰、為什麼。這裡只看 SDK 錯誤訊息開頭分類，加上來源 IP、User-Agent、
+# 客戶端宣告的協定版本，寫一行到容器紀錄。不記請求內容（SDK 的 Validation error 可能夾帶參數值，只取分類字）。
+_REASON_KEYS = (("Unsupported protocol version", "協定版本不支援"), ("Parse error", "JSON 解析失敗"),
+                ("Validation error", "訊息格式不符"), ("Missing session ID", "缺 session"))
+
+
+def classify_400(body: bytes) -> str:
+    try:
+        text = body[:300].decode("utf8", "replace")
+    except Exception:
+        return "其他"
+    for key, label in _REASON_KEYS:
+        if key in text:
+            return label
+    return "其他"
+
+
+def _hdr(scope, name: bytes) -> str:
+    try:
+        for k, v in scope.get("headers") or ():
+            if k.lower() == name:
+                return v.decode("latin1")[:80]
+    except Exception:
+        pass
+    return ""
+
+
+def log_mcp_400(scope, body: bytes) -> str:
+    """寫一行『[MCP 400] 原因=… 來源=… 版本=… UA=…』；回傳那一行（測試用）。永遠不丟例外。"""
+    try:
+        client = scope.get("client")
+        line = "[MCP 400] 原因=%s 來源=%s 版本=%s UA=%s" % (
+            classify_400(body), client[0] if client else "?",
+            _hdr(scope, b"mcp-protocol-version") or "-", _hdr(scope, b"user-agent") or "-")
+        print(line, flush=True)
+        return line
+    except Exception:
+        return ""
 
 
 def install(tool_manager, agent_fn) -> None:
@@ -187,13 +235,17 @@ def install(tool_manager, agent_fn) -> None:
 
     async def call_tool(name, arguments, *a, **k):
         t0 = time.perf_counter()
+        _trace = _diag.begin(name if name in tool_manager._tools else "UNKNOWN", "MCP_TOOL")
+        _exc = None
         ok, err = True, ""
         try:
             return await orig(name, arguments, *a, **k)
         except BaseException as e:
+            _exc = e
             ok, err = False, type(e).__name__
             raise
         finally:
+            _diag.finish(_trace, _exc)
             try:
                 record_call(agent_fn(), name, (time.perf_counter() - t0) * 1000.0, ok, err)
             except Exception:
@@ -214,11 +266,20 @@ def wrap_asgi(app, mcp_path: str = "/mcp"):
         except Exception:
             token = None
         is_mcp = (scope.get("path") or "").rstrip("/") == mcp_path
+        pending_400 = [False]
 
         async def send_counted(message):
             try:
                 if message.get("type") == "http.response.start" and int(message.get("status", 0)) >= 400:
-                    record_mcp_error(message["status"])
+                    if int(message["status"]) == 400:
+                        pending_400[0] = True  # 等看到回應內容才知道是不是協定版本被退，那時再記
+                    else:
+                        record_mcp_error(message["status"])
+                elif pending_400[0] and message.get("type") == "http.response.body":
+                    pending_400[0] = False
+                    body = message.get("body") or b""
+                    record_mcp_error(PROTO_STATUS if classify_400(body) == "協定版本不支援" else 400)
+                    log_mcp_400(scope, body)
             except Exception:
                 pass
             await send(message)
@@ -226,10 +287,13 @@ def wrap_asgi(app, mcp_path: str = "/mcp"):
         try:
             await app(scope, receive, send_counted if is_mcp else send)
         finally:
+            if pending_400[0]:  # 400 但一直沒看到回應內容：照原本算一次連線錯誤，不漏記
+                pending_400[0] = False
+                record_mcp_error(400)
             if token is not None:
                 _client_ip.reset(token)
 
-    return wrapped
+    return _diag.wrap_http(wrapped, mcp_path)
 
 
 # ───────────────────────── emb.conf 與 access log ─────────────────────────
@@ -364,41 +428,43 @@ class Collector:
             if spent > 1.0:
                 _log(f"這一輪花了 {spent:.1f} 秒（目標 1 秒內）")
 
+    def _step(self, name, fn):
+        """跑一步：成功就 commit 這一步；失敗就 rollback，不讓半套寫入被下一步的 commit 一起存進去
+        （2026-11-21 審查第 8 條；原本只在 tick 最後 commit 一次，游標沒更新但半套資料進庫，下一輪重算會重複計數）。"""
+        try:
+            fn()
+            self.db().commit()
+        except Exception as e:
+            _log(f"{name}失敗：{type(e).__name__}: {e}")
+            try:
+                self.db().rollback()
+            except Exception:
+                pass
+
     def tick(self):
-        """一分鐘一輪；每一步各自 try，一步壞了不影響其他步。"""
+        """一分鐘一輪；每一步各自 try，一步壞了不影響其他步，也各自一個交易。"""
         now = self.now()
         for name, fn in (("寫入佇列", self.flush_queue), ("讀 history.db", self.ingest_history),
                          ("讀 EMB log", self.ingest_emb_log), ("節點探測", self.probe_nodes),
                          ("每秒請求數", self.count_rps)):
-            try:
-                fn()
-            except Exception as e:
-                _log(f"{name}失敗：{type(e).__name__}: {e}")
-        try:
-            self.aggregate(now)
-        except Exception as e:
-            _log(f"彙總失敗：{type(e).__name__}: {e}")
-        try:
+            self._step(name, fn)
+        self._step("彙總", lambda: self.aggregate(now))
+
+        def _snap():
             if self.snapshot_fn and _bucket(now) != self._last_snapshot and now - _bucket(now) < 120:
                 self._last_snapshot = _bucket(now)
                 self.take_snapshot(now)
-        except Exception as e:
-            _log(f"快照失敗：{type(e).__name__}: {e}")
-        try:
+
+        def _clean():
             if now - self._last_cleanup > 3600:
                 self._last_cleanup = now
                 self.cleanup(now)
                 self.rollup_daily(now)
-        except Exception as e:
-            _log(f"清理失敗：{type(e).__name__}: {e}")
-        try:
-            self.maybe_eval(now)
-        except Exception as e:
-            _log(f"考題排程失敗：{type(e).__name__}: {e}")
-        try:
-            self.maybe_spot(now)
-        except Exception as e:
-            _log(f"白天抽考排程失敗：{type(e).__name__}: {e}")
+
+        self._step("快照", _snap)
+        self._step("清理", _clean)
+        self._step("考題排程", lambda: self.maybe_eval(now))
+        self._step("白天抽考排程", lambda: self.maybe_spot(now))
         self.db().commit()
 
     def flush_queue(self):
@@ -599,7 +665,8 @@ class Collector:
                 ms_search.append(ms)
         ms_all.sort()
         ms_search.sort()
-        mcp_err = c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ? AND ts < ?", (t0, t1)).fetchone()[0]
+        mcp_err = c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ? AND ts < ? AND status != ?", (t0, t1, PROTO_STATUS)).fetchone()[0]
+        mcp_proto = c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ? AND ts < ? AND status = ?", (t0, t1, PROTO_STATUS)).fetchone()[0]
         emb = c.execute("SELECT ms, ok, is_primary FROM emb_raw WHERE ts >= ? AND ts < ?", (t0, t1)).fetchall()
         emb_ms = sorted(ms for ms, ok, _ in emb if ok)
         emb_ok = len(emb_ms)
@@ -618,7 +685,7 @@ class Collector:
             "by_tool": by_tool, "by_agent": by_agent,
             "tool_ms": {"p50": _pct(ms_all, 0.5), "p95": _pct(ms_all, 0.95), "n": len(ms_all)},
             "search_ms": {"p50": _pct(ms_search, 0.5), "p95": _pct(ms_search, 0.95), "n": len(ms_search)},
-            "errors": {"mcp": mcp_err, "tool": tool_err, "emb": emb_err},
+            "errors": {"mcp": mcp_err, "tool": tool_err, "emb": emb_err, "mcp_proto": mcp_proto},
             "emb": {"calls": emb_ok, "p50_ms": _pct(emb_ms, 0.5), "p95_ms": _pct(emb_ms, 0.95), "primary": emb_primary},
             "node": node,
         }
@@ -956,7 +1023,7 @@ class Collector:
                 "tool_ms_24h": {"p50": None, "p95": None},
                 "search_ms_24h": {"p50": None, "p95": None},
                 "emb_24h": {"calls": 0, "p50_ms": None, "p95_ms": None, "primary": None, "primary_share": None, "fallback": 0},
-                "errors_24h": {"mcp": 0, "tool": 0, "emb": 0},
+                "errors_24h": {"mcp": 0, "tool": 0, "emb": 0, "mcp_proto": 0},
                 "totals": {}, "inbox": {},
                 "eval": {"date": None, "hit1": None, "hit5": None, "p50_ms": None, "scored": None},  # 還沒考過就全是 null
             },
@@ -969,7 +1036,7 @@ class Collector:
                 "tool_ms": {"p50": nulls(), "p95": nulls()},
                 "search_ms": {"p50": nulls(), "p95": nulls()},
                 "emb": {"calls": nulls(), "p50_ms": nulls(), "p95_ms": nulls(), "primary_share": nulls()},
-                "errors": {"mcp": nulls(), "tool": nulls(), "emb": nulls()},
+                "errors": {"mcp": nulls(), "tool": nulls(), "emb": nulls(), "mcp_proto": nulls()},
                 "totals": {}, "node_ms": {},
             },
             "eval_daily": {"t": [], "hit1": [], "hit5": [], "p50_ms": [], "scored": []},
@@ -1008,6 +1075,7 @@ class Collector:
             S["emb"]["primary_share"][i] = round(m["emb"]["primary"] / m["emb"]["calls"], 3) if m["emb"]["calls"] else None
             for k in ("mcp", "tool", "emb"):
                 S["errors"][k][i] = m["errors"][k]
+            S["errors"]["mcp_proto"][i] = m["errors"].get("mcp_proto", 0)  # 舊的彙總沒有這個鍵
             for k, v in m["by_tool"].items():
                 tool_tot[k] = tool_tot.get(k, 0) + v
             for k, v in m["by_agent"].items():
@@ -1067,7 +1135,8 @@ class Collector:
         sm["emb_24h"] = {"calls": emb_ok, "p50_ms": _pct(emb_ms, 0.5), "p95_ms": _pct(emb_ms, 0.95), "primary": self.primary(c),
                          "primary_share": round(emb_pri / emb_ok, 3) if emb_ok else None, "fallback": emb_ok - emb_pri}
         sm["errors_24h"] = {
-            "mcp": c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ?", (day0,)).fetchone()[0],
+            "mcp": c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ? AND status != ?", (day0, PROTO_STATUS)).fetchone()[0],
+            "mcp_proto": c.execute("SELECT count(*) FROM mcp_err_raw WHERE ts >= ? AND status = ?", (day0, PROTO_STATUS)).fetchone()[0],
             "tool": c.execute("SELECT count(*) FROM calls_raw WHERE ts >= ? AND ok = 0", (day0,)).fetchone()[0],
             "emb": sum(1 for _, ok, _ in emb if not ok),
         }
@@ -1157,7 +1226,7 @@ def _merge(blobs: list) -> dict:
     if len(blobs) == 1:
         b = blobs[0]
         return {**b, "node": {k: dict(v) for k, v in b.get("node", {}).items()}}
-    out = {"calls": {"human": 0, "poll": 0}, "by_tool": {}, "by_agent": {}, "errors": {"mcp": 0, "tool": 0, "emb": 0},
+    out = {"calls": {"human": 0, "poll": 0}, "by_tool": {}, "by_agent": {}, "errors": {"mcp": 0, "tool": 0, "emb": 0, "mcp_proto": 0},
            "emb": {"calls": 0, "primary": 0}, "node": {}}
     tp50, tp95, sp50, sp95, ep50, ep95 = [], [], [], [], [], []
     tn = sn = 0
@@ -1168,7 +1237,7 @@ def _merge(blobs: list) -> dict:
             out["by_tool"][k] = out["by_tool"].get(k, 0) + v
         for k, v in b.get("by_agent", {}).items():
             out["by_agent"][k] = out["by_agent"].get(k, 0) + v
-        for k in ("mcp", "tool", "emb"):
+        for k in ("mcp", "tool", "emb", "mcp_proto"):
             out["errors"][k] += b["errors"].get(k, 0)
         n = b["tool_ms"].get("n", b["calls"]["human"] + b["calls"]["poll"])
         tp50.append((b["tool_ms"]["p50"], n))

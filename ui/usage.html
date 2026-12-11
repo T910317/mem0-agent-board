@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.22.3"><meta name="usage-revision" content="2"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.24.20"><meta name="usage-revision" content="3"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -472,6 +472,7 @@ main section[id],main details[id]{scroll-margin-top:14px}
 .usl input[type=number]:focus-visible{outline:2px solid var(--ac);outline-offset:1px;border-color:var(--ac)}
 .usax{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
 .usw{font-size:12px;color:var(--mut);margin-top:2px}.usw[hidden]{display:none}
+.usx{font-size:13px;color:var(--tx);margin-top:8px;line-height:1.5;font-weight:600}.usr input:disabled{opacity:.45;cursor:not-allowed}
 .usst{font-size:12.5px;color:var(--mut);min-height:1.5em;margin-top:6px;line-height:1.5}.usst.err{color:var(--s-r);font-weight:600}.usst.warn{color:var(--warn);font-weight:600}
 /* 2.17.8 保底雙箭頭：一條軌道兩個把手（平常＝實心三角、放寬＝藍色五角），軌道下有 5% 小刻度和 0／25／50／75／100；標題裡的數字就是輸入框 */
 .usd .ust{cursor:default}
@@ -535,6 +536,20 @@ main section[id],main details[id]{scroll-margin-top:14px}
 .pst.on i{background:var(--s-g)}.pst.offline i{border:2px solid var(--s-r)}.pst.off i{border:2px solid var(--s-u)}.pst.unk i{border:2px dashed var(--s-u)}
 .pst.offline{color:var(--s-r)}
 /* 細節：點卡片開的覆蓋層，點外面、Esc、右上 ✕ 都會關 */
+/* 2.24.12 電源各路讀數：兩張滿寬小表；數字靠右、單位固定寬，最低～最高放在平均下面 */
+.psud{margin:16px 0 4px;padding-top:12px;border-top:1px solid var(--grid)}
+.psud h4{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:15px;margin:0}.psud h4 small{font-size:12.5px;font-weight:500;color:var(--mut)}
+.psud h5{font-size:12.5px;font-weight:600;color:var(--mut);margin:14px 0 2px}
+.psud .tw{overflow-x:auto}.psud table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.psud th,.psud td{padding:7px 0 7px 14px;border-top:1px solid var(--grid);text-align:right;vertical-align:top;white-space:nowrap;font-weight:400}
+.psud thead th{border-top:0;font-size:12.5px;font-weight:500;color:var(--mut);padding-top:2px;padding-bottom:5px}
+.psud th:first-child{text-align:left;padding-left:0;color:var(--tx);font-weight:500}.psud thead th:first-child{color:var(--mut)}
+.psud .n{font-weight:600;color:var(--tx)}.psud .u{display:inline-block;margin-left:3px;font-size:12px;color:var(--mut);text-align:left}
+.psud .t1 .u{width:2.1em}.psud .t1 thead th+th{padding-right:calc(2.1em + 3px)}
+.psud td small{display:block;margin-top:1px;font-size:11.5px;color:var(--mut)}.psud th small{display:block;margin-top:1px;font-size:11.5px;font-weight:400;color:var(--mut)}
+.psud tr.tot th,.psud tr.tot .n{font-weight:700}.psud tr.sub th{padding-left:12px;font-weight:400}.psud tr.sep th,.psud tr.sep td{border-top:2px solid var(--bd)}
+.psud td.z .n{color:var(--mut);font-weight:500}.psud th:first-child{width:31%}
+@media(max-width:760px){.psud th:first-child{width:26%}.psud table{font-size:13.5px}.psud th,.psud td{padding-left:8px}.psud tr.sub th{padding-left:8px}.psud td small,.psud th small{font-size:11px}}
 dialog.dt{box-sizing:border-box;width:min(760px,calc(100vw - 24px));max-height:min(88vh,1000px);padding:0;border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--tx);overflow:auto}
 dialog.dt::backdrop{background:rgba(0,0,0,.55)}.dti{padding:18px 20px 20px}
 dialog.dt .x{position:sticky;top:0;float:right;margin:-6px -8px 0 8px;width:36px;height:36px;border:0;border-radius:8px;background:var(--card);color:var(--tx);font-size:18px;cursor:pointer;z-index:2}
@@ -683,7 +698,7 @@ const pageName=()=>{const m=/^\/board(?:\/preview)?(?:\/([a-z]+))?/.exec(locatio
 const ver=()=>meta('version').replace(/-rc\.\d+$/,''),build=()=>{const m=document.querySelector('meta[name="ui-build"]');return m?m.content:''};
 /* 版號：v2.15.0 · 內部 <git 短碼> / rev <內部流水號> */
 const tail=()=>{const b=build(),r=meta('revision');return b||r?' · 內部 '+(b||'—')+(r?' / rev '+r:''):''};
-const label=el=>{const t=el.textContent;if(!/^v\d/.test(t)||t.includes('內部'))return;el.textContent=t+tail()};
+const label=el=>{if(!/^v\d/.test(el.textContent))return;const x=tail().replace(/^ · /,'');if(x&&el.title!==x)el.title=x};
 const watch=()=>document.querySelectorAll('[data-ui-version]').forEach(el=>{label(el);new MutationObserver(()=>label(el)).observe(el,{childList:true,characterData:true,subtree:true})});
 /* 左側目錄：目前捲到哪一段就把那一項標亮（只在捲動時算，用 requestAnimationFrame 合併） */
 const spy=()=>{const links=[...document.querySelectorAll('.side .jump a[href^="#"]')];if(!links.length)return;const tg=links.map(a=>document.querySelector(a.getAttribute('href')));let raf=0;
@@ -716,18 +731,18 @@ const info=['','── 自動附上 ──','頁面：'+location.pathname+locati
 const body=(d+'\n'+info).slice(0,1000);
 const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done('已送到 Claude（公告欄負責串）');say('已送出，Claude 會處理。','ok');go.hidden=true}
+tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
 catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
-const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver()+tail():'')};
+const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
-const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title='這一頁的版本：'+v});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent='這一頁的版本：'+v}};
+const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title='這一頁的版本：'+v+tail()});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent='這一頁的版本：'+v;p.title=tail().replace(/^ · /,'')}};
 fill();setTimeout(fill,1500);document.querySelectorAll('[data-open-versions]').forEach(b=>b.addEventListener('click',fill))};
 const ready=()=>{watch();spy();setup();verTip()};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready()})();</script>
 <!-- side-common:end -->
-<div class="preview" id="pvbar" hidden><b>額度頁預覽</b><span>調整提醒會儲存設定。採用與回滾會和公告欄一起進行。</span></div>
-<div class="releasebar" hidden><b data-ui-version>版本</b><span data-release-state></span><details class="vmenu" id="vMenu"><summary>版本紀錄</summary><div class="vm"><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions" id="vmAll">看全部版本（最舊版也在裡面）</a><div class="vmsep"></div><div id="vmRb"></div></div></details></div><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶 */(()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'看正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 */const get=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'');Promise.all([get('/board'),get(other)]).then(([s,o])=>{const sr=(/<meta name="board-revision" content="(\d+)"/.exec(s)||[])[1],orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})})();</script>
+<div class="preview" id="pvbar" hidden><b>額度頁預覽</b><span>這裡改的設定會真的存下來。</span></div>
+<div class="releasebar" hidden><b data-ui-version>版本</b><span data-release-state></span><details class="vmenu" id="vMenu"><summary>版本紀錄</summary><div class="vm"><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions" id="vmAll">看全部版本</a><div class="vmsep"></div><div id="vmRb"></div></div></details><button type="button" class="vsw2" id="vSwitch2">切到正式版</button><button type="button" class="rbk" id="rbTop" hidden disabled title="正式版退回上一版">回滾正式版</button></div><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶 */(()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'切到正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 */const get=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'');Promise.all([get('/board'),get(other)]).then(([s,o])=>{const sr=(/<meta name="board-revision" content="(\d+)"/.exec(s)||[])[1],orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})})();</script>
 <!-- 採用／回滾：每一頁都能按。行為、後端呼叫、確認框照公告欄 board.html 的做法搬過來；4 頁一起換 -->
 <style>:root{--rl-danger:#b91c1c}@media(prefers-color-scheme:dark){:root{--rl-danger:#fca5a5}}
 .releasebar .rlgo{margin-left:auto;display:inline-flex;align-items:center;min-height:30px;padding:0 12px;border:1px solid var(--ac);border-radius:6px;background:var(--ac);color:var(--on-ac);font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer}
@@ -735,6 +750,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 .releasebar .rlback{display:inline-flex;align-items:center;min-height:30px;margin-left:14px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--rl-danger);font:inherit;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
 .releasebar .rlback:hover{background:color-mix(in srgb,var(--rl-danger) 12%,transparent)}.releasebar .rlback:disabled{opacity:.5;cursor:default}
 .releasebar .rlgo[hidden],.releasebar .rlback[hidden],.releasebar .rlmsg:empty{display:none}.releasebar .rlmsg{color:var(--warn);font-size:12.5px}
+.releasebar .vsw2,.releasebar .rbk{display:inline-flex;align-items:center;min-height:30px;padding:0 12px;border:1px solid var(--ac);border-radius:6px;background:transparent;color:var(--ac);font:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer}.releasebar .vsw2:hover{background:color-mix(in srgb,var(--ac) 14%,transparent)}.releasebar .rbk{border-color:var(--rl-danger);color:var(--rl-danger)}.releasebar .rbk:hover{background:color-mix(in srgb,var(--rl-danger) 12%,transparent)}.releasebar .rbk:disabled{opacity:.5;cursor:default}.releasebar .rbk[hidden]{display:none}.releasebar .vsw2:focus-visible,.releasebar .rbk:focus-visible{outline:2px solid var(--ac);outline-offset:2px}@media(max-width:760px){.releasebar .vsw2,.releasebar .rbk{min-height:36px}}
 .releasebar .rlgo:focus-visible,.releasebar .rlback:focus-visible,#rlAsk button:focus-visible,#rlNotice button:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 div.preview.same{background:transparent;color:var(--mut);font-size:12.5px;padding:3px 14px;border-bottom:1px solid var(--bd)}
 @media(max-width:760px){.releasebar .rlgo,.releasebar .rlback{min-height:36px}.releasebar .rlback{margin-left:6px}}
@@ -762,12 +778,12 @@ div.preview.same{background:transparent;color:var(--mut);font-size:12.5px;paddin
 const isPreview=/^\/board\/preview(\/|$)/.test(location.pathname),versionsUrl=isPreview?'/board/preview/versions':'/board/versions';
 const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n};
 // 按鈕放進版本條：採用（實心）在「看正式版」左邊，回滾（紅字、無框）放最右邊、隔開，不緊貼採用（UX #6）
-const pg=el('button','rlgo','確認版本中…'),rb=el('button','rlback','正式版回滾上一版'),msg=el('span','rlmsg');pg.type=rb.type='button';pg.disabled=rb.disabled=true;pg.hidden=true;rb.hidden=true;msg.setAttribute('role','status');
+const pg=el('button','rlgo','確認版本中…'),rb=el('button','rlback','回滾正式版'),msg=el('span','rlmsg');pg.type=rb.type='button';pg.disabled=rb.disabled=true;pg.hidden=true;rb.hidden=true;msg.setAttribute('role','status');
 // 紫色預覽橫條：正式網址一律不出；預覽網址上，預覽跟正式版號一樣就改成灰色小字
 const pvb=document.querySelector('div.preview'),pvHTML=pvb?pvb.innerHTML:'';if(pvb&&!isPreview)pvb.hidden=true;
 const vmn=$('vMenu'),vmr=$('vmRb');if(vmn){bar.insertBefore(msg,vmn);bar.insertBefore(pg,vmn)}else bar.append(msg,pg);(vmr||bar).append(rb);
 const vt=el('span','rlver'),nb=el('div','rlnew'),nbTx=el('span'),nbGo=el('a','go');nb.hidden=true;nb.setAttribute('role','status');nb.append('🆕 ',el('b','','有新版本：'),nbTx,nbGo);if(vmn)bar.insertBefore(vt,vmn);else bar.append(vt);bar.after(nb);
-const own=((document.querySelector('meta[name="usage-version"]')||{}).content||'').replace(/-rc\.\d+$/,'');vt.textContent=own?'v'+own:'';/* 2.17.0 照規格「fmtTime 定版」一節：採用鈕只在有待採用版本時出現在「版本紀錄」左邊；看正式版、回滾、最舊版收進清單 */
+const own=((document.querySelector('meta[name="usage-version"]')||{}).content||'').replace(/-rc\.\d+$/,'');vt.textContent=own?'v'+own:'';const ownIn=(()=>{const g=n=>(document.querySelector('meta[name="'+n+'"]')||{}).content||'',b=g('ui-build'),r=g('usage-revision');return b||r?'・內部 '+(b||'—')+(r?' / rev '+r:''):''})();/* 2.17.0 照規格「fmtTime 定版」一節：採用鈕只在有待採用版本時出現在「版本紀錄」左邊；看正式版、回滾、最舊版收進清單 */
 const get=u=>fetch(u,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'');
 const revOf=t=>+((/<meta name="board-revision" content="(\d+)"/.exec(t||'')||[])[1]||0),verOf=t=>{const v=(/<meta name="board-version" content="([^"]+)"/.exec(t||'')||[])[1];return v?v.replace(/-rc\.\d+$/,''):''},vName=v=>v?'v'+v:'舊版';
 let uiBusy=false,uiState=null,uiAction='',revStable=0,revPreview=0,verS='',verP='';
@@ -787,7 +803,7 @@ pg.hidden=!isPreview||!diffVer;rb.hidden=!known||!uiState.can_rollback;
 if(pvb&&isPreview){pvb.classList.toggle('same',sameVer);if(sameVer)pvb.textContent='預覽和正式版一樣（v'+verS+'）';else if(pvb.innerHTML!==pvHTML)pvb.innerHTML=pvHTML}
 // 2.17.6 提示條：這頁打開後版本換了（採用、回滾、重放預覽）→ 請重新整理；正式版網址上預覽版號不同 → 有新版本等你看（跟公告欄一樣）
 const cur=isPreview?verP:verS,stale=Boolean(cur&&own&&own!==cur),fresh=!stale&&!isPreview&&diffVer;
-vt.title='這一頁的版本：v'+(own||'?')+(stale?'（'+(isPreview?'預覽':'正式')+'版已經是 v'+cur+'）':'');
+vt.title='這一頁的版本：v'+(own||'?')+ownIn+(stale?'（'+(isPreview?'預覽':'正式')+'版已經是 v'+cur+'）':'');
 nb.hidden=!stale&&!fresh;if(stale){nbTx.textContent=(isPreview?'預覽版':'正式版')+'已經換成 v'+cur+'，這一頁還是 v'+own+'。';nbGo.textContent='重新整理';nbGo.href=location.pathname+location.search+location.hash;nbGo.onclick=e=>{e.preventDefault();location.reload()}}
 else if(fresh){nbTx.textContent='預覽版是 v'+verP+'（正式版是 v'+verS+'），還沒採用。';nbGo.textContent='去預覽頁看';nbGo.href='/board/preview/usage'+location.search+location.hash;nbGo.onclick=null}}
 function notify(title,body){const d=$('rlNotice');$('rlNoticeT').textContent=title;$('rlNoticeB').textContent=body;if(!d.open)d.showModal();d.querySelector('.nok').focus()}
@@ -798,8 +814,8 @@ const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴�
 async function releaseDoc(){const t=await get(versionsUrl);return t?new DOMParser().parseFromString(t,'text/html'):null}
 async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
 function askBox(o){return new Promise(res=>{const d=$('rlAsk'),y=$('rlAskYes'),c=$('rlAskC');$('rlAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rlAskB'),o.lines);fill($('rlAskW'),o.warn);fill($('rlAskF'),o.fast);$('rlAskL').hidden=!o.need;$('rlAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rlAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rlAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'讀不到版號的那一版';
-const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||'讀不到版號的那一版';
+async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
+const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||(kind==='rollback'?'上一版':'這一版');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?r.when.slice(5)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
 const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
@@ -814,8 +830,8 @@ return askBox({title:'採用 '+nm(b)+' 成正式版？',
 async function act(path,ask,payload){if(uiBusy||!uiState||(path==='/board/promote'&&!uiState.can_promote))return;await refreshVersionLabels();if(!await ask())return;
 uiBusy=true;uiAction=path;syncUIActions();let reloadPage=false,title='',body='';const before=verS,target=verP;
 try{const r=await fetch(path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(payload||{})});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
-if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='這個版本本來就是正式版，沒有重複採用。'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。'+PAGES+'一起換了。'}}
-else if(j.changed===false){title='沒有變動';body='正式版本來就是這一版，或剛剛已經回滾過，這次沒有再換。'}
+if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='已經是這一版'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。'+PAGES+'一起換了。'}}
+else if(j.changed===false){title='沒有變動';body='已經是這一版'}
 else{const after=verOf(await get('/board'));title='已回滾';body='正式版從 '+vName(before)+' 換回 '+vName(after)+'。'+PAGES+'一起換了。'}
 reloadPage=!isPreview&&j.changed!==false}catch(e){title='沒有成功';body=String(e.message||e)}
 finally{if(reloadPage){try{sessionStorage.setItem('boardNotice',JSON.stringify({title,body}))}catch(e){}location.reload();return}notify(title,body);uiState=null;syncUIActions();await load();await refreshVersionLabels();uiBusy=false;uiAction='';syncUIActions()}}
@@ -825,65 +841,71 @@ function rollbackPrev(){const cur=uiState&&(uiState.stable_rev||revStable),older
 rb.onclick=rollbackPrev;
 load().then(refreshVersionLabels);setInterval(()=>{if(!window.rtPageHidden()&&!uiBusy)load()},30000);
 /* 2.17.6 版號每 5 分鐘、切回這個分頁時重抓一次，新版本提示才會自己冒出來 */setInterval(()=>{if(!window.rtPageHidden()&&!uiBusy)refreshVersionLabels()},300000);document.addEventListener('visibilitychange',()=>{if(!window.rtPageHidden()&&!uiBusy)refreshVersionLabels()})})();</script>
+<style>/* 2.24.18 手機（760 寬以下）：「看哪一段」改成一排可橫滑的段落鈕 */
+@media(max-width:760px){.app .side .tocc.j{display:block;background:none;border:0;box-shadow:none;margin:4px 0 0;padding:0}.app .side .tocc.j h2{display:none}
+.app .side .tocc.j .jump{display:flex;flex-direction:row;flex-wrap:nowrap;gap:6px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:2px 0}.app .side .tocc.j .jump::-webkit-scrollbar{display:none}
+.app .side .tocc.j .jump a{flex:none;width:auto;display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border:1px solid var(--bd);border-radius:99px;background:var(--card);font-size:13px;white-space:nowrap;overflow:visible;border-radius:6px}
+.app .side .tocc.j .jump a.on{border-color:var(--ac)}}
+/* 2.24.18 版本紀錄選單：舊的切換連結、舊的回滾鈕跟版本條上那兩顆重複，藏起來（元素留著，版本條那兩顆是靠它們動作的） */
+.releasebar .vm #vSwitch,.releasebar .vm .vmsep,.releasebar .vm #vmRb{display:none!important}</style>
 <div class="app"><aside class="side" aria-label="額度頁導覽">
 <nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a href="/board/monitor" id="navMonitor">監控</a><a class="on" href="/board/usage" id="navUsage" aria-current="page">額度</a></nav>
-<div class="toc"><div class="tocc j"><h2>看哪一段</h2><nav class="jump" aria-label="跳到哪一段"><a href="#s-pick">該用哪家</a><a href="#s-next">接下來的重置</a><a href="#s-fresh">多久前更新</a><a href="#s-cards">各家剩多少</a><a href="#s-speed">消費速度</a><a href="#s-resets">重置紀錄</a><a href="#c-daily">雲端每日 token</a><a href="#c-local">本地每日 token</a><a href="#c-trend">額度走勢</a><a href="#s-list">提供商清單</a><a href="#s-models">各模型 token</a><a href="#s-src">資料來源</a></nav></div>
+<div class="toc"><div class="tocc j"><h2>看哪一段</h2><nav class="jump" aria-label="跳到哪一段"><a href="#s-pick">該用哪家</a><a href="#s-next">接下來的重置</a><a href="#s-fresh">多久前更新</a><a href="#s-cards">各家剩多少</a><a href="#s-speed">消費速度</a><a href="#s-resets">重置紀錄</a><a href="#c-daily">雲端每日 token</a><a href="#c-local">本地每日 token</a><a href="#c-trend">額度走勢</a><a href="#s-list">提供商清單</a><a href="#s-models">各模型 token 用量</a><a href="#s-src">資料來源</a></nav></div>
 <div class="tocc"><h2>各家多久前更新</h2><div class="upd" id="upd">讀取中…</div></div></div>
 </aside><main>
-<div class="heading"><h1>AI 額度與用量</h1><div class="upbar" id="upbar"><span class="lu" id="lu" role="status">最後更新 <b>—</b></span><svg viewBox="0 0 20 20" aria-hidden="true" id="upRing"><circle cx="10" cy="10" r="8" stroke="var(--grid)"/><circle cx="10" cy="10" r="8" stroke="var(--ac)" stroke-dasharray="50.27" stroke-dashoffset="0" id="upArc"/></svg><button type="button" id="upBtn" title="立刻重抓資料，並請電腦重收各家額度"><i aria-hidden="true"></i>更新</button><span class="upst" id="upSt" role="status" hidden></span></div><a class="acct" href="/board/login" id="acct">帳號</a><form method="post" action="/board/logout" id="logout"><button type="submit">登出</button></form></div>
+<div class="heading"><h1>AI 額度與用量</h1><div class="upbar" id="upbar"><span class="lu" id="lu" role="status">最後更新 <b>—</b></span><svg viewBox="0 0 20 20" aria-hidden="true" id="upRing"><circle cx="10" cy="10" r="8" stroke="var(--grid)"/><circle cx="10" cy="10" r="8" stroke="var(--ac)" stroke-dasharray="50.27" stroke-dashoffset="0" id="upArc"/></svg><button type="button" id="upBtn" title="立刻重抓資料，並請電腦重收各家額度"><i aria-hidden="true"></i>更新</button><span class="upst" id="upSt" role="status" hidden></span></div><a class="acct" href="/board/preview/login" id="acct">帳號</a><form method="post" action="/board/preview/logout" id="logout"><button type="submit">登出</button></form></div>
 <div class="stbar" id="sum" role="status"><span class="ic" aria-hidden="true">…</span><span class="tx">讀取中…</span></div>
 <div class="errbox" id="err" hidden role="alert"><span id="errTx"></span><button type="button" id="retry">再試一次</button></div>
 <section class="pick" id="s-pick" aria-live="polite"><h2>現在該用哪家</h2><div class="rank">讀取中…</div></section>
 <section class="next" id="s-next"><header><h2>接下來的重置</h2><span>照時間排；快重置的那家可以放心多用</span></header><ol id="nextList"><li class="none">讀取中…</li></ol></section>
 <section class="fresh" id="s-fresh" aria-label="每家資料多久前更新"><div class="chip"><b>讀取中…</b></div></section>
 <section class="cards" id="s-cards" aria-label="各家剩多少"><div class="card"><div class="none">讀取中…</div></div></section>
-<details class="tbl fold" id="s-speed"><summary><h2>消費速度</h2><span class="hint">每家每小時用掉多少 token、每個額度每小時用掉幾 %；重點已在卡片上，按這裡展開</span></summary>
+<details class="tbl fold" id="s-speed"><summary><h2>消費速度</h2><span class="hint">每家每小時用掉多少 token、每個額度每小時用掉幾 %；展開看表格</span></summary>
 <div class="seg tab" id="speedTabs" role="group" aria-label="看哪一種速度"><button type="button" data-st="tok" aria-pressed="true">token 速度</button><button type="button" data-st="pct" aria-pressed="false">百分比速度</button></div>
 <div id="spTok"><p class="cap" id="tokCap"></p><table><thead><tr><th>提供商</th><th>現在（今天每小時）</th><th>平均（每小時）</th><th>跟平均比</th><th>今天累計</th><th>昨天全天</th></tr></thead><tbody id="tokBody"><tr><td colspan="6">讀取中…</td></tr></tbody></table></div>
-<div id="spPct" hidden><p class="cap">「現在」看近 6 小時（不到 1 小時的資料改看近 24 小時）；「平均」是這一期重置後到現在的平均。比平均快標紅 ↑、慢標綠 ↓，差越多顏色越深。</p><table><thead><tr><th>提供商・額度</th><th>剩</th><th>現在（每小時）</th><th>平均（這一期）</th><th>跟平均比</th><th>照速度用完</th></tr></thead><tbody id="speedBody"><tr><td colspan="6">讀取中…</td></tr></tbody></table></div></details>
+<div id="spPct" hidden><p class="cap">「現在」看近 6 小時（不到 1 小時的資料改看近 24 小時）；「平均」是這一期重置後到現在的平均。比平均快標紅 ↑、慢標綠 ↓，差越多顏色越深。卡片上的每週額度看近 24 小時，兩邊數字會不一樣。</p><table><thead><tr><th>提供商・額度</th><th>剩</th><th>現在（近 6 小時）</th><th>平均（這一期）</th><th>跟平均比</th><th>照速度用完</th></tr></thead><tbody id="speedBody"><tr><td colspan="6">讀取中…</td></tr></tbody></table></div></details>
 <section class="tbl" id="s-resets"><h2>重置紀錄 <small class="hint">只列每週的；5 小時的看上面各家卡</small></h2><table><thead><tr><th>什麼時候</th><th>哪一家</th><th>發生什麼事</th></tr></thead><tbody id="resetBody"><tr><td colspan="3">讀取中…</td></tr></tbody></table></section>
 <div class="charts">
 <section class="chart wide" id="c-daily"><header><h2>雲端每日 token</h2><div class="seg tab" id="dailyTabs" role="group" aria-label="看哪一種"><button type="button" data-view="tok" aria-pressed="true">token 用量</button><button type="button" data-view="pct" aria-pressed="false">每天用掉幾 %</button></div><div class="seg" id="cacheSeg" role="group" aria-label="算法"><button type="button" data-opt="cache" data-v="total" aria-pressed="true">含快取</button><button type="button" data-opt="cache" data-v="io" aria-pressed="false">不含快取</button></div><div class="seg" role="group" aria-label="畫法"><button type="button" data-opt="plot" data-v="line" aria-pressed="true">折線</button><button type="button" data-opt="plot" data-v="dot" aria-pressed="false">散點</button></div><div class="seg" data-grseg role="group" aria-label="時間細度"><button type="button" data-gr="auto" aria-pressed="true">自動</button><button type="button" data-gr="day" aria-pressed="false">每天</button><button type="button" data-gr="hr" aria-pressed="false">每小時</button><button type="button" data-gr="q" aria-pressed="false">每 5 分鐘</button></div><span class="gr" data-gr-badge></span><span class="sub" data-sub id="dailySub"></span></header><div class="plot"></div>
 <div class="rng" hidden><div class="seg" role="group" aria-label="時間範圍"><button type="button" class="fb" data-r="3h">近 3 小時</button><button type="button" class="fb" data-r="24h">近 24 小時</button><button type="button" data-r="7">近 7 天</button><button type="button" data-r="30">近 30 天</button><button type="button" data-r="all">全部</button></div><span class="rv" aria-live="polite"></span><span class="rh">拖下面這條的兩端拉近，上面的時間刻度會自動變細</span><div class="ov" aria-label="時間範圍條：拖兩端或框一段，上面的圖跟著改"></div></div></section>
-<section class="chart wide" id="c-local"><header><h2>本地模型 token</h2><div class="seg" data-grseg role="group" aria-label="時間細度"><button type="button" data-gr="auto" aria-pressed="true">自動</button><button type="button" data-gr="day" aria-pressed="false">每天</button><button type="button" data-gr="hr" aria-pressed="false">每小時</button><button type="button" data-gr="q" aria-pressed="false">每 5 分鐘</button></div><span class="gr" data-gr-badge></span><span class="sub" data-sub>Max、Mini 自己的紀錄；輸出、輸入分兩色（不含快取）；點圖例可以單獨開關每條線</span></header><div class="plot"></div>
+<section class="chart wide" id="c-local"><header><h2>本地每日 token</h2><div class="seg" data-grseg role="group" aria-label="時間細度"><button type="button" data-gr="auto" aria-pressed="true">自動</button><button type="button" data-gr="day" aria-pressed="false">每天</button><button type="button" data-gr="hr" aria-pressed="false">每小時</button><button type="button" data-gr="q" aria-pressed="false">每 5 分鐘</button></div><span class="gr" data-gr-badge></span><span class="sub" data-sub>Max、Mini 自己的紀錄；輸出、輸入分兩色（不含快取）；點圖例可以單獨開關每條線</span></header><div class="plot"></div>
 <div class="rng" hidden><div class="seg" role="group" aria-label="時間範圍"><button type="button" class="fb" data-r="3h">近 3 小時</button><button type="button" class="fb" data-r="24h">近 24 小時</button><button type="button" data-r="7">近 7 天</button><button type="button" data-r="30">近 30 天</button><button type="button" data-r="all">全部</button></div><span class="rv" aria-live="polite"></span><span class="rh">拖下面這條的兩端拉近，上面的時間刻度會自動變細</span><div class="ov" aria-label="時間範圍條：拖兩端或框一段，上面的圖跟著改"></div></div></section>
 <section class="chart wide" id="c-trend"><header><h2>額度走勢</h2><span class="sub" data-sub>每家一張；這一期已用百分比，重置後歸零；點圖例可以單獨開關每條線</span></header><div class="minis" id="trendMinis"><div class="none">讀取中…</div></div></section>
 </div>
-<details class="tbl fold" id="s-list"><summary><h2>提供商清單</h2><span class="hint">方案、計費、token 和狀態的總表；大多跟卡片重複，按這裡展開</span></summary><table><thead><tr><th>提供商</th><th>方案</th><th>怎麼計費</th><th>今天 token</th><th>近 7 天 token</th><th>狀態</th><th>資料更新</th></tr></thead><tbody id="listBody"><tr><td colspan="7">讀取中…</td></tr></tbody></table></details>
+<details class="tbl fold" id="s-list"><summary><h2>提供商清單</h2><span class="hint">方案、計費、token 和狀態的總表；展開看表格</span></summary><table><thead><tr><th>提供商</th><th>方案</th><th>怎麼計費</th><th>今天 token</th><th>近 7 天 token</th><th>狀態</th><th>資料更新</th></tr></thead><tbody id="listBody"><tr><td colspan="7">讀取中…</td></tr></tbody></table></details>
 <!-- 各模型 token 用量 -->
 <section class="tbl mt" id="s-models"><h2>各模型 token 用量</h2>
 <div class="kpis" id="mtKpis"><div class="kpi"><span>讀取中…</span></div></div>
-<div class="heat" id="heatBox"><div class="heatbar"><h3>Token 活動</h3>
+<div class="heat" id="heatBox"><div class="heatbar"><h3>token 活動</h3>
 <div class="seg" id="hmProv" role="group" aria-label="看哪一家"><button type="button" data-v="all">全部</button><button type="button" data-v="claude"><i class="dot" style="background:var(--p-claude)"></i>Claude</button><button type="button" data-v="codex"><i class="dot" style="background:var(--p-codex)"></i>Codex</button><button type="button" data-v="local"><i class="dot" style="background:var(--p-local)"></i>本地</button></div>
 <div class="seg" id="hmMode" role="group" aria-label="怎麼算"><button type="button" data-v="day">每日</button><button type="button" data-v="week">每週</button><button type="button" data-v="cum">累計</button></div></div>
-<div id="heat" aria-label="Token 活動熱力圖：一格一天、一欄一週，越亮用越多"></div>
+<div id="heat" aria-label="token 活動熱力圖：一格一天、一欄一週，越亮用越多"></div>
 <div class="foot"><span class="tip" id="heatTip">滑過或點一格，看那天的數字</span><span class="lg">少<i style="background:var(--h0)"></i><i style="background:var(--h1)"></i><i style="background:var(--h2)"></i><i style="background:var(--h3)"></i><i style="background:var(--h4)"></i>多</span></div></div>
 <div class="seg tab" id="mtTabs" role="group" aria-label="看哪一段"><button type="button" data-v="month">本月</button><button type="button" data-v="months">每個月</button><button type="button" data-v="all">累計</button></div>
 <div class="mtw"><table id="mtTable"><colgroup><col><col><col><col><col><col><col></colgroup><thead><tr id="mtHead"><th data-k="m">模型</th><th class="mp" data-k="p">哪一家</th><th class="mx r" data-k="in">輸入</th><th class="mx r" data-k="out">輸出</th><th class="mx r" data-k="cache">快取讀取</th><th class="r" data-k="total">合計</th><th class="r" data-k="cost" title="照官方 API 牌價算，實際是月費">API 價格</th></tr></thead><tbody id="mtBody"><tr><td colspan="7">讀取中…</td></tr></tbody></table></div>
 <p class="cap" id="mtCap"></p></section>
 <!-- 資料來源：每個數字從哪來、多久更新一次 -->
 <section class="tbl src" id="s-src"><h2>資料來源</h2><ul>
-<li><b>Claude 額度</b><span class="ar">→</span>Claude 桌面 App 的用量（<a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">claude.ai 用量頁</a>）<span class="ar">→</span><span class="ev">有對話讀到用量時由 hook 送上來，沒人讀就停在最後一次</span></li>
-<li><b>Codex 額度與 token</b><span class="ar">→</span>電腦上 Codex 的對話紀錄（<code>~/.codex/sessions</code>），對照 <a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noopener">Codex 用量頁</a><span class="ar">→</span><span class="ev">收集程式每 10 分鐘送一次</span></li>
-<li id="src-reset"><b>Codex 提早重置</b><span class="ar">→</span>官方偶爾會提早重置 Codex 額度，沒有規律（參考站：A <a href="https://codexresetwatch.com" target="_blank" rel="noopener">codexresetwatch.com</a>、B <a href="https://codex-resets.com" target="_blank" rel="noopener">codex-resets.com</a>、C <a href="https://codex-reset.com" target="_blank" rel="noopener">codex-reset.com</a>）<span class="ar">→</span><span class="ev">外部網站，不是這頁收集的</span></li>
-<li><b>Claude 重置與故障</b><span class="ar">→</span><a href="https://claude-resets.com" target="_blank" rel="noopener">claude-resets.com</a>、<a href="https://status.claude.com" target="_blank" rel="noopener">官方狀態頁 status.claude.com</a><span class="ar">→</span><span class="ev">外部網站，不是這頁收集的</span></li>
-<li><b>Antigravity 重置</b><span class="ar">→</span>沒有追蹤站，只有 <a href="https://discuss.ai.google.dev/t/google-ai-pro-antigravity-quota-shows-multi-day-lockouts-instead-of-5-hour-reset/130202" target="_blank" rel="noopener">Google 論壇討論</a>（僅供參考）<span class="ar">→</span><span class="ev">使用者回報，不是官方</span></li>
+<li><b>Claude 額度</b><span class="ar">→</span>Claude 桌面 App 的用量（<a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">claude.ai 用量頁</a>）<span class="ar">→</span><span class="ev">有對話讀到用量時由回報程式送上來，沒人讀就停在最後一次</span></li>
+<li><b>Codex 額度與 token</b><span class="ar">→</span><span title="~/.codex/sessions">電腦上 Codex 的對話紀錄</span>，對照 <a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noopener">Codex 用量頁</a><span class="ar">→</span><span class="ev">收集程式每 10 分鐘送一次</span></li>
+<li id="src-reset"><b>Codex 提早重置</b><span class="ar">→</span>官方偶爾會提早重置 Codex 額度，沒有規律（參考站：A <a href="https://codexresetwatch.com" target="_blank" rel="noopener">codexresetwatch.com</a>、B <a href="https://codex-resets.com" target="_blank" rel="noopener">codex-resets.com</a>、C <a href="https://codex-reset.com" target="_blank" rel="noopener">codex-reset.com</a>）<span class="ar">→</span><span class="ev">外部網站</span></li>
+<li><b>Claude 重置與故障</b><span class="ar">→</span><a href="https://claude-resets.com" target="_blank" rel="noopener">claude-resets.com</a>、<a href="https://status.claude.com" target="_blank" rel="noopener">官方狀態頁 status.claude.com</a><span class="ar">→</span><span class="ev">外部網站</span></li>
+<li><b>Antigravity 重置</b><span class="ar">→</span>沒有追蹤站，只有 <a href="https://discuss.ai.google.dev/t/google-ai-pro-antigravity-quota-shows-multi-day-lockouts-instead-of-5-hour-reset/130202" target="_blank" rel="noopener">Google 論壇討論</a><span class="ar">→</span><span class="ev">使用者回報，不是官方</span></li>
 <li><b>各模型 token 用量</b><span class="ar">→</span>收集程式從頭掃 Claude、Codex 的對話紀錄（同一則回應只算一次）＋ LM Studio 的紀錄<span class="ar">→</span><span class="ev">每 10 分鐘只讀新增的部分</span></li>
 <li><b>Antigravity 額度</b><span class="ar">→</span>本機 Antigravity 的額度查詢<span class="ar">→</span><span class="ev">收集程式每 10 分鐘送一次</span></li>
 <li><b>本地模型 token 與電費</b><span class="ar">→</span>LM Studio 的紀錄（Max、Mini 兩台）<span class="ar">→</span><span class="ev">收集程式每 10 分鐘送一次</span></li>
-<li><b>PC、DESK 耗電</b><span class="ar">→</span>兩台的電源實測耗電（不是估算）<span class="ar">→</span><span class="ev">排程每分鐘送一次</span></li>
+<li><b>PC、DESK 耗電</b><span class="ar">→</span>兩台的電源實測<span class="ar">→</span><span class="ev">排程每分鐘送一次</span></li>
 <li><b>近 15 分鐘 token</b><span class="ar">→</span>收集程式掃 Claude、Codex 的對話紀錄（含快取讀取）<span class="ar">→</span><span class="ev">每 10 分鐘一次</span></li>
-<li><b>這一頁的全部數字</b><span class="ar">→</span>資料 API <a href="/board/api/usage" target="_blank" rel="noopener"><code>/board/api/usage</code></a><span class="ar">→</span><span class="ev">頁面每分鐘自動重抓</span></li>
+<li><b>這一頁的全部數字</b><span class="ar">→</span><a href="/board/api/usage" target="_blank" rel="noopener" title="/board/api/usage">原始資料</a><span class="ar">→</span><span class="ev">頁面每分鐘自動重抓</span></li>
 </ul></section>
 <p class="vbar" id="s-ver" aria-live="polite"></p>
 </main>
 <!-- 右側常駐設定欄（使用者 2.13.2 標註第 8 點）：寬螢幕跟著捲、窄螢幕在最下面；設定記在這台電腦（localStorage） -->
 <aside class="cfg" aria-label="顯示設定"><div class="in"><h2>顯示設定</h2>
 <div class="g"><span>token 算法</span><div class="seg" role="group" aria-label="token 算法"><button type="button" data-opt="cache" data-v="total">含快取</button><button type="button" data-opt="cache" data-v="io">不含快取</button></div></div>
-<div class="g"><span>每日圖畫法</span><div class="seg" role="group" aria-label="每日圖畫法"><button type="button" data-opt="plot" data-v="line">折線</button><button type="button" data-opt="plot" data-v="dot">散點</button></div></div>
 <div class="g"><span>時間</span><div class="seg" role="group" aria-label="時間格式"><button type="button" data-opt="clock" data-v="12">12 小時制</button><button type="button" data-opt="clock" data-v="24">24 小時制</button></div></div>
 <div class="g"><span>顏色深淺</span><div class="seg" role="group" aria-label="淺色或深色"><button type="button" data-opt="theme" data-v="auto">跟系統</button><button type="button" data-opt="theme" data-v="light">淺色</button><button type="button" data-opt="theme" data-v="dark">深色</button></div></div>
-<p class="hint">設定只記在這台電腦，換畫法不會多抓資料。</p></div></aside></div>
+<p class="hint">設定只記在這台電腦。</p></div></aside></div>
 <dialog class="dt" id="dt" aria-labelledby="dtT"><div class="dti"><button type="button" class="x" id="dtX" aria-label="關閉">✕</button><div id="dtB"></div></div></dialog>
 <script>/* uPlot 1.6.32（npm 套件 uplot，MIT）內嵌，不靠 CDN */
 /*! https://github.com/leeoniya/uPlot (v1.6.32) */
@@ -917,7 +939,7 @@ return (k===0?'今天':k===1?'明天':(d.getMonth()+1)+'/'+d.getDate()+'（週'+
 const IDLE=w=>{const r=w.rate_24h||w.rate_6h||w.rate_period;return r&&r.per_hour<=0.05?(r===w.rate_period?'這一期幾乎沒用':'近 '+Math.round(r.span_hours)+' 小時幾乎沒用'):''};
 const AGO=d=>{if(!d)return '—';const m=Math.round((Date.now()-d)/60000);return m<1?'剛剛':m<60?m+' 分鐘前':m<1440?Math.round(m/60)+' 小時前':Math.round(m/1440)+' 天前'};
 const RATE=r=>r?(r.per_hour>=0?'+':'')+(Math.round(r.per_hour*100)/100)+'%／小時':'—';
-const RATE_T=r=>r?'根據 '+r.span_hours+' 小時的資料':'資料不到半小時，還算不出來';
+const RATE_T=r=>r?'根據 '+r.span_hours+' 小時的資料':'資料不夠，還算不出';
 // ---- 2.17.0 四頁共用時間（規格「fmtTime 定版」，監控頁 dcc7fab 原文照抄）：12 小時制帶秒「上午 8:29:05」，不是今天就在前面加「10/28」；相對時間用 fmtAgo ----
 const fmtAgo=d=>AGO(d instanceof Date?d:T(d));
 function fmtTime(d){d=d instanceof Date?d:new Date(d);if(isNaN(d))return '—';const p=n=>String(n).padStart(2,'0'),h=d.getHours(),t=(h<12?'上午':'下午')+' '+(h%12||12)+':'+p(d.getMinutes())+':'+p(d.getSeconds());return d.toDateString()===new Date().toDateString()?t:(d.getMonth()+1)+'/'+d.getDate()+' '+t}
@@ -973,8 +995,8 @@ function tickUp(){const now=Date.now(),per=failed?RETRY:rqWait()?POLL:EVERY,rem=
 if(failed){const lu=$('lu');lu.className='lu bad';lu.innerHTML='更新失敗，<b>'+Math.ceil(rem/1000)+'</b> 秒後重試';lu.title=loadedAt?'上次成功：'+fmtTime(new Date(loadedAt)):'還沒成功過'}}
 async function load(fresh=false){if(busy)return;busy=true;const btn=$('upBtn');btn.classList.add('busy');btn.setAttribute('aria-busy','true');
 try{const r=await fetch(API,{cache:'no-store',headers:{Accept:'application/json',...(fresh===true?{'X-RT-Fresh':'1'}:{})}});
-const j=await r.json().catch(()=>({error:'回應不是資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
-data=j;loadedAt=Date.now();failed=false;nextAt=loadedAt+EVERY;$('err').hidden=true;usFromData();doRender();paintManualReset();luOk();rqCheck()}
+const j=await r.json().catch(()=>({error:'伺服器沒回應（代碼 '+r.status+'）'}));if(!r.ok)throw new Error(j.error||('伺服器沒回應（代碼 '+r.status+'）'));
+noFive(j);data=j;loadedAt=Date.now();failed=false;nextAt=loadedAt+EVERY;$('err').hidden=true;usFromData();doRender();paintManualReset();luOk();rqCheck()}
 catch(e){failed=true;nextAt=Date.now()+RETRY;if(!data){$('errTx').textContent='讀不到額度資料：'+e.message+'。'+RETRY/1000+' 秒後自己再試。';$('err').hidden=false;$('upd').innerHTML='<b>讀不到資料</b><br>'+esc(fmtTime(new Date()))+' 試過'}}
 finally{busy=false;btn.classList.remove('busy');btn.removeAttribute('aria-busy');tickUp()}}
 window.addEventListener('rt:data-updated',e=>{if(e.detail===API&&!window.rtPageHidden()&&!busy)load()});
@@ -982,15 +1004,15 @@ window.addEventListener('rt:data-updated',e=>{if(e.detail===API&&!window.rtPageH
 function manualResetBox(){
  const section=$('s-next');if(!section||$('manualResetAt'))return;
  const box=document.createElement('div');box.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)';
- box.innerHTML='<label for="manualResetAt">Codex 下次重置（自己記下）</label><input id="manualResetAt" type="datetime-local" style="min-height:40px;max-width:100%;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px"><button type="button" id="manualResetSave" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">記下</button><button type="button" id="manualResetClear" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">清除</button><small id="manualResetMsg" role="status" style="flex-basis:100%">只作提醒；官方額度與重置時間仍照資料來源顯示。</small>';
+ box.innerHTML='<label for="manualResetAt">Codex 下次重置（自己記下）</label><input id="manualResetAt" type="datetime-local" style="min-height:40px;max-width:100%;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px"><button type="button" id="manualResetSave" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">記下</button><button type="button" id="manualResetClear" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">清除</button><small id="manualResetMsg" role="status" style="flex-basis:100%">只是提醒，不影響上面的數字</small>';
  section.append(box);$('manualResetSave').onclick=()=>saveManualReset(false);$('manualResetClear').onclick=()=>saveManualReset(true);
 }
 function paintManualReset(){manualResetBox();const value=data?.settings?.codex_manual_reset,input=$('manualResetAt');if(document.activeElement===input)return;
- if(value){const t=new Date(value);input.value=new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,16);$('manualResetMsg').textContent=(+t<Date.now()?'你記下的時間已過：':'你記下的下次重置：')+t.toLocaleString('zh-TW',{hour12:false})+'（手填提醒）'}else{input.value='';$('manualResetMsg').textContent='只作提醒；官方額度與重置時間仍照資料來源顯示。'}}
+ if(value){const t=new Date(value);input.value=new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,16);$('manualResetMsg').textContent=(+t<Date.now()?'你記下的時間已過：':'你記下的下次重置：')+t.toLocaleString('zh-TW',{hour12:false})}else{input.value='';$('manualResetMsg').textContent='只是提醒，不影響上面的數字'}}
 async function saveManualReset(clear){const input=$('manualResetAt'),msg=$('manualResetMsg'),save=$('manualResetSave'),remove=$('manualResetClear');
  const date=clear?null:new Date(input.value);if(!clear&&(!input.value||isNaN(date))){msg.textContent='請先選日期與時間';return}
  save.disabled=remove.disabled=true;msg.textContent='正在儲存…';
- try{const r=await fetch('/board/api/usage/settings',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({codex_manual_reset:clear?null:date.toISOString()})});const j=await r.json();if(!r.ok||j.ok!==true)throw new Error(j.error||'伺服器沒有確認儲存');data.settings=j.settings;input.blur();paintManualReset();msg.textContent=clear?'已清除手填提醒':'已記下：'+date.toLocaleString('zh-TW',{hour12:false})+'（手填提醒）'}catch(e){msg.textContent='沒有存好：'+e.message}finally{save.disabled=remove.disabled=false}}
+ try{const r=await fetch('/board/api/usage/settings',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({codex_manual_reset:clear?null:date.toISOString()})});const j=await r.json();if(!r.ok||j.ok!==true)throw new Error(j.error||'伺服器沒有確認儲存');data.settings=j.settings;input.blur();paintManualReset();msg.textContent=clear?'已清除手填提醒':'已記下：'+date.toLocaleString('zh-TW',{hour12:false})}catch(e){msg.textContent='沒有存好：'+e.message}finally{save.disabled=remove.disabled=false}}
 
 // ---- 2.17.1 按「更新」也請電腦立刻重收（POST /board/api/usage/refresh，部署步驟第 3 節）----
 // 成功：鈕下寫「已請電腦重收」＋依資料的 refresh 欄寫電腦收到沒有，每 10 秒重抓一次，電腦收完（done_at 變新）就再自動重抓一次、停；3 分鐘還沒收完也停
@@ -1013,7 +1035,7 @@ function rqShow(){const el=$('upSt');if(!el)return;const now=Date.now(),parts=[]
 if(rq&&rq.fin&&now-rq.fin>60e3)rq=null;
 if(rq){if(rq.doneAt)parts.push('電腦收完了，'+fmtTime(new Date(rq.doneAt))+' 的新資料');
 else if(rq.gaveUp)parts.push('等了 3 分鐘電腦還沒收完，之後每分鐘的自動重抓會帶到');
-else parts.push('已請電腦重收，約 1 分鐘內更新',rq.dead?'電腦端沒有回應，要等電腦開機':rq.st==='taken'?'電腦已收到，正在收':'還在等電腦來拿')}
+else parts.push('已請電腦重收，1 分鐘內更新',rq.dead?'電腦端沒有回應，要等電腦開機':rq.st==='taken'?'電腦已收到，正在收':'還在等電腦來拿')}
 if(rqLim>now)parts.unshift(Math.ceil((rqLim-now)/1000)+' 秒後才能再叫電腦重收');else rqLim=0;
 const t=parts.join('・');if(el.textContent!==t)el.textContent=t;el.hidden=!t}
 
@@ -1041,20 +1063,27 @@ const US_KEYS=[
 {k:'radar_floor',pid:'codex',radar:1,dual:1,min:0,max:100,step:1,def:15,tx:['放寬時 Codex 留',()=>'保底',()=>'提早重置放寬時 Codex 至少留幾 % 保底']},
 {k:'normal_floor',pid:'codex',dual:1,min:0,max:100,step:1,def:30,tx:['沒要重置時 Codex 留',()=>'保底',()=>'沒要重置時 Codex 至少留幾 % 保底']},
 {k:'agy_gemini_floor',pid:'agy',pool:'gemini',min:0,max:100,step:1,def:0,tx:['<b>Gemini 池</b>至少留',()=>'保底',()=>'Antigravity Gemini 池至少留幾 % 保底']},
-{k:'agy_claude_gpt_floor',pid:'agy',pool:'claude_gpt',min:0,max:100,step:1,def:0,tx:['<b>Claude 和 GPT 池</b>至少留',()=>'保底',()=>'Antigravity Claude 和 GPT 池至少留幾 % 保底']}];
-const US_HEAD={codex:'建議門檻',agy:'各池保底'};
+{k:'agy_claude_gpt_floor',pid:'agy',pool:'claude_gpt',min:0,max:100,step:1,def:0,tx:['<b>Claude 和 GPT 池</b>至少留',()=>'保底',()=>'Antigravity Claude 和 GPT 池至少留幾 % 保底']},
+// 2.24.6 Claude 兩個設定：u＝單位（沒寫＝%）；排程 daily-progress-tracker 讀這兩個鍵
+{k:'claude_burn_hours',pid:'claude',u:' 小時',min:0,max:48,step:1,def:6,tx:['重置前',()=>'開始燒',()=>'Claude 每週額度重置前幾小時開始燒，0 是不自動燒']},
+{k:'claude_burn_ceiling',pid:'claude',min:50,max:100,step:1,def:97,tx:['Claude 每週燒到',()=>'停',()=>'Claude 每週額度燒到幾 % 停']}];
+const US_HEAD={codex:'建議門檻',agy:'各池保底',claude:'燒額度'};
 const US_API='/board/api/usage/settings',US_DEF={},US_K={};for(const c of US_KEYS){US_DEF[c.k]=c.def;US_K[c.k]=c}
 // 這個額度的保底看哪個鍵：Codex 整家用 normal_floor；Antigravity 照池（w.key）；其他家沒有
 const floorKey=(p,w)=>{const c=US_KEYS.find(c=>c.pid===p.id&&!c.radar&&/_floor$/.test(c.k)&&(c.pool==null||c.pool===(w&&w.key)));return c?c.k:null};
 const floorOf=(p,w)=>{const k=floorKey(p,w);return k?us.saved[k]||0:0};
 const usSnap=(k,v)=>{const c=US_K[k];v=Math.round((+v-c.min)/c.step)*c.step+c.min;return isFinite(v)?Math.max(c.min,Math.min(c.max,v)):US_DEF[k]};
-let us={saved:{...US_DEF},cur:{...US_DEF},has:false,at:null,by:'',msg:null,note:null,typing:null,last:'',timer:0,saving:false,drag:false,needRender:false,retryAt:0};
-function usFromData(){const s=data&&data.settings;us.has=!!(s&&typeof s==='object');const o={};for(const k in US_DEF)o[k]=us.has&&NUMV(s[k])?usSnap(k,s[k]):US_DEF[k];
+let us={noClaude:false,rej:false,saved:{...US_DEF},cur:{...US_DEF},has:false,at:null,by:'',msg:null,note:null,typing:null,last:'',timer:0,saving:false,drag:false,needRender:false,retryAt:0};
+function usFromData(){const s=data&&data.settings;us.has=!!(s&&typeof s==='object');us.noClaude=us.has&&(us.rej||!(NUMV(s.claude_burn_hours)||NUMV(s.claude_burn_ceiling)));const o={};for(const k in US_DEF)o[k]=us.has&&NUMV(s[k])?usSnap(k,s[k]):US_DEF[k];
 if(us.has){us.at=T(s.updated_at)||null;us.by=s.updated_by?String(s.updated_by):''}
 if(!us.timer&&!us.saving&&!us.retryAt){us.saved=o;us.cur={...o}}usApply()}
 function usApply(){RADAR.over=us.saved.radar_avg_threshold;RADAR.target=us.saved.radar_floor;RESERVE.codex=us.saved.normal_floor}
 const NUMV=v=>v!=null&&v!==''&&isFinite(+v);
 const isFive=w=>w.minutes>0&&w.minutes<=300;
+// 2.24.9 Claude 的 5 小時那格：超過 3 小時沒新數字、而 Claude 別的格 1 小時內還有更新＝官方沒給（不是收集壞了）→ 拿掉舊數字，改畫一行說明
+function noFive(j){for(const p of (j&&j.providers)||[]){if(p.id!=='claude')continue;const ws=p.windows||[],now=Date.now(),f=ws.find(w=>w.key==='five_hour'),ft=f&&+T(f.as_of);
+if(!f||!ft||now-ft<3*3600e3||!ws.some(w=>w!==f&&T(w.as_of)&&now-T(w.as_of)<3600e3))continue;p.windows=ws.filter(w=>w!==f);p.noFive=ft}}
+const noFiveHtml=p=>p.noFive?'<div class="none" title="官方從 '+esc(fmtTime(p.noFive))+' 起沒給這一項">5 小時額度 <b class="wait">官方沒提供</b></div>':'';
 function pred(w){const now=Date.now(),ts=T(w.as_of)?+T(w.as_of):now,rs=w.resets_at?+T(w.resets_at):null,five=isFive(w),
 start=rs&&w.minutes?rs-w.minutes*60e3:null,el=start!=null?(ts-start)/3600e3:null,used=w.used||0;
 const o={used,ts,rs,five,el,speed:null,how:'',full:null,runsOut:null,left:null,early:false,idle:false};
@@ -1073,10 +1102,10 @@ const HM=t=>{const d=new Date(t),n=new Date();return (d.toDateString()===n.toDat
 // Claude 每週窗：照近期速度，官方 5 小時窗會不會先撞到上限（5 小時窗的格子已拿掉，只在預測那行帶一句）
 function fiveHint(p,w,q){if(p.id!=='claude'||isFive(w))return '';const f=(p.windows||[]).find(isFive);if(!f||!f.resets_at)return '';const fr=+T(f.resets_at);if(fr<Date.now())return '';
 if(f.used>=100)return '5 小時窗已到上限，'+HM(fr)+' 恢復';const q5=pred(f);
-if(q5.runsOut&&q5.full&&(!q.full||q5.full<q.full))return '5 小時窗約 '+HM(q5.full)+' 會先到上限，'+HM(fr)+' 恢復';return ''}
+if(q5.runsOut&&q5.full&&(!q.full||q5.full<q.full))return '5 小時窗 '+HM(q5.full)+' 先到上限，'+HM(fr)+' 恢復';return ''}
 // 建議字
 // 2.17.2：機率改用「讀得到的站」的平均（跟卡上的指針表同一個數）
-const radarOf=p=>{const r=data&&data.reset_radar&&data.reset_radar[p.id];if(!r||!Array.isArray(r.sources))return null;const {ok,avg}=radarAvg(r);return avg==null?null:{prob24:avg,sources:ok}};
+const radarOf=p=>{const r=RD(p);if(!r||!Array.isArray(r.sources))return null;const {ok,avg}=radarAvg(r);if(r.notice)return {prob24:100,sources:ok,notice:r.notice};return avg==null?null:{prob24:avg,sources:ok}};/* 2.24.20 改用 RD（Codex 讀 codexv2）；官方已預告當 100 */
 // ---- 2.20.0 單一真相：卡上那句、「每小時 +X%」的顏色、下面的滑條、狀態燈、細節視窗全部用同一個 r ----
 // 起因：卡上寫「額度用不完，多派給我」、滑條卻寫「超速 40%」，兩套算法打架。
 // 以前：卡上看「現在的速度外推到重置時剩多少」；滑條看「已用 % 跟時間過了幾成比」（平均說法，沒看現在速度、也沒看保底）。
@@ -1118,11 +1147,10 @@ if(o.kind==='below')return '已低於保底 '+fl+'%，先停手';
 if(o.kind==='idle')return '幾乎沒用，還能多用很多';
 if(o.kind==='ok')return '剛剛好，照這樣用';
 if(o.kind==='over')return (o.runsOut?'會提早用完':'會跌破保底 '+fl+'%')+'，建議降速 '+pc(o.slow)+'%';
-return '還能多用 '+pc(o.more)+'%，多派給我'}
+return '還能多用 '+pc(o.more)+'%'}
 // Codex 提早重置機率那句（滑條小字、細節視窗共用）：門檻有沒有過、保底用哪個、若真的提早重置會怎樣；沒有雷達的家回空字串
 function paceProb(o){if(!o||o.prob==null)return '';const pr=Math.round(o.prob),fl=Math.round(o.floor||0),pc=v=>Math.round(v*100),e=o.ifEarly;
-let s='官方 24 小時內提早重置機率 '+pr+'%，'+(o.hot?'超過門檻 '+RADAR.over+'%，保底放寬到剩 '+fl+'% 算':'沒超過門檻 '+RADAR.over+'%，照平常保底 '+fl+'% 算');
-if(e)s+='；若真的提早重置（'+pr+'% 的機會），'+(e.kind==='over'?'照現在速度 24 小時內也會'+(e.runsOut?'用光':'跌破保底')+'，還是要降速 '+pc(e.slow)+'%':e.kind==='ok'?'照現在速度剛好夠用，不用降':'照現在速度還能多用 '+pc(e.more)+'%，不用降');
+let s='提早重置機率 '+pr+'%，'+(o.hot?'過了門檻 '+RADAR.over+'%，保底放寬到 '+fl+'%':'沒過門檻 '+RADAR.over+'%，保底照 '+fl+'%');
 return s}
 // 一家挑最緊的那個額度（r 最大）當代表：卡上那句、滑條都看它；只看每週的窗，按量計費、本地模型不算
 const RV=o=>o.r===Infinity?1e9:o.r;
@@ -1145,9 +1173,9 @@ if(p.id==='claude'||p.id==='codex')return dispatchAdvice[p.id]||'';
 return paceWord(paceFor(p,w,q))}
 // 重設雷達的來源加進最底下的資料來源（放在「Codex 提早重置」那行後面）；只收 http(s) 連結
 function renderRadarSrc(){const ul=document.querySelector('#s-src ul');if(!ul)return;ul.querySelectorAll('li.radar').forEach(x=>x.remove());
-const rd=data.reset_radar||{},anchor=$('src-reset');let after=anchor;for(const id of Object.keys(rd)){const r=rd[id]||{},ss=(r.sources||[]).filter(x=>x&&/^https?:\/\//i.test(x.url||'')&&OKP(x));/* 2.17.2 讀不到的站（例如要投票才看得到）不列 */if(!ss.length)continue;
+const rd=data.reset_radar||{},anchor=$('src-reset');let after=anchor;for(const id of Object.keys(rd)){if(id==='codexv2')continue;const r=RD({id})||{},ss=(r.sources||[]).filter(x=>x&&/^https?:\/\//i.test(x.url||'')&&OKP(x));/* 2.17.2 讀不到的站（例如要投票才看得到）不列 */if(!ss.length)continue;
 const p=(data.providers||[]).find(x=>x.id===id),li=document.createElement('li');li.className='radar';
-li.innerHTML='<b>'+esc(p?p.name:id)+' 重設雷達</b><span class="ar">→</span>'+ss.map(x=>'<a href="'+esc(x.url)+'" target="_blank" rel="noopener" title="'+esc(x.url)+'">'+esc(RNM(x,p))+'</a>').join('、')+'<span class="ar">→</span><span class="ev">算官方 24 小時內提早重置的機率'+(T(r.as_of)?'，'+WHEN(T(r.as_of))+' 更新':'')+'</span>';
+li.innerHTML='<b>'+esc(p?p.name:id)+' 提早重置預測</b><span class="ar">→</span>'+ss.map(x=>'<a href="'+esc(x.url)+'" target="_blank" rel="noopener" title="'+esc(x.url)+'">'+esc(RNM(x,p))+'</a>').join('、')+'<span class="ar">→</span><span class="ev">算官方 24 小時內提早重置的機率'+(T(r.as_of)?'，'+WHEN(T(r.as_of))+' 更新':'')+'</span>';
 if(after&&after.parentNode===ul){after.after(li);after=li}else ul.appendChild(li)}}
 // 2.20.0：「每小時 +X%」的顏色和字（正常／剛好／偏快／太快）也用同一個 r（含保底）；已低於保底時回 null（速度字另外處理，不寫「太快」）
 function paceRatio(p,w,q){if(q.idle)return 0;const o=paceFor(p,w,q);return o&&o.kind!=='below'?Math.min(RV(o),99):null}
@@ -1158,14 +1186,14 @@ if(w.used>=100)ky='<div class="ky" style="color:'+SC.r+'">⚑ 已用光'+(w.rese
 else if(q.early)ky='<div class="ky na">剛重置，還不預測</div>';
 else if(o&&o.kind==='below')ky='<div class="ky" style="color:'+SC.r+'">⚑ 已低於保底 '+fl+'%</div>';
 else if(o&&o.kind==='over'&&o.runsOut)ky='<div class="ky" style="color:'+SC.r+'">⚑ 照速度 <span class="nb">'+esc(WHEN(new Date(q.full)))+'</span> 用完，比重置早</div>';
-else if(o&&o.kind==='over')ky='<div class="ky" style="color:'+SC.o+'">⚑ 照速度到重置約剩 '+at+'%，會跌破保底 '+fl+'%</div>';
+else if(o&&o.kind==='over')ky='<div class="ky" style="color:'+SC.o+'">⚑ 重置時剩 '+at+'%，會跌破保底 '+fl+'%</div>';
 else if(o&&o.kind==='ok')ky='<div class="ky" style="color:'+SC.g+'">照速度到重置剛好'+(fl?'用到保底 '+fl+'%':'用完')+'</div>';
-else if(o)ky='<div class="ky" style="color:'+SC.g+'">照速度到重置約剩 '+at+'%，夠用</div>';
+else if(o)ky='<div class="ky" style="color:'+SC.g+'">重置時剩 '+at+'%，夠用</div>';
 else if(q.runsOut===true)ky='<div class="ky" style="color:'+SC.r+'">⚑ 照速度 <span class="nb">'+esc(WHEN(new Date(q.full)))+'</span> 用完，比重置早</div>';
-else if(q.left!=null)ky='<div class="ky" style="color:'+SC[lvK(q.left)]+'">重置時約剩 '+Math.round(q.left)+'%</div>';
-else ky='<div class="ky na">資料還不夠，算不出</div>';
+else if(q.left!=null)ky='<div class="ky" style="color:'+SC[lvK(q.left)]+'">重置時剩 '+Math.round(q.left)+'%</div>';
+else ky='<div class="ky na">資料不夠，還算不出</div>';
 const spd=(q.speed>=0?'+':'')+(Math.round(q.speed*100)/100)+'%';
-const sp=q.speed==null?'<span class="spd2 na">速度算不出</span>':q.idle?'<span class="spd2" style="color:'+SC.g+'">幾乎沒用</span>'
+const sp=q.speed==null?'<span class="spd2 na">每小時 —</span>':q.idle?'<span class="spd2" style="color:'+SC.g+'">幾乎沒用</span>'
 :o&&o.kind==='below'?'<span class="spd2" style="color:'+SC.u+'" title="額度已經低於保底，快慢沒意義">每小時 '+spd+'<small>已低於保底</small></span>'
 :'<span class="spd2" style="color:'+spdColor(r)+'" title="照'+esc(q.how)+'的速度">'+(r!=null&&r>=1.05?'▲ ':'')+'每小時 '+spd+(r!=null?'<small>'+SPD_WORD(r)+'</small>':'')+'</span>';
 return '<div class="win"><div class="row"><span class="lb">'+esc(w.label)+'</span><span class="big lv" style="--lv:var('+LV(left)+')">剩 '+P(left)+'</span></div>'+batt(left,BFK(p,w))
@@ -1178,7 +1206,7 @@ const q=pred(w),o={p,w,r:null,pace:null};if(w.used>=100){o.out=true;return o}if(
 const pc=paceFor(p,w,q);if(!pc)return null;o.pace=pc;o.r=RV(pc);o.fl=pc.floor;return o}
 function paceHtml(p){if(/按量/.test(p.billing||'')||LOCAL(p))return '';const ps=(p.windows||[]).map(w=>paceOf(p,w)).filter(Boolean);if(!ps.length||ps.some(x=>x.out))return '';
 const o=ps.filter(x=>x.r!=null).sort((a,b)=>b.r-a.r)[0]||ps[0],r=o.r,pc=o.pace;let pos=null,big,col=SC.u,sub;
-if(o.early||!pc){big='剛重置，還看不出快慢';sub='剛重置，資料還不夠，先不算'}
+if(o.early||!pc)return '';
 else{const R2=v=>Math.round(v*100)/100,posOf=x=>50-50*Math.max(-1,Math.min(1,Math.log2(Math.max(x,0.001))));big=paceWord(pc);
 if(pc.kind==='below'){col=SC.o;pos=pc.rRaw!=null?posOf(pc.rRaw):null}   // 已低於保底：指標照「不看保底的倍數」放，顏色不講太快
 else{pos=posOf(r);col=pc.kind==='over'?spdColor(Math.min(r,9)):SC.g}
@@ -1189,8 +1217,8 @@ else if(pc.kind==='below')sub+='，已經低於保底 '+Math.round(pc.floor)+'%'
 const pb=paceProb(pc);if(pb)sub+='・'+pb;
 // 這一期前面的平均速度跟現在比（差超過兩成才講），結論接回「建議照現在的速度算」
 const el=pc.q.el,avg=el>0&&o.w.used>0?o.w.used/el:null;if(avg!=null&&avg>0){const d=pc.q.speed/avg;
-if(d<0.8)sub+='・前面用得比較快（這一期平均每小時約 +'+R2(avg)+'%），現在慢下來了，建議照現在的速度算';
-else if(d>1.25)sub+='・前面用得比較慢（這一期平均每小時約 +'+R2(avg)+'%），現在變快了，建議照現在的速度算'}}
+if(d<0.8)sub+='・這一期平均每小時 +'+R2(avg)+'%，現在比較慢';
+else if(d>1.25)sub+='・這一期平均每小時 +'+R2(avg)+'%，現在比較快'}}
 const many=ps.length>1;
 return '<div class="pace" title="現在的速度跟「撐到重置時剛好剩保底」的速度比；偏左用太快、偏右還能多用"><div class="ph"><span class="pb" style="color:'+col+'">'+big+'</span>'+(many?'<small>看'+esc(o.w.label)+'</small>':'')+'</div>'
 +'<div class="ptk" role="img" aria-label="'+esc(big)+'"><i class="mid"></i>'+(pos==null?'':'<b style="left:'+pos.toFixed(1)+'%;background:'+col+'"></b>')+'</div>'
@@ -1207,7 +1235,7 @@ if(ch&&ct&&!isNaN(ct)&&Date.now()-ct<7*864e5&&isFinite(ch.from-ch.to)){const up=
 /* 2.22.3 收集程式改成每次變動各記一筆：最後一筆往前 1 小時內、同方向（都是扣或都是變多）的連續幾筆加總，不然只看得到最後一筆 */
 let d=0,n=0;for(let i=chs.length-1;i>=0;i--){const x=chs[i],t=T(x.at),v=x.from-x.to;if(!t||isNaN(t)||!isFinite(v)||ct-t>36e5||(v<0)!==up)break;d+=v;n++}
 const when=(n>1?n+' 次合計，最後一次 ':'')+WHEN(ct);
-h+=!up?'<span class="cdrop">⚑ 點數被扣了 '+NUMF(d)+' 點<small>（'+when+'）</small></span>':'<span class="crise">▲ 點數變多 '+NUMF(-d)+' 點<small>（'+when+'，可能有加購）</small></span>'}
+h+=!up?'<span class="cdrop">⚑ 點數被扣了 '+NUMF(d)+' 點<small>（'+when+'）</small></span>':'<span class="crise">▲ 點數變多 '+NUMF(-d)+' 點<small>（'+when+'）</small></span>'}
 h+=has?(T(c.seen_at)&&!isNaN(T(c.seen_at))?'<small class="cna" title="Codex 只有在你用它的時候才會留下新紀錄，所以這個時間是 Codex 最後一筆紀錄，不是收集程式讀的時間">Codex 最後一筆紀錄：'+AGO(T(c.seen_at))+'</small>':''):'<small class="cna">'+CRED0.note+'</small>';
 return h+'</div>'}
 const SPEED=q=>q.speed==null?'':'每小時 <b class="spd">'+(q.speed>=0?'+':'')+(Math.round(q.speed*100)/100)+'%</b><small>（'+q.how+'）</small>';
@@ -1216,16 +1244,16 @@ const SPEED=q=>q.speed==null?'':'每小時 <b class="spd">'+(q.speed>=0?'+':'')+
 // 2.20.0：細節視窗這句也照同一個 r（已低於保底、會跌破保底各自講），Codex 多一行提早重置機率的說明
 function verdict(p,w){const q=pred(w),o=paceFor(p,w,q),h=fiveHint(p,w,q),a=advice(p,w,q),pb=paceProb(o),tail=(h?'<div class="vsub">'+h+'</div>':'')+(a?'<div class="adv">'+a+'</div>':'')+(pb?'<div class="vsub">'+pb+'</div>':'');
 if(w.used>=100)return '<div class="verdict warn">已經用完，'+(w.resets_at?WHEN(T(w.resets_at))+' 重置':'等重置')+'</div>'+tail;
-if(q.early)return '<div class="verdict" style="color:var(--mut)">剛重置，資料還不夠，先不預測</div>'+tail;
+if(q.early)return '<div class="verdict" style="color:var(--mut)">剛重置，還不預測</div>'+tail;
 if(o&&o.kind==='below')return '<div class="verdict warn">額度已經低於保底 '+Math.round(o.floor)+'%</div>'+tail;
 if(o&&o.kind==='over'&&o.runsOut)return '<div class="verdict warn">照'+q.how+'的速度 '+WHEN(new Date(q.full))+' 會用完，比重置早</div>'+tail;
-if(o&&o.kind==='over')return '<div class="verdict warn">照'+q.how+'的速度撐得到重置，但重置時只剩約 '+Math.round(Math.max(0,o.leftAt))+'%，會跌破保底 '+Math.round(o.floor)+'%</div>'+tail;
+if(o&&o.kind==='over')return '<div class="verdict warn">照'+q.how+'的速度撐得到重置，但重置時剩 '+Math.round(Math.max(0,o.leftAt))+'%，會跌破保底 '+Math.round(o.floor)+'%</div>'+tail;
 if(o&&o.kind==='ok')return '<div class="verdict ok">照'+q.how+'的速度到重置剛好'+(o.floor?'用到保底 '+Math.round(o.floor)+'%':'用完')+'，照這樣用</div>'+tail;
 if(q.runsOut===true)return '<div class="verdict warn">照'+q.how+'的速度 '+WHEN(new Date(q.full))+' 會用完，比重置早</div>'+tail;
 if(q.idle)return '<div class="verdict ok">'+(q.how||'最近')+'幾乎沒用，撐得到重置</div>'+tail;
-if(q.runsOut===false)return '<div class="verdict ok">照'+q.how+'的速度撐得到重置'+(q.left!=null?'，重置時約還剩 '+Math.round(q.left)+'%':'')+'</div>'+tail;
+if(q.runsOut===false)return '<div class="verdict ok">照'+q.how+'的速度撐得到重置'+(q.left!=null?'，重置時剩 '+Math.round(q.left)+'%':'')+'</div>'+tail;
 if(q.full)return '<div class="verdict">照'+q.how+'的速度 '+WHEN(new Date(q.full))+' 會用完</div>'+tail;
-return '<div class="verdict" style="color:var(--mut)">資料還不夠，下一次更新後才算得出速度</div>'+tail}
+return '<div class="verdict" style="color:var(--mut)">資料不夠，還算不出</div>'+tail}
 // 電池格的顏色門檻：80～100 綠、60～79 黃、40～59 橘、1～39 紅、0 或沒資料灰（照 Codex Quest 的配色，淺色主題用調深的版本）
 const LV=v=>v==null||isNaN(v)||v<=0?'--b-0':v>=80?'--b-g':v>=60?'--b-y':v>=40?'--b-o':'--b-r';
 // 4 格、每格 25%：第 i 格亮的比例＝(剩餘% − 25i) ÷ 25，夾在 0～1；部分亮的格子只填左邊那一段
@@ -1241,26 +1269,26 @@ const PH=v=>v==null||isNaN(v)?'—':(v>=0?'+':'')+(Math.round(v*100)/100)+'%';
 // 資料舊了就講清楚是幾分鐘前的，並照速度往後推「現在大約幾 %」（標「推估」）；起因：官方 5 小時 30%、頁面 22%，因為資料 50 分鐘前才送上來
 // 同一家幾個額度通常同一次讀到，「幾分鐘前」只在第一個額度寫一次（first），其他只寫推估
 function ageHtml(w,q,first){const at=T(w.as_of);if(!at||isNaN(at))return '';const mins=(Date.now()-at)/60000;if(mins<10)return '';
-const rs=w.resets_at?+T(w.resets_at):null,head=first?'<div class="age">這是 <b>'+Math.round(mins)+' 分鐘前</b>的資料（'+CLK(at)+' 讀到），官方頁可能已經更高</div>':'';
+const rs=w.resets_at?+T(w.resets_at):null,head=first?'<div class="age" title="'+CLK(at)+' 讀到"><b>'+Math.round(mins)+' 分鐘前</b>的資料</div>':'';
 if(rs&&rs<=Date.now())return head+'<div class="estn"><small>讀到之後已經重置過，現在的數字要等下一次更新</small></div>';
-if(w.used>=100)return head;const sp=q.speed!=null?q.speed:AVG(w);if(sp==null||sp<=0.05)return head+'<div class="estn"><small>最近幾乎沒用，現在應該差不多</small></div>';
+if(w.used>=100)return head;const sp=q.speed!=null?q.speed:AVG(w);if(sp==null||sp<=0.05)return head;
 const est=Math.min(100,w.used+sp*mins/60);
-return head+'<div class="estn"><span>現在大約已用 <b>'+Math.round(est)+'%</b>（剩約 '+Math.round(100-est)+'%）</span><span class="mtag est">推估</span><small>照每小時 '+PH(sp)+' 往後推 '+Math.round(mins)+' 分鐘；準的數字看官方用量頁</small></div>'}
+return head+'<div class="estn"><span>現在已用 <b>'+Math.round(est)+'%</b></span><span class="mtag est" title="照每小時 '+PH(sp)+' 往後推 '+Math.round(mins)+' 分鐘">推估</span></div>'}
 function winHtml(w,p,wi){const left=w.remaining,q=pred(w),av=AVG(w),showAvg=av!=null&&q.how!=='重置後平均';
 return '<div class="win"><div class="row"><span class="lb">'+esc(w.label)+'</span><span class="big lv" style="--lv:var('+LV(left)+')">剩 '+P(left)+'</span></div>'
 +batt(left,BFK(p,w))
 +'<div class="sub">已用 <b>'+P(w.used)+'</b>'+(w.resets_at?'・'+WHEN(T(w.resets_at))+' 重置（'+LEFT(T(w.resets_at))+'）':'')+(q.speed!=null?'・'+SPEED(q):'')+(showAvg?'・平均 <b class="spd">'+PH(av)+'</b><small>（重置後）</small>':'')+'</div>'+ageHtml(w,q,!wi||(p.windows||[]).slice(0,wi).every(x=>x.as_of!==w.as_of))+verdict(p,w)+'</div>'}
-function localHtml(p){const days=data.days||[],by={};for(const d of p.daily||[])by[d.day]=d.total||0;const today=by[days[days.length-1]],wk=days.slice(-7).reduce((a,d)=>a+(by[d]||0),0),hasT=(p.daily||[]).length>0,pw=p.power||null,Y=v=>v==null||isNaN(v)?'—':'約 '+(v<10?v.toFixed(1):Math.round(v))+' 元',KW=v=>v==null||isNaN(v)?'':(v<10?v.toFixed(2):v.toFixed(1))+' 度';return '<div class="loc"><div><span class="lb vk v-tok">今天 token</span><b class="v-tok">'+(hasT?K(today||0):'—')+'</b></div><div><span class="lb vk v-tok">近 7 天 token</span><b class="v-tok">'+(hasT?K(wk):'—')+'</b></div>'+'</div>'}
+function localHtml(p){const days=data.days||[],by={};for(const d of p.daily||[])by[d.day]=d.total||0;const today=by[days[days.length-1]],wk=days.slice(-7).reduce((a,d)=>a+(by[d]||0),0),hasT=(p.daily||[]).length>0,pw=p.power||null,Y=v=>v==null||isNaN(v)?'—':(v<10?v.toFixed(1):Math.round(v))+' 元',KW=v=>v==null||isNaN(v)?'':(v<10?v.toFixed(2):v.toFixed(1))+' 度';return '<div class="loc"><div><span class="lb vk v-tok">今天 token</span><b class="v-tok">'+(hasT?K(today||0):'—')+'</b></div><div><span class="lb vk v-tok">近 7 天 token</span><b class="v-tok">'+(hasT?K(wk):'—')+'</b></div>'+'</div>'}
 // 電源實測（PC、DESK）：有 power.watts_in 就在最上面放「現在 N W」，下面一行電源輸出、效率、電源溫度；
 // power.at 超過 5 分鐘沒更新，大字變灰、寫「讀不到」；後端還沒送這些欄位時改放 note。下面四格：今天／近 7 天的度數和電費，不畫 token
-function meterHtml(p,noTop){const pw=p.power||{},n=v=>v!=null&&v!==''&&isFinite(+v),W=v=>Math.round(+v)+' W',KWH=v=>n(v)?(+v<10?(+v).toFixed(2):(+v).toFixed(1))+' 度':'—',Y=v=>n(v)?'約 '+(+v<10?(+v).toFixed(1):Math.round(+v))+' 元':'—';
+function meterHtml(p,noTop){const pw=p.power||{},n=v=>v!=null&&v!==''&&isFinite(+v),W=v=>Math.round(+v)+' W',KWH=v=>n(v)?(+v<10?(+v).toFixed(2):(+v).toFixed(1))+' 度':'—',Y=v=>n(v)?(+v<10?(+v).toFixed(1):Math.round(+v))+' 元':'—';
 let top='';const at=T(pw.at),gone=!at||isNaN(at)||Date.now()-at>5*60e3;if(n(pw.watts_in)&&!noTop){const ef=n(pw.efficiency)?Math.round(+pw.efficiency<=1?+pw.efficiency*100:+pw.efficiency)+'%':'';
 const bits=[p.id!=='pc'&&n(pw.watts_out)?'電源輸出 '+W(pw.watts_out):'',ef?'效率 '+ef:'',p.id!=='pc'&&n(pw.temp_c)?'電源溫度 '+Math.round(+pw.temp_c)+'°C':''].filter(Boolean);
 top='<div class="watt">'+(gone?'<span class="now gone">讀不到</span><small>'+(at&&!isNaN(at)?'最後一次 '+WHEN(at)+'：'+W(pw.watts_in):'沒有讀取時間')+'</small>'
 :'<span class="now v-kwh">現在 '+W(pw.watts_in)+'</span>'+(bits.length?'<small>'+bits.join('・')+'</small>':''))+'</div>'}
 // PC 用 12VHPWR 電源線（使用者 2.13.2 標註第 4 點）：溫度、功耗各留位置。電源溫度、電源輸出已經有；
 // 12VHPWR 接頭溫度 power.hpwr_temp_c、12VHPWR 線上功耗 power.hpwr_watts 是可選欄位，沒送就寫灰字「等資料」
-if(p.id==='pc'){const live=!gone,tc=v=>n(v)?'<b'+(+v>=70?' class="hot"':'')+'>'+Math.round(+v)+'°C</b>':'<b class="wait">讀不到</b>',ww=v=>n(v)?'<b class="v-kwh">'+W(v)+'</b>':'<b class="wait">讀不到</b>';
+if(p.id==='pc'&&!(noTop&&pw.detail&&!n(pw.hpwr_temp_c)&&!n(pw.hpwr_watts))){const live=!gone,tc=v=>n(v)?'<b'+(+v>=70?' class="hot"':'')+'>'+Math.round(+v)+'°C</b>':'<b class="wait">讀不到</b>',ww=v=>n(v)?'<b class="v-kwh">'+W(v)+'</b>':'<b class="wait">讀不到</b>';
 top+='<div class="sens" aria-label="PC 12VHPWR 監控"><h4>12VHPWR 電源線監控</h4><div><span class="lb">電源溫度</span>'+(live?tc(pw.temp_c):'<b class="wait">讀不到</b>')+'</div><div><span class="lb">12VHPWR 接頭溫度</span>'+tc(pw.hpwr_temp_c)+'</div>'
 +'<div><span class="lb">電源輸出功耗</span>'+(live?ww(pw.watts_out):'<b class="wait">讀不到</b>')+'</div><div><span class="lb">12VHPWR 線上功耗</span>'+ww(pw.hpwr_watts)+'</div></div>'}
 return top}
@@ -1284,10 +1312,10 @@ claude:{lead:'重置與故障參考：',a:[['','https://claude-resets.com','clau
 const RNICK={'codexresetwatch.com':'Reset Watch','codex-resets.com':'Resets','codex-reset.com':'Reset'};
 const RNM=(x,p)=>{const n=String(x.name||x.url||'');return RNICK[n]||(p&&p.name?n.replace(new RegExp('^'+p.name+'\\s*','i'),''):n)||n};
 const API_URL='/board/api/usage';
-const SRC={codex:[['官方用量頁','https://chatgpt.com/codex/settings/usage'],['圓桌 API',API_URL]],claude:[['官方用量頁','https://claude.ai/settings/usage'],['圓桌 API',API_URL]],agy:[['本機 /usage 指令',null],['圓桌 API',API_URL]]};
+const SRC={codex:[['官方用量頁','https://chatgpt.com/codex/settings/usage'],['原始資料',API_URL]],claude:[['官方用量頁','https://claude.ai/settings/usage'],['原始資料',API_URL]],agy:[['本機查詢',null,'本機 /usage 指令'],['原始資料',API_URL]]};
 // 卡片最底下：來源連結（開新分頁）＋額度幾分鐘前更新（X03）
 function ftHtml(p){const s=SRC[p.id]||[],l=lastOf(p);if(!s.length&&!l.t)return '';
-const a=s.map(([t,u])=>u?'<a href="'+esc(u)+'" target="_blank" rel="noopener">'+t+'</a>':'<span>'+t+'</span>').join('・');
+const a=s.map(([t,u,tip])=>u?'<a href="'+esc(u)+'" target="_blank" rel="noopener" title="'+esc(tip||u)+'">'+t+'</a>':'<span'+(tip?' title="'+esc(tip)+'"':'')+'>'+t+'</span>').join('・');
 return '<div class="ft">'+(a?'<span>來源：'+a+'</span>':'')+'<span class="fa'+(l.old?' old':'')+'" title="'+(l.t?esc(fmtTime(l.t)):'沒有資料')+'">'+(l.t?l.what+' '+AGO(l.t)+'更新':'還沒送過')+'</span></div>'}
 function refHtml(id){const r=REFS[id];if(!r)return '';return '<div class="note refs">'+r.lead+r.a.map(([k,u,t])=>(k?k+' ':'')+'<a href="'+u+'" target="_blank" rel="noopener">'+t+'</a>').join('、')+'</div>'}
 // ---- 最上面：每家多久前更新（有額度的看額度那筆，沒有的看收集程式那筆） ----
@@ -1297,27 +1325,36 @@ const t=T(p.updated);return {t,old:!t||Date.now()-t>3600e3,what:'資料'}}
 // 事件回報的新舊，不單憑時間判定斷線；保留真正 hook_ts。
 // 2.18.0（U16）：額度用光時 hook 本來就不會回報，改寫「已用光・幾點恢復」，不算「久未回報」；另一條線撞到 429 時寫「剛撞到上限」
 function hookChip(p){const t=T(p.hook_ts),m=(Date.now()-t)/60000,o=outOf(p),he=hookErr(p);
-if(o||he)return '<div class="chip ex" title="'+esc(p.hook_name||'hook')+'：'+WHEN(t)+' 回報"><b>'+esc(p.name)+'</b><span><i class="dot bad"></i>'+(o?outTx(o):he.label+'（'+(he.m<1?'剛剛':AGO(he.t))+'）')+'</span></div>';
-const s=m<=15?['ok','正常']:m<=60?['mid','有點久']:['bad','久未回報'];
-return '<div class="chip'+(s[0]==='bad'?' old':'')+'" title="'+esc(p.hook_name||'hook')+'：'+WHEN(t)+' 回報；事件回報時間，未掛載、閒置或長回合皆可能久未回報，不能單獨判定程式斷線"><b>'+esc(p.name)+'</b><span><i class="dot '+s[0]+'"></i>hook '+(m<1?'剛剛':AGO(t))+'回報・'+s[1]+'</span></div>'}
+if(o||he)return '<div class="chip ex" title="'+esc(p.hook_name||'回報程式')+'：'+WHEN(t)+' 回報"><b>'+esc(p.name)+'</b><span><i class="dot bad"></i>'+(o?outTx(o):he.label+'（'+(he.m<1?'剛剛':AGO(he.t))+'）')+'</span></div>';
+// 2.24.8 超過 15 分鐘沒回報時不只看時間：Claude 用伺服器的 claude_status，Codex 看收集排程還有沒有在送（電腦開著）
+let s=m<=15?['ok','正常']:m<=60?['mid','有點久']:['bad','久未回報'],why='';
+if(m>15){const cs=p.id==='claude'&&data&&data.claude_status||null,up=T(p.updated),alive=up&&Date.now()-up<=15*60e3;
+if(cs&&cs.state==='normal'){s=['ok','沒有對話在跑，正常'];why=cs.detail||''}
+else if(cs&&cs.state&&cs.state!=='unknown'){s=['bad',cs.label||'久未回報'];why=cs.detail||''}
+else if(p.id!=='claude'&&alive)s=['mid','電腦在線，沒在跑']}
+return '<div class="chip'+(s[0]==='bad'?' old':'')+'" title="'+esc(p.hook_name||'回報程式')+'：'+WHEN(t)+' 回報；'+(why?esc(why):'最後一次回報的時間。沒在跑對話就不會回報。')+'"><b>'+esc(p.name)+'</b><span><i class="dot '+s[0]+'"></i>'+(m<1?'剛剛':AGO(t))+'回報・'+s[1]+'</span></div>'}
 // 有窗用到 100%：哪幾個窗、幾點恢復（全部用光的窗裡最晚重置的那個；只有 5 小時用光就是 5 小時那次重置）
-function outOf(p){const ws=(p.windows||[]).filter(w=>w.used>=100);if(!ws.length)return null;const ts=ws.map(w=>+T(w.resets_at)).filter(x=>x&&!isNaN(x));return {ws,at:ts.length?Math.max(...ts):null}}
+// 2.24.5：子額度＝key 是 weekly_ 接模型名（weekly_fable）；只有子額度的家（沒有主要額度）照舊都算主要
+const isSub=(w,p)=>/^weekly_(?!all|total)[a-z0-9]/i.test(w.key||'')&&(p.windows||[]).some(x=>!/^weekly_(?!all|total)[a-z0-9]/i.test(x.key||''));
+function subOut(p){return (p.windows||[]).filter(w=>w.used>=100&&isSub(w,p))}
+function outOf(p){const ws=(p.windows||[]).filter(w=>w.used>=100&&!isSub(w,p));if(!ws.length)return null;const ts=ws.map(w=>+T(w.resets_at)).filter(x=>x&&!isNaN(x));return {ws,at:ts.length?Math.max(...ts):null}}
 const outTx=o=>'已用光・'+(o.at?HM(o.at)+' 恢復':'等重置');
 // 中斷紀錄保留 12 小時；其他對話的正常心跳不代表這個中斷回合已接續。
 function hookErr(p){const e=p.hook_error||(p.hook&&p.hook.error);if(!e||(!/rate|limit|429/i.test(String(e))&&e!=='billing_error'))return null;
 const t=T(p.hook_error_ts||(p.hook&&p.hook.ts))||T(p.hook_ts);if(!t||isNaN(t))return null;
-const m=(Date.now()-t)/60000;return m>720?null:{e,t,m,label:e==='billing_error'?'回合因帳務限制中斷':'回合因額度／限速中斷'}}
+const m=(Date.now()-t)/60000;return m>720?null:{e,t,m,label:e==='billing_error'?'因帳務限制中斷':'因額度用完中斷'}}
 function outHtml(p){const o=outOf(p),he=hookErr(p);let h='';
-if(o)h='<div class="out" role="status"><b>⚑ 已用光</b>・'+(o.at?'<b>'+esc(HM(o.at))+'</b> 恢復<small>（還要 '+CDT(o.at).replace(/後重置$/,'').replace('馬上重置','不到 1 分鐘')+'）</small>':'等重置')+'</div>'+(p.id==='codex'?'<div class="out2">⚑ 繼續使用可能消耗點數，請留意餘額變化</div>':'');
-if(he)h+='<div class="out" role="status"><b>⚑ '+he.label+'</b><small>（'+(he.m<1?'剛剛':AGO(he.t))+'）</small><small>工作待接續'+(p.hook_error_session?'・對話 '+esc(p.hook_error_session.slice(0,8)):'')+'；恢復時間以最新額度為準</small></div>';
+const so=subOut(p);if(!o&&so.length)h+=so.map(w=>{const t=+T(w.resets_at);return '<div class="out" role="status" style="color:var(--s-y);border-color:var(--s-y);background:none">'+esc(p.name)+' '+esc(w.label||w.key)+'已用光'+(t&&!isNaN(t)?'，'+esc(HM(t))+' 恢復':'')+'<small>（其他額度還能用）</small></div>'}).join('');
+if(o)h='<div class="out" role="status"><b>⚑ 已用光</b>・'+(o.at?'<b>'+esc(HM(o.at))+'</b> 恢復<small>（還要 '+CDT(o.at).replace(/後重置$/,'').replace('馬上重置','不到 1 分鐘')+'）</small>':'等重置')+'</div>'+(p.id==='codex'?'<div class="out2">⚑ 再用會扣點數</div>':'');
+if(he)h+='<div class="out" role="status"'+(p.hook_error_session?' title="對話 '+esc(String(p.hook_error_session).slice(0,8))+'"':'')+'><b>⚑ '+(he.m<1?'剛剛':AGO(he.t))+he.label+'，有工作等接續</b></div>';
 return h}
 function renderFresh(){const ps=data.providers||[];
 $('s-fresh').innerHTML=ps.map(p=>{if((p.id==='claude'||p.id==='codex')&&T(p.hook_ts))return hookChip(p);const l=lastOf(p),o=outOf(p);if(o)return '<div class="chip ex" title="'+(l.t?WHEN(l.t):'沒有資料')+'"><b>'+esc(p.name)+'</b><span>'+outTx(o)+'</span></div>';return '<div class="chip'+(l.old?' old':'')+'" title="'+(l.t?WHEN(l.t):'沒有資料')+'"><b>'+esc(p.name)+'</b><span>'+l.what+' '+(l.t?AGO(l.t)+'更新（'+WHEN(l.t)+'）':'還沒送過')+(l.old?'・超過 1 小時，舊資料':'')+'</span>'
-+(l.old&&p.id==='claude'?'<small>Claude 的額度要有對話讀了才送得上來，沒人送就停在這個數字</small>':'')+'</div>'}).join('')||'<div class="chip"><b>還沒有資料</b></div>'}
++'</div>'}).join('')||'<div class="chip"><b>還沒有資料</b></div>'}
 
 // ---- 最上面：現在該用哪家（每家看它最緊的那一個額度） ----
-function renderPick(){const box=$('s-pick'),cs=(data.providers||[]).map((p,i)=>({p,i})).filter(x=>!LOCAL(x.p)&&(x.p.windows||[]).length).map(x=>{const ws=x.p.windows;
-return Object.assign(x,{tight:ws.reduce((a,w)=>w.remaining<a.remaining?w:a),out:ws.some(w=>w.used>=100),risk:ws.some(w=>w.used<100&&pred(w).runsOut===true),l:lastOf(x.p)})});
+function renderPick(){const box=$('s-pick'),cs=(data.providers||[]).map((p,i)=>({p,i})).filter(x=>!LOCAL(x.p)&&(x.p.windows||[]).length).map(x=>{const ws=x.p.windows,mws=ws.filter(w=>!isSub(w,x.p));
+return Object.assign(x,{tight:mws.reduce((a,w)=>w.remaining<a.remaining?w:a),out:!!outOf(x.p),risk:ws.some(w=>w.used<100&&pred(w).runsOut===true),l:lastOf(x.p)})});
 if(!cs.length){box.querySelector('.rank').textContent='還沒有額度資料';return}
 cs.sort((a,b)=>(a.out-b.out)||(a.risk-b.risk)||(b.tight.remaining-a.tight.remaining));
 const worst=cs.slice().sort((a,b)=>a.tight.remaining-b.tight.remaining)[0],wr=T(worst.tight.resets_at);
@@ -1338,29 +1375,37 @@ $('nextList').innerHTML=its.slice(0,8).map(x=>'<li style="--c:'+pc(x.p.id,x.i)+'
 const WEEKLY_RS=r=>!(r.key==='five_hour'||(r.minutes>0&&r.minutes<=300)||/5\s*小時/.test(r.label||''));
 function renderResets(){if(!Array.isArray(data.resets)){$('resetBody').innerHTML='<tr><td colspan="3" class="wrap">伺服器還沒換上會算重置紀錄的新版，換上之後這裡就會列出來。</td></tr>';return}const rs=data.resets.filter(WEEKLY_RS);
 // 重置後第一次看到通常已經用了一點（1～2%），5% 以內都當歸零；超過才寫出來
-const AFTER=u=>u!=null&&u>=5?'重來（再看到時已用 '+P(u)+'）':'歸零重來';
+const AFTER=u=>u!=null&&u>=5?'重來（已用 '+P(u)+'）':'歸零重來';
 // 2.14.0（使用者標註第 6 點）：時間照 12／24 小時設定；「哪一家」改成提供商色點＋窗名；用到 90% 以上才重置標綠（用得乾淨，留額度給自動化）、比預定早標紅
 const pidx=id=>(data.providers||[]).findIndex(p=>p.id===id);
 // 使用者：「這邊應該寫重置的是哪一家」：先寫家名（粗體、固定色點），後面接小灰字窗名；伺服器沒給 name 就用 id 對照家名表
 const PN=r=>r.name||({claude:'Claude',codex:'Codex',local:'本地',agy:'Antigravity',other:'其他'})[r.provider]||r.provider||'?';
 $('resetBody').innerHTML=rs.map(r=>{const ok=r.used_before!=null&&r.used_before>=90;
-return '<tr><td>'+WHEN(T(r.at))+(r.approx?' 左右':'')+'</td><td class="wrap"><span class="pvn" title="'+esc(PN(r))+' '+esc(r.label)+'"><i style="background:'+pc(r.provider,Math.max(0,pidx(r.provider)))+'" aria-hidden="true"></i><b class="pvb">'+esc(PN(r))+'</b><span class="pvw">'+esc(r.label)+'</span></span></td>'
+return '<tr><td>'+WHEN(T(r.at))+'</td><td class="wrap"><span class="pvn" title="'+esc(PN(r))+' '+esc(r.label)+'"><i style="background:'+pc(r.provider,Math.max(0,pidx(r.provider)))+'" aria-hidden="true"></i><b class="pvb">'+esc(PN(r))+'</b><span class="pvw">'+esc(r.label)+'</span></span></td>'
 +'<td class="wrap">用到 <span class="rpct'+(ok?' good':'')+'">'+P(r.used_before)+'</span> → '+AFTER(r.used_after)+(ok?'<span class="rtag good">✓ 用得乾淨</span>':'')+(r.approx?'<span class="rtag bad">⚑ 比預定早</span>':'')+'</td></tr>'}).join('')
-||'<tr><td colspan="3" class="wrap">還沒看到每週的重置。額度快照留 60 天，重置過才會出現在這裡。</td></tr>'}
+||'<tr><td colspan="3" class="wrap">還沒有每週重置紀錄</td></tr>'}
 
 // ---- 2.16.4 Codex 卡的重置機率小表 ----
 // 資料：API 頂層 reset_radar.codex（收集程式 1.3.0 抓各站）；sources 每站 {name,url,prob24,detail,as_of}，讀不到的站 prob24 是 null。
 // 平均只算讀得到的站；超過 60%（RADAR.over）的數字標 ⚑ 加警示色，平均超過時接上建議（用到剩 RADAR.target%）。沒有這欄就回空字串，卡片照舊列參考站連結。
-function radarHtml(p){const r=RD(p);if(!r||!Array.isArray(r.sources)||!r.sources.length)return '';
+function radarHtml(p){const r=RD(p);if(r&&r.v2&&r.stale)return '<div class="mtab rdr"><div class="rd0">提早重置預測：<b class="wait">資料超過 1 小時沒更新，先不算</b></div></div>';if(!r||!Array.isArray(r.sources)||!r.sources.length)return '';
 const ss=r.sources.filter(x=>x&&/^https?:\/\//i.test(x.url||'')&&OKP(x)),{avg}=radarAvg(r);/* 2.17.2 讀不到的站（例如投過票才看得到票數）整行不列 */
 const PB=v=>v==null?'<b class="na">讀不到</b>':'<b'+(v>RADAR.over?' class="hot">⚑ ':'>')+Math.round(v)+'%</b>';
 return '<div class="mtab rdr"><div class="hh">官方 <b>24 小時內</b>提早重置 Codex 額度的機率</div>'+(avg!=null?gauge(avg):'')
 +(ss.length?'<table><thead><tr><th>參考站</th><th class="r">24 小時</th></tr></thead><tbody>'
 +ss.map(x=>'<tr><td class="rsrc"><a href="'+esc(x.url)+'" target="_blank" rel="noopener" title="'+esc(x.url)+'">'+esc(RNM(x,p))+'</a><small>'+esc(x.detail||'')+(T(x.as_of)?'・'+AGO(T(x.as_of)):'')+'</small></td><td class="r">'+PB(x.prob24)+'</td></tr>').join('')
-+'</tbody><tfoot><tr><td>平均（'+ss.length+' 站）</td><td class="r">'+PB(avg)+'</td></tr></tfoot></table>':'<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>')
-+(avg!=null&&avg>RADAR.over?'<div class="tip hot">⚑ 平均超過 '+RADAR.over+'%：建議把 Codex 用到剩 '+RADAR.target+'%</div>':'')+usHtml('d')+'</div>'}
++'</tbody><tfoot><tr><td>'+(r.v2?'站方預測':'平均（'+ss.length+' 站）')+'</td><td class="r">'+PB(avg)+'</td></tr></tfoot></table>':'<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>')
++RV2X(r)+(avg!=null&&avg>RADAR.over?'<div class="tip hot">⚑ 平均超過 '+RADAR.over+'%：建議把 Codex 用到剩 '+RADAR.target+'%</div>':'')+usHtml('d')+'</div>'}
 // ---- 2.17.0 Codex 卡：提早重置機率改成半圓指針表（平均）＋各站橫條；讀不到的站只寫幾站，原因收進細節 ----
-const RD=p=>data&&data.reset_radar&&data.reset_radar[p.id];
+// 2.24.20 使用者 選大修：Codex 改讀收集程式 1.8.2 的 codexv2——只採站方公布的數字（codex-reset.com 24 小時當主數字），
+// 參考站只列不平均，官方預告另外顯示；整組超過 60 分鐘沒更新、或單站資料超過 6 小時就不算。沒有 codexv2 時照舊讀 codex。
+const RV2URL={'codex-reset.com':'https://codex-reset.com','codexresetwatch.com':'https://codexresetwatch.com'};
+const RD=p=>{const rr=data&&data.reset_radar;if(!rr||!p)return null;const v=p.id==='codex'&&rr.codexv2;if(!v)return rr[p.id];
+const now=Date.now(),ft=T(v.as_of),stale=!ft||isNaN(ft)||now-ft>60*60e3,src=Array.isArray(v.sources)?v.sources:[],
+ss=src.filter(x=>x&&x.name!=='official').map(x=>{const t=T(x.as_of),old=!t||isNaN(t)||now-t>6*3600e3,ok=OKP(x);return Object.assign({},x,{url:RV2URL[x.name]||x.url,prob24:stale||old?null:x.prob24,detail:(x.detail||'')+(old&&ok?'（資料太舊，不算）':'')})}),
+off=src.find(x=>x&&x.name==='official');return {v2:true,stale,prob24:null,as_of:v.as_of,sources:ss,refs:ss.filter(x=>!OKP(x)&&/^參考/.test(x.detail||'')),notice:!stale&&off?String(off.detail||''):''}};
+const RV2X=r=>!r||!r.v2?'':(r.notice?'<div class="ky" style="color:'+SC.r+'">⚑ 官方已預告：'+esc(r.notice)+'</div>':'')
++((r.refs||[]).length?'<div class="rd0">'+r.refs.map(x=>'<a href="'+esc(x.url||'')+'" target="_blank" rel="noopener">'+esc(x.name)+'</a> '+esc(String(x.detail).replace(/^參考：/,''))).join('、')+'</div>':'');
 const OKP=x=>!!x&&typeof x.prob24==='number'&&isFinite(x.prob24);
 // 2.17.2：平均只算讀得到的站；全部讀不到才退回伺服器給的總機率
 function radarAvg(r){const ok=(r.sources||[]).filter(OKP);return {ok,avg:ok.length?ok.reduce((a,x)=>a+x.prob24,0)/ok.length:typeof r.prob24==='number'&&isFinite(r.prob24)?r.prob24:null}}
@@ -1371,17 +1416,17 @@ return '<svg class="gauge" viewBox="0 0 120 80" role="img" aria-label="平均提
 +'<g class="gth" transform="rotate('+(us.cur.radar_avg_threshold*1.8)+' 60 60)"><title>門檻 '+us.cur.radar_avg_threshold+'%</title><line x1="4" y1="60" x2="21" y2="60"/></g>'
 +'<line x1="60" y1="60" x2="'+(60+36*Math.cos(t)).toFixed(1)+'" y2="'+(60-36*Math.sin(t)).toFixed(1)+'" stroke="var(--tx)" stroke-width="2.5" stroke-linecap="round"/><circle cx="60" cy="60" r="4" fill="var(--tx)"/>'
 +'<text x="9" y="74" font-size="9" fill="var(--mut)">0</text><text x="111" y="74" font-size="9" fill="var(--mut)" text-anchor="end">100</text><text x="60" y="78" text-anchor="middle" font-size="16" font-weight="700" fill="var(--tx)">'+Math.round(v)+'%</text></svg>'}
-function radarCard(p){const r=RD(p);if(!r||!Array.isArray(r.sources)||!r.sources.length)return '<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
+function radarCard(p){const r=RD(p);if(r&&r.v2&&r.stale)return '<div class="rd0">提早重置預測：<b class="wait">資料超過 1 小時沒更新，先不算</b></div>';if(!r||!Array.isArray(r.sources)||!r.sources.length)return '<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
 const {ok,avg}=radarAvg(r);if(avg==null)return '<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
-const k=zone3(avg,RADAR_Z,true),w=k==='g'?'✓ 機率低':k==='y'?'▲ 有可能':'⚑ 很可能';
-return '<div class="rdr2"><div class="hh">官方 24 小時內提早重置的機率</div>'+gauge(avg)+'<div class="gw" style="color:'+SC[k]+'">'+w+'・'+ok.length+' 站平均</div><div class="hbars">'
+const k=zone3(avg,RADAR_Z,true),w=r.notice?'⚑ 官方已預告':k==='g'?'✓ 機率低':k==='y'?'▲ 有可能':'⚑ 很可能';
+return '<div class="rdr2"><div class="hh">官方 24 小時內提早重置的機率</div>'+gauge(avg)+'<div class="gw" style="color:'+SC[k]+'">'+w+'・'+(r.v2?'站方預測':ok.length+' 站平均')+'</div><div class="hbars">'
 +ok.map(x=>{const kk=zone3(x.prob24,RADAR_Z,true),u=/^https?:\/\//i.test(x.url||'')?x.url:'';return '<div class="hbar" title="'+esc(x.name||x.url)+'：'+Math.round(x.prob24)+'%">'+(u?'<a class="n" href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(RNM(x,p))+'</a>':'<span class="n">'+esc(RNM(x,p))+'</span>')+'<span class="tr"><span class="fl" style="width:'+Math.max(0,Math.min(100,x.prob24))+'%;background:'+SC[kk]+'"></span></span><span class="v">'+Math.round(x.prob24)+'%</span></div>'}).join('')
-+'</div>'+(avg>RADAR.over?'<div class="ky" style="color:'+SC.r+'">⚑ 建議把 Codex 用到剩 '+RADAR.target+'%</div>':'')+'</div>'}
++'</div>'+RV2X(r)+(avg>RADAR.over||r.notice?'<div class="ky" style="color:'+SC.r+'">⚑ 建議把 Codex 用到剩 '+RADAR.target+'%</div>':'')+'</div>'}
 // ---- 2.16.4 Antigravity 卡：兩個池比一比（本期平均速度、照速度重置時約剩多少）＋重置倒數 ----
 function agyCmp(p){const ws=(p.windows||[]).filter(w=>!isFive(w));if(ws.length<2)return '';
 const rs=ws.map(w=>T(w.resets_at)).filter(Boolean).sort((a,b)=>a-b),same=rs.length===ws.length&&rs[rs.length-1]-rs[0]<600e3,nm=w=>esc(String(w.label||w.key).replace(/\s*池$/,''));
 const rows=ws.map(w=>{const q=pred(w),av=AVG(w);return {w,av,left:q.early?null:q.runsOut?0:q.left}}),fast=rows.reduce((a,x)=>x.av!=null&&(a==null||x.av>a.av)?x:a,null);
-return '<div class="mtab cmp"><div class="hh">兩個池比一比'+(rs.length?'・'+(same?'一起':'最早')+'在 <b>'+DAY(rs[0])+'</b> 重置（'+LEFT(rs[0])+'）':'')+'</div><table><thead><tr><th>池</th><th class="r">本期平均</th><th class="r">重置時約剩</th></tr></thead><tbody>'
+return '<div class="mtab cmp"><div class="hh">兩個池比一比'+(rs.length?'・'+(same?'一起':'最早')+'在 <b>'+DAY(rs[0])+'</b> 重置（'+LEFT(rs[0])+'）':'')+'</div><table><thead><tr><th>池</th><th class="r">本期平均</th><th class="r">重置時剩</th></tr></thead><tbody>'
 +rows.map(x=>'<tr><td>'+nm(x.w)+(fast&&x===fast&&rows.length>1&&x.av>0?'<small>用得比較快</small>':'')+'</td><td class="r"><b>'+(x.av==null?'—':PH(x.av).replace('+',''))+'</b><small>每小時</small></td><td class="r"><b>'+(x.left==null?'—':Math.round(x.left)+'%')+'</b><small>'+(x.w.used>=100?'已用完':'照目前速度')+'</small></td></tr>').join('')
 +'</tbody></table></div>'}
 // ---- 2.16.4 Antigravity 卡：本期已用走勢（兩池各一條線，0～100%，橫軸＝這一期開始到重置；資料是伺服器回的 window.points） ----
@@ -1404,12 +1449,12 @@ const n=rs.length,early=rs.filter(r=>r.approx).length,ub=rs.map(r=>r.used_before
 const td=(data.days||[]).slice(-1)[0],vals=(p.daily||[]).filter(d=>d.day!==td).map(d=>mode==='io'?(d.input||0)+(d.output||0):(d.total||0)),tph=vals.length?vals.reduce((a,v)=>a+v,0)/vals.length/24:null,av=w?AVG(w):null;
 return '<div class="cst"><div><span class="lb">官方提早重置</span><b'+(n&&early/n>=0.5?' class="bad"':'')+'>'+(n?early+'/'+n+' 次':'—')+'</b><small>'+(n?Math.round(early/n*100)+'% 比預定早':'還沒看到重置')+'</small></div>'
 +'<div><span class="lb">平均用到才重置</span><b>'+(avgU==null?'—':Math.round(avgU)+'%')+'</b><small>'+(n?'近 '+n+' 次重置前':'—')+'</small></div>'
-+'<div><span class="lb">平均每小時</span><b>'+(av==null?'—':PH(av).replace('+',''))+'</b><small>'+(tph==null?'這一期':'約 '+K(tph)+' token')+'</small></div></div>'
-+'<div class="cst-n">提早＝比預定的重置時間早（從額度讀數反推）；重置紀錄只留 60 天。</div>'}
++'<div><span class="lb">平均每小時</span><b>'+(av==null?'—':PH(av).replace('+',''))+'</b><small>'+(tph==null?'這一期':K(tph)+' token')+'</small></div></div>'
++'<div class="cst-n">提早＝比預定時間早；紀錄留 60 天</div>'}
 // 本地機器的開關狀態（使用者 2.13.2 標註第 4 點）：不再只寫「連不上」，分「開著」「關機」「離線（開著但連不到）」「不明」
 // 讀可選欄位 power_state（on／off／offline，Codex 之後提供）；沒有這欄時，連得上就是開著，其他一律寫「不明」
 // 2.17.5：電源收集程式 0.2.0 起送 power_state，本機連不上但 BMC 有回應就是 off
-const PSTATE=p=>{const s=p.power_state||(p.online===true?'on':'');return s==='on'?['on','開著','連得上，正常回報']:s==='off'?['off','關機','本機連不上，BMC 有回應＝電源關著']:s==='offline'?['offline','離線','開著，但連不到']:['unk','不明','本機和 BMC 都連不上，分不出是關機還是斷網']};
+const PSTATE=p=>{const s=p.power_state||(p.online===true?'on':'');return s==='on'?['on','開著','連得上，正常回報']:s==='off'?['off','關機','主機連不上，遠端管理卡有回應＝關機']:s==='offline'?['offline','離線','開著，但連不到']:['unk','不明','兩邊都連不上，分不出關機還是斷網']};
 const PSH=p=>{const s=PSTATE(p);return '<span class="pst '+s[0]+'" title="'+esc(s[2])+'"><i aria-hidden="true"></i>'+s[1]+'</span>'};
 const STL=l=>isStale(l)?'<span class="stl" title="最後更新 '+(l.t?esc(fmtTime(l.t)):'沒有資料')+'">'+(l.t?AGO(l.t):'沒有資料')+'</span>':'';
 const MORE=(p)=>'<button type="button" class="more" data-open="'+esc(p.id)+'" aria-haspopup="dialog" aria-label="看 '+esc(SNM(p))+' 的細節">細節 ›</button>';
@@ -1421,9 +1466,9 @@ const nc=Math.max(1,ps.length-locs.length);box.style.setProperty('--n',nc);box.s
 box.innerHTML=ps.map((p,i)=>{if(LOCAL(p))return '';const l=lastOf(p),st=(p.windows||[]).length&&isStale(l);
 const ws=(p.windows||[]).map(w=>winCard(w,p)).join('');
 return '<div class="card pv clk'+(st?' stale':'')+'" data-pid="'+esc(p.id)+'"><div class="c-hd"><h2><i style="background:'+pc(p.id,i)+'"></i>'+esc(p.name)+(p.plan?' <small>'+esc(p.plan)+'</small>':'')+(st?STL(l):'')+MORE(p)+'</h2></div>'
-+'<div class="c-bd">'+outHtml(p)+(ws||'<div class="none">額度<b class="wait">讀不到</b></div>')+credHtml(p)+paceHtml(p)+(p.id==='codex'?'<div class="c-x">'+radarCard(p)+usHtml('c')+'</div>':p.id==='agy'?'<div class="c-x">'+usHtml('c','agy')+'</div>':'')+'</div>'
++'<div class="c-bd">'+outHtml(p)+(ws||'<div class="none">額度<b class="wait">讀不到</b></div>')+noFiveHtml(p)+credHtml(p)+paceHtml(p)+(p.id==='codex'?'<div class="c-x">'+radarCard(p)+usHtml('c')+'</div>':p.id==='agy'?'<div class="c-x">'+usHtml('c','agy')+'</div>':p.id==='claude'?'<div class="c-x">'+usHtml('c','claude')+'</div>':'')+'</div>'
 +'<div class="c-t15">'+t15Html(p,pc(p.id,i))+'</div><div class="c-ft">'+ftHtml(p)+'</div></div>'}).join('')
-+(locs.length?'<div class="card locs"><h2><i style="background:'+C.lmstudio+'"></i>本地模型 <small>Max、Mini 用待機估算；PC、DESK 是電源實測</small></h2>'
++(locs.length?'<div class="card locs"><h2><i style="background:'+C.lmstudio+'"></i>本地模型</h2>'
 +'<div class="vlg" aria-label="數字顏色"><span><i style="background:var(--v-tok)"></i>token</span><span><i style="background:var(--v-kwh)"></i>度數、瓦數</span><span><i style="background:var(--v-ntd)"></i>電費</span></div><div class="two">'
 +locs.map(locCard).join('')+'</div></div>':'')}
 function locCard(p,k){const l=lastOf(p),real=METER(p)||(p.power&&p.power.estimated===false),st=isStale(l);
@@ -1435,7 +1480,7 @@ function meterCard(p){const pw=p.power||{},rated=PSU_W[p.id]||1300,at=T(pw.at),g
 let L;if(p.power_state==='off'&&(!NUM(pw.watts_in)||gone))L='<div><div class="now gone">關機<small>電源關著，不耗電</small></div><div class="ptr"></div><div class="pax"><span>0</span><span>'+rated+' W</span></div></div>';
 else if(!NUM(pw.watts_in))L='<div><div class="now gone">功率<b class="wait"> 讀不到</b></div><div class="ptr"></div><div class="pax"><span>0</span><span>'+rated+' W</span></div></div>';
 else{const w=+pw.watts_in,pct=Math.min(100,w/rated*100),k=gone?'u':zone3(pct,LOAD_Z,true);
-L='<div><div class="now'+(gone?' gone':'')+'">'+(gone?'讀不到<small>最後 '+esc(fmtTime(at))+'：'+Math.round(w)+' W</small>':Math.round(w)+' W<small>額定的 '+Math.round(pct)+'%</small>')+'</div>'
+L='<div><div class="now'+(gone?' gone':'')+'">'+(gone?'讀不到<small>最後 '+esc(fmtTime(at))+'：'+Math.round(w)+' W</small>':Math.round(w)+' W<small'+(NUM(pw.max_in)?' title="近 1 分鐘'+(NUM(pw.min_in)?'最低 '+Math.round(+pw.min_in)+' W・':'')+'最高 '+Math.round(+pw.max_in)+' W'+(NUM(pw.samples)?'・讀了 '+Math.round(+pw.samples)+' 次':'')+'">近 1 分鐘平均・最高&nbsp;'+Math.round(+pw.max_in)+'&nbsp;W・':'>')+'額定的 '+Math.round(pct)+'%</small>')+'</div>'
 +'<div class="ptr" role="img" aria-label="功率 '+Math.round(w)+' W，額定 '+rated+' W 的 '+Math.round(pct)+'%"><b style="width:'+pct.toFixed(1)+'%;background:'+SC[k]+'"></b></div><div class="pax"><span>0</span><span>'+rated/2+'</span><span>'+rated+' W</span></div></div>'}
 const e=NUM(pw.efficiency)&&!gone?(+pw.efficiency<=1?+pw.efficiency*100:+pw.efficiency):null,ek=zone3(e,EFF_Z,false);
 const R=e==null?'<div class="eff"><div class="col"><i style="bottom:80%"></i></div><div class="ev"><span>效率</span><b class="na">'+(p.power_state==='off'?'關機':'讀不到')+'</b></div></div>'
@@ -1459,10 +1504,10 @@ else if(used!=null&&passH>=0.5){o.proj=used/passH*24;o.projK=usedK!=null?usedK/p
 o.days=NUM(pw.days_7d);const dd=o.days?Math.max(1,Math.min(7,Math.round(+pw.days_7d))):7;o.full=dd-1;
 if(NUM(pw.ntd_7d)&&used!=null&&o.full>=1){o.avg=Math.max(0,+pw.ntd_7d-used)/o.full;o.avgK=NUM(pw.kwh_7d)&&usedK!=null?Math.max(0,+pw.kwh_7d-usedK)/o.full:null}
 return o}
-function pw3(p,full){const pw=p.power||{},e=powEst(p),nw=touAt(new Date()),NT=v=>'約 '+(v<10?v.toFixed(1):Math.round(v))+' 元',KW=v=>v==null?'':(v<10?v.toFixed(2):v.toFixed(1))+' 度',NA='<b class="na">讀不到</b>';
+function pw3(p,full){const pw=p.power||{},e=powEst(p),nw=touAt(new Date()),NT=v=>(v<10?v.toFixed(1):Math.round(v))+' 元',KW=v=>v==null?'':(v<10?v.toFixed(2):v.toFixed(1))+' 度',NA='<b class="na">讀不到</b>';
 const tz='<span class="tz '+(nw.peak?'pk':'of')+'" title="現在每度 '+nw.rate+' 元">'+(nw.peak?'尖峰':'離峰')+'・現在</span>';
 let dl='';if(e.proj!=null&&e.avg>0){const d=Math.round((e.proj-e.avg)/e.avg*100);dl=d>0?'<span class="dlt up" title="比平均高 '+d+'%">▲'+d+'%</span>':d<0?'<span class="dlt dn" title="比平均低 '+(-d)+'%">▼'+(-d)+'%</span>':'<span class="dlt">持平</span>'}
-const al=e.full>=1&&e.full<6?'近 '+e.full+' 天平均':'七日平均';
+const al=e.full>=1&&e.full<6?'近 '+e.full+' 天平均':'近 6 天平均';
 let h='<div class="pw3"><div class="p3h"><span>今天電費</span>'+tz+'</div><div class="p3">'
 +'<div><span class="lb">今日已用</span><span class="vr">'+(e.used!=null?'<b class="v-ntd">'+NT(e.used)+'</b>':NA)+'</span>'+(e.usedK!=null?'<small class="v-kwh">'+KW(e.usedK)+'</small>':'')+'</div>'
 +'<div><span class="lb">今日推估</span><span class="vr">'+(e.proj!=null?'<b class="v-ntd">'+NT(e.proj)+'</b><span class="est">推估</span>'+dl:NA)+'</span>'+(e.projK!=null?'<small class="v-kwh">'+KW(e.projK)+'</small>':'')+'</div>'
@@ -1475,22 +1520,40 @@ if(e.avg!=null)bits.push(al+'＝近 7 天合計扣掉今天，再除以前面 '+
 if(NUM(pw.ntd_7d))bits.push('近 7 天合計 '+NT(+pw.ntd_7d)+(NUM(pw.kwh_7d)?'・'+KW(+pw.kwh_7d):'')+'（含今天）');if(bits.length)h+='<div class="note">'+bits.join('。')+'。</div>'}
 return h+'</div>'}
 // ---- 細節：點卡片或「細節 ›」開；點暗處、Esc、右上 ✕ 都關 ----
-const TOU_TXT='台電兩段式時間電價：夏月（6～9 月）平日 9:00～24:00 是尖峰，每度 '+TOU.rateSum[0]+' 元，其他時間離峰 '+TOU.rateSum[1]+' 元；其他月份平日 6:00～11:00、14:00～24:00 是尖峰，每度 '+TOU.rateNon[0]+' 元，其他離峰 '+TOU.rateNon[1]+' 元；週六日全天離峰。國定假日頁面讀不到，照平日算。「今天電費」旁的小標是現在的時段。';
-const SPD_TXT='每小時 +X% 的顏色、卡上那句建議、下面的滑條、最上面的狀態燈，都是同一個算法：拿現在的速度，跟「撐到重置時剛好剩保底」的速度比（Claude 沒有保底滑桿算 0；5 小時窗沒有保底；Codex 的保底看提早重置門檻）。0.6 倍以下綠、0.9 倍黃、1.1 倍橘、1.35 倍以上紅，中間漸變；1.05 倍以上前面加 ▲，代表會跌破保底（沒有保底就是會用完）。環形是這一期還剩多少時間，每分鐘自己跳。';
+const TOU_TXT='夏月（6～9 月）尖峰每度 '+TOU.rateSum[0]+' 元、離峰 '+TOU.rateSum[1]+' 元；其他月份 '+TOU.rateNon[0]+'／'+TOU.rateNon[1]+' 元；週六日全天離峰。';
+const SPD_TXT='「每小時 +X%」的顏色＝現在速度是「剛好撐到重置」的幾倍：綠 0.6 倍以下、黃 0.9、橘 1.1、紅 1.35 以上；▲＝會跌破保底。';
 let dtId=null;
 function dtCloud(p,i){const l=lastOf(p),ws=p.windows||[],r=RD(p);
 return '<h2 id="dtT"><i style="background:'+pc(p.id,i)+'"></i>'+esc(p.name)+(p.plan?' <small>'+esc(p.plan)+'</small>':'')+'</h2>'
 +'<div class="dsub">'+esc(p.billing||'')+(p.online===true?'・連得上':p.online===false?'・連不上':'')+'・額度最後更新 '+(l.t?esc(fmtTime(l.t))+'（'+AGO(l.t)+'）':'讀不到')+'</div>'
-+outHtml(p)+(ws.map((w,wi)=>winHtml(w,p,wi)).join('')||'<div class="none">額度讀不到：收集程式還沒送上來</div>')+credHtml(p)+paceHtml(p)
++outHtml(p)+(ws.map((w,wi)=>winHtml(w,p,wi)).join('')||'<div class="none">額度讀不到：收集程式還沒送上來</div>')+noFiveHtml(p)+credHtml(p)+paceHtml(p)
 +(p.id==='codex'&&ws.length?codexStats(p):'')+(p.id==='codex'?(radarHtml(p)||'<div class="rd0">提早重置預測讀不到：伺服器沒送這一欄</div>'+usHtml('d')):'')
-+(p.id==='agy'&&ws.length?agyCmp(p)+agyTrend(p):'')+(p.id==='agy'?usHtml('d','agy'):'')+t15Html(p,pc(p.id,i),true)
-+(p.note?'<div class="note">'+esc(p.note)+'</div>':'')+(p.id==='codex'&&r?'<div class="note">各站都是第三方，不是這頁收集的；收集程式每次送額度時順便抓。</div>':refHtml(p.id))
-+(p.id==='claude'?'<div class="note">頁面上方的「更新」鈕不會讓 Claude 額度% 變快：它要等有對話讀到用量才會送上來。</div>':'')
++(p.id==='agy'&&ws.length?agyCmp(p)+agyTrend(p):'')+(p.id==='agy'?usHtml('d','agy'):'')+(p.id==='claude'?usHtml('d','claude'):'')+t15Html(p,pc(p.id,i),true)
++(p.note?'<div class="note">'+esc(p.note)+'</div>':'')+(p.id==='codex'&&r?'':refHtml(p.id))
 +'<div class="note">'+SPD_TXT+(p.id==='codex'?' 指針表：0～'+RADAR_Z[0]+'% 綠、'+RADAR_Z[0]+'～'+RADAR_Z[1]+'% 黃、'+RADAR_Z[1]+'% 以上紅，只算讀得到的站。':'')+'</div>'}
+// 2.24.12：電源各路讀數（PC 本機每秒讀，近 1 分鐘）。上表＝整體五項的平均／最低／最高；下表＝各路的電壓／電流／功率，
+// 每格大字是平均、下面小字是最低～最高。功率電源不直接回報，是頁面用電壓 × 電流算的。沒送細節就整塊不顯示。
+const PSU_TOP=[['in','牆上輸入','W',0],['out','電源輸出','W',0],['eff','效率','%',1],['temp','電源溫度','°C',0],['fan','風扇','rpm',0]];
+const PSU_RAIL=[['12','12V 合計','tot'],['12_1','第 1 路','sub'],['12_2','第 2 路','sub'],['12_3','第 3 路','sub'],['12_4','第 4 路','sub'],['12_5','第 5 路','sub'],['5','5V','sep'],['33','3.3V','']];
+function psuDetail(p){const pw=p.power||{},d=pw.detail;if(!d||typeof d!=='object')return '';
+const ok=k=>Array.isArray(d[k])&&d[k].length===3&&d[k].every(NUM),nu=(v,n,u)=>'<span class="n">'+(+v).toFixed(n)+'</span><span class="u">'+u+'</span>',
+rng=(lo,hi,n)=>(+lo).toFixed(n)===(+hi).toFixed(n)?'沒有變動':(+lo).toFixed(n)+'～'+(+hi).toFixed(n),cell=(a,lo,hi,n,u)=>'<td>'+nu(a,n,u)+'<small>'+rng(lo,hi,n)+'</small></td>',NA='<td class="z"><span class="n">—</span></td>';
+const top=PSU_TOP.filter(r=>ok(r[0])).map(r=>{const v=d[r[0]];return '<tr><th scope="row">'+r[1]+'</th>'+[0,1,2].map(i=>'<td'+(+v[i]===0&&r[0]==='fan'?' class="z"':'')+'>'+nu(v[i],r[3],r[2])+'</td>').join('')+'</tr>'}).join('');
+const tot=ok('a12')&&+d.a12[0]>0?+d.a12[0]:0;
+const rails=PSU_RAIL.filter(r=>ok('v'+r[0])||ok('a'+r[0])).map(r=>{const v=ok('v'+r[0])?d['v'+r[0]]:null,a=ok('a'+r[0])?d['a'+r[0]]:null,share=r[2]==='sub'&&a&&tot?'<small>佔 12V 的 '+Math.round(+a[0]/tot*100)+'%</small>':'';
+return '<tr'+(r[2]?' class="'+r[2]+'"':'')+'><th scope="row">'+r[1]+share+'</th>'+(v?cell(v[0],v[1],v[2],2,'V'):NA)+(a?cell(a[0],a[1],a[2],2,'A'):NA)+(v&&a?cell(v[0]*a[0],v[0]*a[1],v[0]*a[2],v[0]*a[0]<100?1:0,'W'):NA)+'</tr>'}).join('');
+if(!top&&!rails)return '';const at=T(pw.at),bits=['近 1 分鐘','每秒讀 1 次'+(NUM(pw.samples)?'，共 '+Math.round(+pw.samples)+' 次':'')];if(at&&!isNaN(at))bits.push(esc(fmtTime(at))+' 更新');
+const notes=[];if(rails)notes.push('下表每格大字是平均，下面小字是這一分鐘的最低～最高。功率電源沒有直接回報，是用電壓 × 電流算的。');
+if(ok('fan')&&+d.fan[2]===0)notes.push('風扇 0 rpm 是真的讀到 0，不是讀不到：這顆電源在負載低、溫度不高時風扇會停轉。');
+if(p.id==='pc'&&!NUM(pw.hpwr_temp_c)&&!NUM(pw.hpwr_watts))notes.push('12VHPWR 接頭溫度、線上功耗這顆電源不會回報，所以這裡不列。');
+return '<section class="psud" aria-label="電源各路讀數"><h4>電源各路讀數<small>'+bits.join('・')+'</small></h4>'
++(top?'<h5>整體</h5><div class="tw"><table class="t1"><thead><tr><th scope="col">項目</th><th scope="col">平均</th><th scope="col">最低</th><th scope="col">最高</th></tr></thead><tbody>'+top+'</tbody></table></div>':'')
++(rails?'<h5>各路輸出</h5><div class="tw"><table class="t2"><thead><tr><th scope="col">哪一路</th><th scope="col">電壓</th><th scope="col">電流</th><th scope="col">功率</th></tr></thead><tbody>'+rails+'</tbody></table></div>':'')
++notes.map(x=>'<div class="note">'+x+'</div>').join('')+'</section>'}
 function dtLocal(p){const l=lastOf(p),real=METER(p)||(p.power&&p.power.estimated===false),ps=PSTATE(p);
 return '<h2 id="dtT">'+esc(SNM(p))+' <small>'+(real?'電源實測':'用待機估算')+'</small></h2>'
 +'<div class="dsub">'+PSH(p)+'・'+esc(ps[2])+'・最後更新 '+(l.t?esc(fmtTime(l.t))+'（'+AGO(l.t)+'）':'讀不到')+'</div>'
-+(METER(p)?meterCard(p)+meterHtml(p,1):localHtml(p))+pw3(p,1)+'<div class="note">'+TOU_TXT+'</div>'
++(METER(p)?meterCard(p)+meterHtml(p,1)+psuDetail(p):localHtml(p))+pw3(p,1)+'<div class="note">'+TOU_TXT+'</div>'
 +(METER(p)?'<div class="note">電源額定 '+(PSU_W[p.id]||1300)+' W（MSI 1300W）。功率條：額定的 '+LOAD_Z[0]+'% 以下綠、'+LOAD_Z[0]+'～'+LOAD_Z[1]+'% 黃、'+LOAD_Z[1]+'% 以上紅。效率：'+EFF_Z[1]+'% 以上綠、'+EFF_Z[0]+'～'+EFF_Z[1]+'% 黃、'+EFF_Z[0]+'% 以下紅，柱子上的虛線是 80%。近 24 小時的效率變化伺服器沒存，畫不出來。</div>':'')
 +(p.note?'<div class="note">'+esc(p.note)+'</div>':'')}
 function fillDt(){const ps=data&&data.providers||[],i=ps.findIndex(x=>x.id===dtId);if(i<0){$('dtB').innerHTML='<h2 id="dtT">這一家已經不在資料裡</h2>';return}const p=ps[i];$('dtB').innerHTML=LOCAL(p)?dtLocal(p):dtCloud(p,i)}
@@ -1504,6 +1567,7 @@ for(const p of data.providers||[]){const nm=SNM(p);
 if(LOCAL(p)){if(METER(p)&&p.power_state!=='off'){const pw=p.power||{},at=T(pw.at);if(!NUM(pw.watts_in)||!at||isNaN(at)||Date.now()-at>5*60e3)warn.push(nm+' 功率讀不到')}continue}
 // 2.20.0：紅燈、黃燈也照同一個 r（審查 10/29：以前紅燈看 pred 的 runsOut，跟卡上那句可能不一樣）
 let b=null,w=null;for(const x of p.windows||[]){const q=pred(x),o=paceFor(p,x,q),r=paceRatio(p,x,q);
+if(x.used>=100&&isSub(x,p)){warn.push(nm+' '+x.label+'已用光'+(x.resets_at?'，'+HM(+T(x.resets_at))+' 恢復':'')+'（其他額度還能用）');continue}
 if(x.used>=100)b=b||nm+' '+x.label+'已用光'+(x.resets_at?'，'+HM(+T(x.resets_at))+' 恢復':'');else if(o?o.kind==='over'&&o.runsOut:q.runsOut===true&&!q.early)b=b||nm+' '+x.label+'會比重置早用完';
 else if(o&&o.kind==='over')w=w||nm+' '+x.label+'會跌破保底 '+Math.round(o.floor)+'%';else if(o&&o.kind==='below')w=w||nm+' '+x.label+'已低於保底 '+Math.round(o.floor)+'%';
 else if(x.remaining<20)w=w||nm+' '+x.label+'剩 '+Math.round(x.remaining)+'%';else if(r!=null&&r>=1.05)w=w||nm+' '+x.label+SPD_WORD(r)}
@@ -1542,11 +1606,14 @@ function tokTd(p){const days=data.days||[],by={};for(const d of p.daily||[])by[d
 
 // ---- 折線圖 ----
 // 2.16.5 圖例平常顯示最後一點的數值（游標離開圖時原本整排「—」，像壞掉）
-const LEG=u=>{if(u.cursor.idx!=null)return;const n=u.data[0].length;let i=n-1;while(i>0&&u.data.slice(1).every(d=>d[i]==null))i--;if(i>=0&&n)u.setLegend({idx:i})};
+// 2.24.7 圖例挑「目前橫軸範圍內」最後一個有值的點（原本固定整份資料的最後一點，刷子縮小範圍後日期對不上）；範圍內都沒值就退回整份最後一點
+const legPick=(x,ds,mn,mx)=>{const n=x.length,ok=i=>ds.some(d=>d[i]!=null);let i=n-1;if(mn!=null&&mx!=null){let j=n-1;while(j>=0&&(x[j]>mx||!ok(j)))j--;if(j>=0&&x[j]>=mn)return j}
+while(i>0&&!ok(i))i--;return n?i:-1};
+const LEG=u=>{if(u.cursor.idx!=null)return;const sx=u.scales&&u.scales.x,i=legPick(u.data[0],u.data.slice(1),sx&&sx.min,sx&&sx.max);if(i>=0)u.setLegend({idx:i})};
 const axis=(vals)=>({stroke:C.mut,font:'12px system-ui, sans-serif',grid:{stroke:C.grid,width:1},ticks:{stroke:C.grid,width:1},values:vals,gap:6});
 function plot(id,t,ss,opt){const box=$(id).querySelector('.plot'),hid=opt.keepHide&&charts[id]?charts[id].series.slice(1).filter(x=>!x.show).map(x=>x.label):[];if(charts[id]){charts[id].destroy();delete charts[id]}box.innerHTML='';
 if(!t.length||!ss.length||ss.every(s=>s.data.every(v=>v==null))){box.innerHTML='<div class="none">'+opt.empty+'</div>';return null}
-const o={width:box.clientWidth||600,height:opt.h||(innerWidth<760?200:240),cursor:{points:{size:7,width:2},drag:{x:false,y:false},y:false},legend:{live:true},hooks:{ready:[LEG],setCursor:[LEG]},tzDate:ts=>new Date(ts*1000),
+const o={width:box.clientWidth||600,height:opt.h||(innerWidth<760?200:240),cursor:{points:{size:7,width:2},drag:{x:false,y:false},y:false},legend:{live:true},hooks:{ready:[LEG],setCursor:[LEG],setScale:[LEG]},tzDate:ts=>new Date(ts*1000),
 scales:{x:{time:true,range:opt.xr},y:{range:opt.y}},axes:[Object.assign(axis(opt.x),opt.xs?{splits:opt.xs}:{}),Object.assign(axis((u,sp)=>sp.map(opt.fmt)),{ticks:{show:false},size:opt.ysize||(innerWidth<760?50:62)})],
 series:[{label:opt.xl,value:(u,v)=>v==null?'—':opt.xv(v)}].concat(ss.map(s=>Object.assign({label:s.label,stroke:s.color,width:2,dash:s.dash,show:hid.indexOf(s.label)<0,spanGaps:!opt.gaps,points:{show:true,size:5},value:(u,v)=>v==null?'—':opt.fmt(v)},
 // 散點：不畫線，只畫 8px 的點，外面一圈卡片底色，點疊在一起也分得開
@@ -1584,8 +1651,10 @@ const h6=new Map(),cnt={};for(const h of real){const k=Math.floor((h+8*3600)/216
 for(const k of [...h6.keys()])if(cnt[k]<6)h6.delete(k);
 return {m,q,hm,real,h6,f5}}
 // 某一細度下這家的點：Map(x 秒→值)。q 的 x＝讀數時間；hr 的 x＝那一小時正中間；h6 的 x＝那 6 小時正中間
-function fpts(f,g){if(g==='q')return new Map(f.q);const o=new Map();
-if(g==='hr')for(const [h,v] of f.hm)o.set(h+1800,v);else if(g==='h6')for(const [k,v] of f.h6)o.set(k+10800,v);return o}
+// 2.24.7 每小時補零：收集端只送 >0 的小時，沒資料的整點補 0（只影響畫的點，f.hm／f.real 不動）
+const fillHr=(hm,nowS)=>{const o=new Map();if(!hm.size)return o;const ks=[...hm.keys()],a=Math.min(...ks),b=Math.max(Math.max(...ks),Math.floor(nowS/3600)*3600);for(let h=a;h<=b;h+=3600)o.set(h+1800,hm.has(h)?hm.get(h):0);return o};
+function fpts(f,g){if(g==='q')return new Map(f.q);let o=new Map();
+if(g==='hr')o=fillHr(f.hm,Date.now()/1000);else if(g==='h6')for(const [k,v] of f.h6)o.set(k+10800,v);return o}
 // 各家的讀數時間不會剛好一樣：別家的時間點填 undefined（uPlot 會直接連過去），自己中間真的斷掉（超過平常間隔 2.5 倍沒讀數）的地方放一個 null，線就在那裡斷開，不補點、不拉直線
 const FSER=cfg=>cfg.fser||cfg.series;   // 2.18.0：本地圖每天畫輸出、輸入兩條，細資料只有每台合計，另外給一組 fser
 function fineSeries(cfg,g){const fc=cfg.fc,pts=FSER(cfg).map(s=>s.p?fpts(fc.get(s.p.id),g):null),lost=[],gap=pts.map(m=>{const o=new Set();if(!m||m.size<3)return o;
@@ -1610,7 +1679,7 @@ const RANGE_T=(a,b)=>MDK(new Date(a*1000))+' '+CLK(new Date(a*1000))+'～'+CLK(n
 const F5=cfg=>!!cfg.fc&&[...cfg.fc.values()].some(f=>f.f5);
 function XV(g,cfg){if(g==='q'){if(F5(cfg))return v=>{const a=new Date((v-150)*1000),b=new Date((v+150)*1000);return MDK(a)+' '+CLK(a)+'～'+CLK(b)+' 那 5 分鐘'};const m=(cfg.fc.values().next().value||{}).m||15;return v=>{const d=new Date(v*1000);return MDK(d)+' '+CLK(d)+' 往前 '+m+' 分鐘'}}
 const half=g==='hr'?1800:10800,real=[...cfg.fc.values()].some(f=>f.real.size);
-return v=>MDK(new Date((v-half)*1000))+' '+CLK(new Date((v-half)*1000))+'～'+CLK(new Date((v+half)*1000))+(g==='hr'?' 那一小時'+(real?'':'（推算）'):' 那 6 小時')}
+return v=>MDK(new Date((v-half)*1000))+' '+CLK(new Date((v-half)*1000))+'～'+CLK(new Date((v+half)*1000))+(g==='hr'?' 那一小時':' 那 6 小時')}
 // 刷子頭尾（秒）→ 主圖要顯示的橫軸範圍：每天一點時往外取整天，不然兩端的點會被切掉
 function viewOf(r,g){if(g!=='day')return [r.a,Math.max(r.b,r.a+60)];const a=r.S+Math.floor((r.a-r.S)/DAYS)*DAYS;let b=r.S+Math.ceil((r.b-r.S)/DAYS)*DAYS;if(b<=a)b=a+DAYS;return [a,b]}
 function presetRange(p,S,E,D){if(p==='3h'||p==='24h'){const b=E,a=Math.max(S,b-(p==='3h'?10800:DAYS));return {a,b}}
@@ -1637,7 +1706,7 @@ function grainText(id,g){const cfg=CFG[id],box=$(id),bd=box.querySelector('[data
 if(bd)bd.innerHTML=cfg.fine?'目前：<b>'+GRN[g]+'</b>':'目前：<b>每天</b>';bd.title=cfg.fine?'':cfg.noFine;
 const gs=box.querySelector('[data-grseg]');if(gs){gs.hidden=!cfg.fine;gs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.gr===gm)))}
 const realH=!!cfg.fc&&[...cfg.fc.values()].some(f=>f.real.size);
-if(sub){const lt=g!=='day'&&lost.length?'；'+lost.join('、')+'：這個細度沒有資料，沒畫':'',extra=(!cfg.fine?'；'+cfg.noFine+'，不能更細':g==='q'?(F5(cfg)?'；每 5 分鐘：每個點＝那 5 分鐘用了多少（含快取），只留最近 24 小時':'；伺服器還沒存每 5 分鐘的資料，先畫「近 15 分鐘 token」讀數：每個點＝那個時間往前 15 分鐘用了多少，細資料只留最近 24 小時'):g==='hr'?(realH?'；每小時：收集程式算好的每小時 token（含快取）':'；每小時：從「近 15 分鐘 token」的讀數推算（含快取），一小時不到 2 筆不畫，細資料只留最近 24 小時'):g==='h6'?'；每 6 小時：實測小時加總':'；拉近到 3 天內自動變每小時、不到 1 天變每 5 分鐘（每 5 分鐘只有最近 24 小時）')+lt;
+if(sub){const lt=g!=='day'&&lost.length?'；'+lost.join('、')+'：這個細度沒有資料，沒畫':'',extra=(!cfg.fine?'；'+cfg.noFine+'，不能更細':g==='q'?(F5(cfg)?'；每點＝那 5 分鐘的用量，只留 24 小時':'；伺服器還沒存每 5 分鐘的資料，每點＝往前 15 分鐘的用量，只留 24 小時'):g==='hr'?(realH?'；每點＝那一小時的用量':'；每點＝那一小時的用量（從 15 分鐘讀數推算），只留 24 小時'):g==='h6'?'；每點＝那 6 小時的用量':'；拉近到 3 天內自動變每小時、不到 1 天變每 5 分鐘')+lt;
 sub.textContent=cfg.sub+extra}
 if(id==='c-daily')$('cacheSeg').hidden=view!=='tok'||g!=='day'}
 function paintRange(id){const r=RS[id],o=OV[id];if(!r)return;drawMain(id,false);
@@ -1718,7 +1787,7 @@ const fser=[];
 (data.providers||[]).forEach(p=>{if(!p.id.startsWith('lmstudio')||!(p.daily||[]).length)return;const o={},n={};for(const d of p.daily){o[d.day]=d.output||0;n[d.day]=d.input||0}const nm=p.name.replace(/^本地 LM Studio（(.*)）$/,'$1'),c=pairs[mi++%pairs.length];
 series.push({label:nm+' 輸出',color:c[0],day:o},{label:nm+' 輸入',color:c[1],day:n});fser.push({label:nm+' 合計',color:c[0],p})});
 // 2.18.0（U07）：每天畫輸出、輸入兩條；切到每小時、每 5 分鐘時改畫每台合計（收集程式 SSH 讀 Max 的 LM Studio 紀錄算的；Mini 沒鑰匙讀不到）
-drawTime('c-local',{series,fser,fine:true,noFine:'',sub:'Max、Mini 自己的紀錄；每天分輸出、輸入兩色（不含快取），每小時、每 5 分鐘畫每台合計；點圖例可以單獨開關每條線',empty:'還沒有本地 token 資料（Mini 沒有鑰匙讀不到）',fmt:K,ysize:()=>innerWidth<760?72:88,y:(u,mn,mx)=>[0,(mx==null||mx<=0)?1000:mx*1.1]})}
+drawTime('c-local',{series,fser,fine:true,noFine:'',sub:'Max、Mini 自己的紀錄；每天分輸出、輸入兩色（不含快取），每小時、每 5 分鐘畫每台合計；點圖例可以單獨開關每條線',empty:'還沒有本地 token 資料',fmt:K,ysize:()=>innerWidth<760?72:88,y:(u,mn,mx)=>[0,(mx==null||mx<=0)?1000:mx*1.1]})}
 // 雲端每日圖兩種看法：token 用量（原本的樣子）、每天用掉幾 %
 const DAILY_SUB={tok:'每天各家用了多少 token，點越高那天用越兇；當地時間切日；點圖例可以單獨開關每條線',
 pct:'每天各家把一週額度用掉幾 %，點越高那天用越兇；遇到重置那天只算重置後用的；收不到額度讀數的日子空著'};
@@ -1764,9 +1833,9 @@ function renderModels(){const mt=data.model_totals;
 if(!mt){$('mtKpis').innerHTML='<div class="kpi"><span>還沒有資料</span><small>伺服器還沒換上會收各模型 token 的新版，或收集程式還沒送上來</small></div>';$('heat').innerHTML='';$('mtBody').innerHTML='<tr><td colspan="7" class="wrap">還沒有各模型的資料</td></tr>';$('mtCap').textContent='';return}
 const by=dayTotals(mt,'all'),all=Object.values(mt.all_time||{}).reduce((a,v)=>a+(v.total||0),0),top=Object.entries(by).sort((a,b)=>b[1]-a[1])[0],st=streaks(by),ls=mt.longest_session;
 const KP=(l,b,s)=>'<div class="kpi"><span>'+l+'</span><b>'+b+'</b>'+(s?'<small>'+s+'</small>':'')+'</div>';
-$('mtKpis').innerHTML=KP('累計 Token 數',K(all),mt.since?MD(mt.since)+' 起':'')+KP('單日最高 Token 數',top?K(top[1]):'—',top?MD(top[0])+'（週'+WD(top[0])+'）':'')
+$('mtKpis').innerHTML=KP('累計 token 數',K(all),mt.since?MD(mt.since)+' 起':'')+KP('單日最高 token 數',top?K(top[1]):'—',top?MD(top[0])+'（週'+WD(top[0])+'）':'')
 +(ls&&ls.seconds>0?KP('最長一串對話',DUR(ls.seconds),esc(PROV[ls.provider]||ls.provider||'')+'・'+esc(ls.model||'')+(ls.start?'・'+WHEN(T(ls.start))+' 起':'')):'')
-+KP('最長連續紀錄',st.best+' 天','')+KP('目前連續紀錄',st.cur+' 天','');
++KP('最長連續使用',st.best+' 天','')+KP('現在連續',st.cur+' 天','');
 drawHeat();renderModelTable()}
 function drawHeat(){const mt=data&&data.model_totals,box=$('heat');if(!mt){box.innerHTML='';return}
 document.querySelectorAll('#hmProv button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===hmProv)));
@@ -1781,18 +1850,18 @@ const nz=cells.filter(c=>!c.fut&&val(c)>0).map(val).sort((a,b)=>a-b),q=k=>nz.len
 const lv=v=>v<=0?0:v<=th[0]?1:v<=th[1]?2:v<=th[2]?3:4;
 const S=15,CS=12,L=24,TOP=2,W=L+weeks*S,H=TOP+7*S+16;
 const lab=c=>hmMode==='week'?MD(addDay(start,c.w*7))+' 那週：'+K(wk[c.w]):hmMode==='cum'?'到 '+MD(c.d)+'（週'+WD(c.d)+'）累計：'+K(c.cum):MD(c.d)+'（週'+WD(c.d)+'）：'+K(c.v);
-let svg='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Token 活動，近 '+weeks+' 週">';
+let svg='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="token 活動，近 '+weeks+' 週">';
 for(const [r,t] of [[1,'一'],[3,'三'],[5,'五']])svg+='<text x="0" y="'+(TOP+r*S+CS-2)+'" font-size="10" fill="'+C.mut+'">'+t+'</text>';
 let lastM='';for(let w=0;w<weeks;w++){const d=addDay(start,w*7),m=d.slice(0,7);if(m!==lastM){const dd=+d.slice(8,10);if(w===0&&dd>23){lastM=m;continue}lastM=m;svg+='<text x="'+(L+w*S)+'" y="'+(H-3)+'" font-size="10" fill="'+C.mut+'">'+(+d.slice(5,7))+' 月</text>'}}
 for(const c of cells){if(c.fut)continue;svg+='<rect data-i="'+c.i+'" x="'+(L+c.w*S)+'" y="'+(TOP+c.r*S)+'" width="'+CS+'" height="'+CS+'" rx="2" fill="var(--h'+lv(val(c))+')"><title>'+lab(c)+'</title></rect>'}
 box.innerHTML=svg+'</svg>';box._lab=i=>lab(cells[i]);
 const t=cells.filter(c=>!c.fut).pop();$('heatTip').textContent=t?lab(t):''}
 // API 價格：照官方牌價算「如果照 API 付會花多少」，實際是月費；價格表在 mkusage.py 最上面
-const PRICE={"p": {"claude-fable-5-1": {"in": 10, "out": 50, "cr": 0.25, "cw": 12.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-fable-5": {"in": 10, "out": 50, "cr": 1, "cw": 12.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-opus-5-5": {"in": 4, "out": 20, "cr": 0.2, "cw": 5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-opus-4-8": {"in": 5, "out": 25, "cr": 0.5, "cw": 6.25, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-sonnet-5-5": {"in": 2, "out": 10, "cr": 0.1, "cw": 2.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-haiku-5-5": {"in": 0.1, "out": 0.5, "cr": 0.01, "cw": 0.125, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "gpt-6.1-sol": {"in": 2, "out": 10, "cr": 0.1, "cw": 2.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-sol": {"in": 2, "out": 10, "cr": 0.2, "cw": 2.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-astra": {"in": 10, "out": 50, "cr": 1, "cw": 12.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-luna": {"in": 0.1, "out": 0.5, "cr": 0.01, "cw": 0.125, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-5.6-sol": {"in": 4, "out": 20, "cr": 0.4, "cw": 5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "codex-auto-review": null}, "fx": {"rate": 32.6, "date": "2026-10-21"}};
+const PRICE={"p": {"claude-fable-5-1": {"in": 10, "out": 50, "cr": 0.25, "cw": 12.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-fable-5": {"in": 10, "out": 50, "cr": 1, "cw": 12.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-opus-5-5": {"in": 4, "out": 20, "cr": 0.2, "cw": 5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-opus-4-8": {"in": 5, "out": 25, "cr": 0.5, "cw": 6.25, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-sonnet-5-5": {"in": 2, "out": 10, "cr": 0.1, "cw": 2.5, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "claude-haiku-5-5": {"in": 0.1, "out": 0.5, "cr": 0.01, "cw": 0.125, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-10-28"}, "gpt-6.1-sol": {"in": 2, "out": 10, "cr": 0.1, "cw": 2.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-sol": {"in": 2, "out": 10, "cr": 0.2, "cw": 2.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-astra": {"in": 10, "out": 50, "cr": 1, "cw": 12.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-6-luna": {"in": 0.1, "out": 0.5, "cr": 0.01, "cw": 0.125, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "gpt-5.6-sol": {"in": 4, "out": 20, "cr": 0.4, "cw": 5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-10-28"}, "codex-auto-review": {"in": 0.2, "out": 1.2, "cr": 0.02, "cw": 0.25, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-11-25", "via": "gpt-5.6-luna"}, "claude-fable-5-2": {"in": 8, "out": 40, "cr": 0.2, "cw": 10, "src": "https://platform.claude.com/docs/en/about-claude/pricing", "date": "2026-11-25"}, "gpt-6.2-astra": {"in": 8, "out": 40, "cr": 0.4, "cw": 10, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-11-25"}, "gpt-6.2-sol": {"in": 2, "out": 10, "cr": 0.1, "cw": 2.5, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-11-25"}, "gpt-6.1-terra": {"in": 1, "out": 5, "cr": 0.05, "cw": 1.25, "src": "https://developers.openai.com/api/docs/pricing", "date": "2026-11-25"}}, "fx": {"rate": 32.6, "date": "2026-10-21"}, "date": "2026-11-25"};
 const costOf=r=>{if(r.p==='local')return {kind:'local'};const p=PRICE.p[r.m];if(!p)return {kind:'na'};
-return {kind:'ok',usd:((r.v.in||0)*p.in+(r.v.out||0)*p.out+(r.v.cache||0)*p.cr+(r.v.cw||0)*p.cw)/1e6}};
-const USD=v=>'$'+(v>=100?Math.round(v).toLocaleString('en-US'):v.toFixed(2)),NTD=v=>'約 NT$'+Math.round(v*PRICE.fx.rate).toLocaleString('en-US');
-const costTd=c=>c.kind==='local'?'<td class="r pr"><span class="na">本地，不算 API 費</span></td>':c.kind==='na'?'<td class="r pr"><span class="na">查不到價格</span></td>':'<td class="r pr">'+USD(c.usd)+'<small>'+NTD(c.usd)+'</small></td>';
+return {kind:'ok',usd:((r.v.in||0)*p.in+(r.v.out||0)*p.out+(r.v.cache||0)*p.cr+(r.v.cw||0)*p.cw)/1e6,via:p.via}};
+const USD=v=>'$'+(v>=100?Math.round(v).toLocaleString('en-US'):v.toFixed(2)),NTD=v=>'NT$'+Math.round(v*PRICE.fx.rate).toLocaleString('en-US');
+const costTd=c=>c.kind==='local'?'<td class="r pr"><span class="na">本地，不算 API 費</span></td>':c.kind==='na'?'<td class="r pr"><span class="na" title="查不到官方價格">—</span></td>':'<td class="r pr">'+USD(c.usd)+'<small>'+NTD(c.usd)+(c.via?'・照 '+esc(c.via)+' 的價':'')+'</small></td>';
 // 排序：點欄位標題，再點一次反過來；預設照合計由大到小
 let mtSort=(()=>{try{const o=JSON.parse(LS('usage:mtSort')||'');if(o&&['m','p','in','out','cache','total','cost'].includes(o.k)&&(o.d===1||o.d===-1))return o}catch(e){}return {k:'total',d:-1}})();
 const sortVal=r=>mtSort.k==='m'?r.m.toLowerCase():mtSort.k==='p'?(PROV[r.p]||r.p):mtSort.k==='cost'?(r.c.kind==='ok'?r.c.usd:-1):(r.v[mtSort.k]||0);
@@ -1803,15 +1872,15 @@ document.querySelectorAll('#mtHead th').forEach(th=>{const on=th.dataset.k===mtS
 const rows=ms=>sortRows(Object.entries(ms||{}).map(([m,v])=>({m,v,p:mprov(mt,m)})).filter(r=>r.v.total>0).map(r=>(r.c=costOf(r),r)));
 const tr=r=>'<tr><td class="mn">'+esc(r.m)+'</td><td class="mp"><i style="background:'+pcol(r.p)+'"></i>'+(PROV[r.p]||esc(r.p))+'</td><td class="mx r">'+K(r.v.in)+'</td><td class="mx r">'+K(r.v.out)+'</td><td class="mx r">'+K(r.v.cache)+'</td><td class="r"><b>'+K(r.v.total)+'</b></td>'+costTd(r.c)+'</tr>';
 const sum=rs=>{const s={in:0,out:0,cache:0,total:0,usd:0,na:0};for(const r of rs){for(const k of ['in','out','cache','total'])s[k]+=r.v[k]||0;if(r.c.kind==='ok')s.usd+=r.c.usd;else if(r.c.kind==='na')s.na++}return s};
-const sumCost=s=>'<td class="r pr"><b>'+USD(s.usd)+'</b><small>'+NTD(s.usd)+(s.na?'・不含 '+s.na+' 個查不到價格的':'')+'</small></td>';
+const sumCost=s=>'<td class="r pr"><b>'+USD(s.usd)+'</b><small>'+NTD(s.usd)+(s.na?'・'+s.na+' 個沒算':'')+'</small></td>';
 const sumTr=(rs,lb)=>{const s=sum(rs);return '<tr class="sum"><td class="mn">'+lb+'</td><td class="mp"></td><td class="mx r">'+K(s.in)+'</td><td class="mx r">'+K(s.out)+'</td><td class="mx r">'+K(s.cache)+'</td><td class="r">'+K(s.total)+'</td>'+sumCost(s)+'</tr>'};
 let h='';const mk=TODAY().slice(0,7);
 if(mtTab==='month'){const rs=rows((mt.months||{})[mk]);h=rs.length?rs.map(tr).join('')+sumTr(rs,'這個月合計'):'<tr><td colspan="7" class="wrap">這個月還沒有紀錄</td></tr>'}
 else if(mtTab==='months'){for(const m of Object.keys(mt.months||{}).sort().reverse()){const rs=rows(mt.months[m]);if(!rs.length)continue;const s=sum(rs);
-h+='<tr class="mh"><td colspan="7"><b>'+m.slice(0,4)+' 年 '+(+m.slice(5))+' 月</b>合計 '+K(s.total)+'・照 API 牌價約 '+USD(s.usd)+'（'+NTD(s.usd).replace('約 ','')+'）</td></tr>'+rs.map(tr).join('')}h=h||'<tr><td colspan="7">還沒有紀錄</td></tr>'}
+h+='<tr class="mh"><td colspan="7"><b>'+m.slice(0,4)+' 年 '+(+m.slice(5))+' 月</b>合計 '+K(s.total)+'・API 價格 '+USD(s.usd)+'（'+NTD(s.usd)+'）</td></tr>'+rs.map(tr).join('')}h=h||'<tr><td colspan="7">還沒有紀錄</td></tr>'}
 else{const rs=rows(mt.all_time);h=rs.length?rs.map(tr).join('')+sumTr(rs,'全部合計'):'<tr><td colspan="7">還沒有紀錄</td></tr>'}
 $('mtBody').innerHTML=h;
-$('mtCap').textContent='API 價格是「如果照 API 牌價付會花多少」，實際是月費，不會真的收這些錢；照各家官方價格頁（2026-10-28 查），輸入、輸出、快取讀取各自照價算，Claude 的快取寫入目前算在輸入裡、照輸入價算（會少算一點），都用短上下文的價；新台幣用 1 美元約 '+PRICE.fx.rate+' 元換算。點欄位標題可以排序，拖欄位右邊的線可以調寬（點兩下還原）。合計＝輸入＋輸出＋快取讀取；Claude 同一則回應只算一次。資料從 '+(mt.since||'—')+' 起'+(mt.as_of?'，'+AGO(T(mt.as_of))+'算的':'')+(mt.complete===false?'；舊紀錄還在補，數字會再變大':'')+'。本地模型的紀錄沒分模型，一台算一個。'}
+$('mtCap').textContent='API 價格照官方牌價換算（'+PRICE.date+'），實際付的是月費。'+(mt.complete===false?'舊紀錄還在補，數字會再變大。':'');}
 // 表頭：排序鈕＋拖拉把手（只做一次）
 function initModelHead(){const head=$('mtHead');if(!head||head._ok)return;head._ok=1;const tbl=$('mtTable'),cols=tbl.querySelectorAll('col'),ths=[...head.children];
 ths.forEach((th,i)=>{const lb=th.textContent;th.innerHTML='<button type="button" class="sk" aria-label="照'+lb+'排序"><span>'+lb+'</span><span class="ar" aria-hidden="true"></span></button>'+(i<ths.length-1?'<span class="rz" aria-hidden="true" title="拖拉調整欄寬，點兩下還原"></span>':'');
@@ -1827,14 +1896,16 @@ rz.addEventListener('dblclick',()=>{cols.forEach(c=>c.style.width='');tbl.style.
 // ---- 2.17.2 兩個門檻滑桿：卡上（桌機）和細節（手機看這裡）各一份，值共用；放開滑桿 600 毫秒後 POST /board/api/usage/settings ----
 // 200 寫「已存」；400 紅字寫伺服器的原因並退回；429 倒數完自動再送一次；404 寫「伺服器還沒支援」並退回；連不上紅字並退回
 // 2.17.3 鍵表 US_KEYS 驅動：Codex 卡兩列（門檻、保底），Antigravity 卡兩列（各池保底）；狀態字只顯示在剛拉的那一家
+const usU=k=>US_K[k].u||'%',usDis=k=>US_K[k].pid==='claude'&&us.noClaude?' disabled':'';
+const usBurnTx=()=>us.cur.claude_burn_hours===0?'不自動燒':'重置前 '+us.cur.claude_burn_hours+' 小時開始，把 Claude 每週額度用到 '+us.cur.claude_burn_ceiling+'% 停';
 function usRow(k,w){const c=US_K[k],v=us.cur[k],x=c.tx,id='us-'+k+'-'+w;
-return '<div class="usr"><label for="'+id+'" class="ust">'+x[0]+' <b class="usv" data-usv="'+k+'">'+v+'%</b> '+x[1]()+'</label>'
-+'<div class="usl"><div class="usrg"><input type="range" id="'+id+'" data-uk="'+k+'" min="'+c.min+'" max="'+c.max+'" step="'+c.step+'" value="'+v+'" aria-label="'+esc(x[2]())+'" aria-valuetext="'+v+'%">'
-+'<div class="usax" aria-hidden="true"><span>'+c.min+'%</span><span>'+c.max+'%</span></div></div>'
-+'<input type="number" id="usn-'+k+'-'+w+'" data-un="'+k+'" min="'+c.min+'" max="'+c.max+'" step="'+c.step+'" inputmode="numeric" value="'+v+'" aria-label="'+esc(x[2]())+'（直接打數字，Enter 存）"></div>'
+return '<div class="usr"><label for="'+id+'" class="ust">'+x[0]+' <b class="usv" data-usv="'+k+'">'+v+usU(k)+'</b> '+x[1]()+'</label>'
++'<div class="usl"><div class="usrg"><input type="range" id="'+id+'" data-uk="'+k+'" min="'+c.min+'" max="'+c.max+'" step="'+c.step+'" value="'+v+'" aria-label="'+esc(x[2]())+'" aria-valuetext="'+v+usU(k)+'"'+usDis(k)+'>'
++'<div class="usax" aria-hidden="true"><span>'+c.min+usU(k)+'</span><span>'+c.max+usU(k)+'</span></div></div>'
++'<input type="number" id="usn-'+k+'-'+w+'" data-un="'+k+'" min="'+c.min+'" max="'+c.max+'" step="'+c.step+'" inputmode="numeric" value="'+v+'" aria-label="'+esc(x[2]())+'（直接打數字，Enter 存）"'+usDis(k)+'></div>'
 +(c.radar?'<div class="usw" data-usw="'+k+'"'+(usHigh()?'':' hidden')+'>'+usHighTx()+'</div>':'')+'</div>'}
 // 2.17.7 放寬保底比平常保底還高：灰字提示，不擋（照拉到一半的值即時變）
-const usHigh=()=>us.cur.radar_floor>us.cur.normal_floor,usHighTx=()=>'比平常保底還高，提早重置時反而更省';
+const usHigh=()=>us.cur.radar_floor>us.cur.normal_floor,usHighTx=()=>'放寬的保底比平常還高，等於沒放寬';
 // 2.17.8 兩條保底合成一條：平常 normal_floor 實心三角、放寬 radar_floor 藍色五角，同一條 0～100% 軌道，可交叉；
 // 標籤掛在箭頭上方，較小那個靠左、較大那個靠右，靠近時不重疊；標題裡的兩個數字就是輸入框；存檔流程照舊（放開／Enter／鍵盤停手 600 毫秒後，各鍵各存各的）
 const UD={normal_floor:{n:'平常',c:'n'},radar_floor:{n:'放寬',c:'r'}};
@@ -1866,13 +1937,15 @@ document.addEventListener('keydown',e=>{const h=e.target&&e.target.closest?e.tar
 {/* 2.22.3 預載的頁藏著時視窗縮放不排滑桿，記下來，顯示時補一次 */let udDirty=false;const lay=()=>{if(window.rtPageHidden()){udDirty=true;return}udLay()};document.addEventListener('visibilitychange',()=>{if(udDirty&&!window.rtPageHidden()){udDirty=false;udLay()}});
 const ro=new ResizeObserver(lay),seen=new WeakSet(),watch=()=>{for(const b of document.querySelectorAll('.udb'))if(!seen.has(b)){seen.add(b);ro.observe(b)}};
 new MutationObserver(()=>{watch();cancelAnimationFrame(udR);udR=requestAnimationFrame(lay)}).observe(document.body,{childList:true,subtree:true});window.addEventListener('resize',lay);watch();udLay()}
-function usMsg(pid){const now=Date.now(),mine=!us.last||us.last===pid,nt=us.note&&us.note.pid===pid?us.note.t:'',pre=nt?nt+'；':'';
+function usMsg(pid){if(pid==='claude'&&us.noClaude)return ['warn','伺服器還沒更新，這兩個設定暫時存不了（目前顯示的是預設值）'];const now=Date.now(),mine=!us.last||us.last===pid,nt=us.note&&us.note.pid===pid?us.note.t:'',pre=nt?nt+'；':'';
 if(mine&&us.retryAt>now)return ['warn',pre+'太快了，'+Math.ceil((us.retryAt-now)/1000)+' 秒後再試'];if(mine&&us.msg)return [nt&&us.msg.k!=='err'?'warn':us.msg.k,pre+us.msg.t];if(nt)return ['warn',nt];
 if(us.has&&us.at&&!isNaN(us.at))return ['', '上次調整 '+fmtTime(us.at)+(us.by?'（'+us.by+'）':'')];return ['',us.has?'':'現在是預設值']}
-function usHtml(w,pid){pid=pid||'codex';const m=usMsg(pid);return '<div class="uset" data-uset="'+pid+'"><div class="hh">'+US_HEAD[pid]+'<small>放開或按 Enter 就存，AI 讀額度時照這個</small></div>'+US_KEYS.filter(c=>c.pid===pid).map(c=>c.dual?(c.k==='radar_floor'?usDual(w):''):usRow(c.k,w)).join('')
+function usHtml(w,pid){pid=pid||'codex';const m=usMsg(pid);return '<div class="uset" data-uset="'+pid+'"><div class="hh">'+US_HEAD[pid]+'<small>放開或按 Enter 就存，AI 讀額度時照這個</small></div>'+US_KEYS.filter(c=>c.pid===pid).map(c=>c.dual?(c.k==='radar_floor'?usDual(w):''):usRow(c.k,w)).join('')+(pid==='claude'?'<div class="usx" data-ux>'+esc(usBurnTx())+'</div>':'')
 +'<div class="usst'+(m[0]?' '+m[0]:'')+'" data-pid="'+pid+'" role="status" aria-live="polite">'+esc(m[1])+'</div></div>'}
-function usPaint(){for(const el of document.querySelectorAll('[data-usv]'))el.textContent=us.cur[el.dataset.usv]+'%';
-for(const el of document.querySelectorAll('input[data-uk]')){const v=us.cur[el.dataset.uk];if(+el.value!==v)el.value=v;el.setAttribute('aria-valuetext',v+'%')}
+function usPaint(){for(const el of document.querySelectorAll('[data-usv]'))el.textContent=us.cur[el.dataset.usv]+usU(el.dataset.usv);
+for(const el of document.querySelectorAll('[data-ux]')){const t=usBurnTx();if(el.textContent!==t)el.textContent=t}
+for(const el of document.querySelectorAll('input[data-uk],input[data-un]')){const d=US_K[el.dataset.uk||el.dataset.un].pid==='claude'&&us.noClaude;if(el.disabled!==d)el.disabled=d}
+for(const el of document.querySelectorAll('input[data-uk]')){const v=us.cur[el.dataset.uk];if(+el.value!==v)el.value=v;el.setAttribute('aria-valuetext',v+usU(el.dataset.uk))}
 for(const el of document.querySelectorAll('input[data-un]')){const k=el.dataset.un;if(us.typing===k&&el===document.activeElement)continue;const v=String(us.cur[k]);if(el.value!==v)el.value=v}
 for(const g of document.querySelectorAll('.gth')){g.setAttribute('transform','rotate('+(us.cur.radar_avg_threshold*1.8)+' 60 60)');const t=g.querySelector('title');if(t)t.textContent='門檻 '+us.cur.radar_avg_threshold+'%'}
 for(const el of document.querySelectorAll('.bth[data-bk]')){const v=us.cur[el.dataset.bk]||0;el.hidden=!(v>0);el.style.left=bthPos(v)+'px';el.title='保底 '+v+'%'}
@@ -1893,15 +1966,17 @@ try{r=await fetch(US_API,{method:'POST',credentials:'same-origin',cache:'no-stor
 catch(e){us.saving=false;return usBack({k:'err',t:'沒存到，請再試'})}
 us.saving=false;j=j&&typeof j==='object'?j:{};
 if(r.ok){const s=j.settings&&typeof j.settings==='object'?j.settings:j,o={};for(const k in US_DEF)o[k]=NUMV(s[k])?usSnap(k,s[k]):k in body?body[k]:us.saved[k];
-const at=T(s.updated_at);us.saved=o;us.has=true;us.at=at&&!isNaN(at)?at:new Date();if(s.updated_by)us.by=String(s.updated_by);
-if(!us.timer)us.cur={...o};if(data)data.settings={...(data.settings||{}),...o,updated_at:us.at.toISOString(),updated_by:us.by};usApply();
+const at=T(s.updated_at);us.saved=o;us.has=true;if(Object.keys(body).some(k=>US_K[k].pid==='claude')&&(NUMV(s.claude_burn_hours)||NUMV(s.claude_burn_ceiling)))us.noClaude=us.rej=false;us.at=at&&!isNaN(at)?at:new Date();if(s.updated_by)us.by=String(s.updated_by);
+if(!us.timer)us.cur={...o};if(data)data.settings={...(data.settings||{}),...Object.fromEntries(Object.entries(o).filter(([k])=>k in s||k in body)),updated_at:us.at.toISOString(),updated_by:us.by};usApply();
 us.msg={k:'ok',t:'已存，AI 下次讀額度就照這個（'+fmtTime(us.at)+'）'};usPaint();doRender();return}
 if(r.status===429){const ra=+j.retry_after||+(r.headers.get('Retry-After')||0)||(T(j.next_allowed_at)?Math.ceil((T(j.next_allowed_at)-Date.now())/1000):0)||10;us.msg=null;us.retryAt=Date.now()+Math.max(1,ra)*1000;usPaint();return}
 if(r.status===404||r.status===405)return usBack({k:'warn',t:'伺服器還沒支援，這次不會存'});
+if(r.status===400&&/不認得/.test(String(j.error||j.detail||j.message||''))&&Object.keys(body).some(k=>US_K[k].pid==='claude')){us.noClaude=us.rej=true;for(const k in body)if(US_K[k].pid==='claude')us.cur[k]=us.saved[k];
+if(Object.keys(body).some(k=>US_K[k].pid!=='claude')&&!us.timer)us.timer=setTimeout(usSave,0);us.msg=null;usPaint();doRender();return}
 if(r.status===400)return usBack({k:'err',t:'沒存到：'+String(j.error||j.detail||j.message||'伺服器不收這個值')});
 if(r.status===401||r.status===403)return usBack({k:'err',t:'沒存到：要先登入'});
 if(r.status===409)return usBack({k:'err',t:'沒存到：這頁是舊版，請重新整理再拉'});
-usBack({k:'err',t:'沒存到（伺服器回 '+r.status+'），請再試'})}
+usBack({k:'err',t:'沒存到：伺服器沒回應（代碼 '+r.status+'），請再試'})}
 document.addEventListener('input',e=>{const t=e.target,k=t&&t.dataset&&t.dataset.uk;if(t&&t.dataset&&t.dataset.un)return usNum(t,false);if(!k)return;us.cur[k]=usSnap(k,t.value);us.last=US_K[k].pid;clearTimeout(us.timer);us.timer=0;us.msg=null;us.note=null;usPaint()});
 document.addEventListener('change',e=>{const t=e.target,k=t&&t.dataset&&t.dataset.uk;if(!k)return;us.cur[k]=usSnap(k,t.value);us.last=US_K[k].pid;us.note=null;usQueue()});
 // 2.17.4 數字輸入框：打字時滑桿跟著動（打到合法整數才跟），按 Enter 或離開輸入框才送，跟放開滑桿一樣走 600 毫秒佇列；
@@ -1910,7 +1985,7 @@ const usOk=(c,raw,n)=>raw!==''&&Number.isInteger(n)&&n>=c.min&&n<=c.max;
 function usNum(t,commit){const k=t.dataset.un,c=US_K[k],raw=String(t.value).trim(),n=Number(raw);us.last=c.pid;
 if(!commit){us.typing=k;if(usOk(c,raw,n)){us.cur[k]=n;clearTimeout(us.timer);us.timer=0;us.msg=null;us.note=null;usPaint()}return}
 us.typing=null;const ok=usOk(c,raw,n),v=Math.max(c.min,Math.min(c.max,raw===''||!isFinite(n)?us.cur[k]:Math.round(n)));
-us.cur[k]=v;t.value=v;usQueue();us.note=ok?null:{pid:c.pid,t:'只能 0～100 的整數，已改成 '+v+'%'};usPaint();
+us.cur[k]=v;t.value=v;usQueue();us.note=ok?null:{pid:c.pid,t:'只能 '+c.min+'～'+c.max+' 的整數，已改成 '+v+usU(k)};usPaint();
 if(us.needRender&&!us.drag){us.needRender=false;setTimeout(doRender,0)}}
 document.addEventListener('keydown',e=>{const t=e.target;if(e.key==='Enter'&&t&&t.dataset&&t.dataset.un){e.preventDefault();usNum(t,true)}});
 document.addEventListener('focusout',e=>{const t=e.target;if(!(t&&t.dataset&&t.dataset.un))return;const k=t.dataset.un;if(us.typing===k||String(t.value).trim()!==String(us.cur[k]))usNum(t,true)});
@@ -1923,15 +1998,17 @@ function renderVer(){const el=$('s-ver');if(!el)return;const ms=(data&&data.code
 const G=k=>ms[k]||(k==='codex-laptop'?ms.codex:null)||{};
 const ver=[['LAPTOP','codex-laptop'],['Max','codex-max'],['Mini','codex-mini']].map(([n,k])=>{const g=G(k);return '<em class="hk">'+n+' '+esc(g.codex_version||'—')+hookSpark(g.hook_ms)+'</em>'}).join('・');
 const ts=Object.keys(ms).map(k=>T(ms[k].hook_last_seen)).filter(t=>t&&!isNaN(t));
-let st;if(!ts.length)st='<span><i class="dot mid"></i>掛勾還沒回報過</span>';
-else{const m=Math.max(0,Math.round((Date.now()-Math.max(...ts))/60000));st=m<=10?'<span><i class="dot ok"></i>掛勾正常</span>':'<span class="bad"><i class="dot bad"></i>久未回報（'+m+' 分）</span>'}
+let st;if(!ts.length)st='<span><i class="dot mid"></i>回報程式還沒回報過</span>';
+// 2.24.19 跟上面那排一樣：超過 10 分鐘沒回報時，看 Codex 收集程式還有沒有在送（電腦開著＝只是沒在跑對話，黃燈）；電腦也 15 分鐘沒送才紅
+else{const m=Math.max(0,Math.round((Date.now()-Math.max(...ts))/60000)),cx=((data&&data.providers)||[]).find(p=>p.id==='codex'),up=cx&&T(cx.updated),alive=up&&!isNaN(up)&&Date.now()-up<=15*60e3;
+st=m<=10?'<span><i class="dot ok"></i>回報程式正常</span>':alive?'<span title="回報程式 '+m+' 分鐘前回報過；Codex 沒在跑對話就不會回報。收集程式還在送資料，電腦是開著的。"><i class="dot mid"></i>電腦在線，沒在跑（'+m+' 分沒回報）</span>':'<span class="bad" title="回報程式和收集程式都超過 15 分鐘沒送資料，電腦可能關了或斷線。"><i class="dot bad"></i>久未回報（'+m+' 分）</span>'}
 el.innerHTML='<span class="vl">Codex 版本：'+ver+'</span>'+st}
 // 掛勾自己跑了幾毫秒的小折線：最近最多 30 次（舊→新），60×16；線色用 Codex 代表色（深淺色自己換），最後一點加底色環；沒資料回空字串
 function hookSpark(a){a=(Array.isArray(a)?a:[]).filter(x=>typeof x==='number'&&isFinite(x)&&x>=0).slice(-30);if(!a.length)return'';
 const W=60,H=16,P=3,mn=Math.min(...a),mx=Math.max(...a),sp=mx-mn,n=a.length,last=a[n-1];
 const X=i=>n<2?W-P:P+(W-2*P)*i/(n-1),Y=v=>sp?H-P-(H-2*P)*(v-mn)/sp:H/2;
 const f=v=>v>=1000?(v/1000).toFixed(1)+' s':Math.round(v)+' ms',avg=a.reduce((s,v)=>s+v,0)/n;
-const tip='掛勾最近 '+n+' 次耗時：平均 '+f(avg)+'、最快 '+f(mn)+'、最慢 '+f(mx)+'、最近一次 '+f(last);
+const tip='回報程式最近 '+n+' 次耗時：平均 '+f(avg)+'、最快 '+f(mn)+'、最慢 '+f(mx)+'、最近一次 '+f(last);
 const line=n>1?'<polyline points="'+a.map((v,i)=>X(i).toFixed(1)+','+Y(v).toFixed(1)).join(' ')+'" fill="none" stroke="var(--p-codex)" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>':'';
 return ' <svg class="hk" viewBox="0 0 60 16" role="img" aria-label="'+tip+'"><title>'+tip+'</title>'+line+'<circle cx="'+X(n-1).toFixed(1)+'" cy="'+Y(last).toFixed(1)+'" r="2.2" fill="var(--p-codex)" stroke="var(--card)" stroke-width="1.2"/></svg> <small>平均 '+f(avg)+'</small>'}
 function render(){if(!data)return;dispatchAdvice=buildDispatchAdvice(data);readColors();try{renderVer()}catch(e){console.error('版本列失敗',e)}try{initModelHead()}catch(e){console.error('表頭失敗',e)}renderPick();renderNext();renderFresh();renderCards();try{renderStatus()}catch(e){console.error('狀態燈失敗',e)}if(dtId&&$('dt').open){try{fillDt()}catch(e){console.error('細節失敗',e)}}renderTables();renderResets();try{renderRadarSrc()}catch(e){console.error('雷達來源失敗',e)}for(const f of [drawDaily,drawLocal,drawTrend,renderModels]){try{f()}catch(e){console.error('畫圖失敗',e)}}
@@ -1979,4 +2056,45 @@ d.addEventListener('toggle',()=>{try{localStorage.setItem('usage:open:'+d.id,d.o
 // 每秒跳一次：環形倒數、失敗的秒數；換分鐘時重置倒數環一起跳；時間到就重抓。背景分頁整個暫停
 timer=setInterval(()=>{if(window.rtPageHidden())return;tickUp();tickCd();usTick();if(rq||rqLim)rqShow();if(!busy&&Date.now()>=nextAt)load()},1000);
 load();
-})();</script></body></html>
+})();</script><script>/* 2.24.3 版本條的切換與回滾 */(()=>{const $=i=>document.getElementById(i),pv=/^\/board\/preview(\/|$)/.test(location.pathname),bar=document.querySelector('.releasebar');const sw=$("vSwitch2"),rk=$("rbTop");if(!bar||!sw||!rk)return;const anc=bar.querySelector("[data-open-versions],#rbMenu,#vMenu");if(anc)anc.after(sw,rk);sw.textContent=pv?"切到正式版":"看預覽版";sw.addEventListener("click",()=>{const a=$("vSwitch");if(a&&a.getAttribute("href"))a.click();else location.href=(pv?location.pathname.replace(/^\/board\/preview/,"/board"):location.pathname.replace(/^\/board/,"/board/preview"))+location.search+location.hash});const o=document.querySelector("button.rlback");if(!o){rk.remove();return}rk.addEventListener("click",()=>{if(!o.disabled)o.click()});const sync=()=>{rk.hidden=o.hidden;rk.disabled=o.disabled};sync();new MutationObserver(sync).observe(o,{attributes:true,attributeFilter:["hidden","disabled"]})})();</script>
+<script>/* 2.24.4 正式網址：預覽跟正式一樣時原本的切換鈕會藏起來，替身跟著藏 */(()=>{const a=document.getElementById("vSwitch"),b=document.getElementById("vSwitch2");if(!a||!b||/^\/board\/preview(\/|$)/.test(location.pathname))return;const st=document.createElement("style");st.textContent="#vSwitch2[hidden]{display:none!important}";document.head.append(st);const s=()=>{b.hidden=a.hidden};s();new MutationObserver(s).observe(a,{attributes:true,attributeFilter:["hidden"]})})();</script>
+<!-- 2.24.13 記憶待審提醒（四頁共用） --><style>
+:root{--mr-at:#c2410c;--mr-atbg:#fff3ea;--mr-bad:#c62828;--mr-badbg:#fdecec;--mr-on:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}}
+:root[data-theme="dark"]{--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}
+.mrDot{display:inline-block;min-width:18px;height:18px;line-height:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--mr-at);color:var(--mr-on);font-size:12px;font-weight:700;vertical-align:1px;box-sizing:border-box;text-align:center}
+.mrDot.red{background:var(--mr-bad)}.mrDot.unk{background:#6b6b6b}a.on .mrDot{box-shadow:0 0 0 1.5px var(--mr-on)}
+.mrBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 14px;background:var(--mr-atbg);border-bottom:1px solid var(--mr-at);font-size:14px}
+.mrBar b{color:var(--mr-at)}.mrBar.red{background:var(--mr-badbg);border-bottom-color:var(--mr-bad)}.mrBar.red b{color:var(--mr-bad)}
+.mrBar .mrWhy{min-width:0;overflow-wrap:anywhere}
+.mrBar a.mrGo{background:var(--mr-at);color:var(--mr-on);border-radius:6px;padding:3px 12px;text-decoration:none;font-weight:700}.mrBar.red a.mrGo{background:var(--mr-bad)}
+.mrBar .mrX{margin-left:auto;font:inherit;cursor:pointer;background:transparent;color:inherit;border:0;border-radius:6px;padding:3px 8px}.mrBar .mrX:hover{background:rgba(127,127,127,.18)}
+@media (max-width:760px){.mrBar{padding:6px 10px;font-size:13px}}
+</style><script>(()=>{
+const pv=/^\/board\/preview(\/|$)/.test(location.pathname),onMem=/\/memory\/?$/.test(location.pathname.replace(/\/+$/,'')),go=(pv?'/board/preview/memory':'/board/memory')+'#review';
+let st=null,bar=null;const E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function dots(){if(!st)return;document.querySelectorAll('nav.top a[href$="/memory"],#gtNav a[href$="/memory"]').forEach(a=>{let d=a.querySelector('.mrDot');
+if(!st.n&&!st.red&&!st.err){if(d)d.remove();return}if(!d){d=document.createElement('span');d.className='mrDot';a.append(d)}
+d.classList.toggle('red',st.red);d.classList.toggle('unk',!!st.err);d.textContent=st.err?'?':st.red?'!':String(st.n);d.title=st.err?'審核清單讀不到':st.red?'記憶紅燈：'+(st.why||'')+(st.at?'（'+st.at+' 檢查）':'')+(st.n?'（待審核 '+st.n+' 筆）':''):'待審核 '+st.n+' 筆'})}
+const hk=()=>st.lid+'|'+st.at+'|'+st.n+'|'+st.red+'|'+st.why;
+function hidden(){try{return localStorage.getItem('mrBar:hide')===hk()}catch(e){return false}}
+function paint(){dots();window.dispatchEvent(new CustomEvent('rt-memreview',{detail:st}));if(onMem)return;
+const show=st&&!st.err&&(st.n>0||st.red)&&!hidden();if(!show){if(bar)bar.hidden=true;return}
+if(!bar){bar=document.createElement('div');bar.className='mrBar';bar.id='mrBar';bar.setAttribute('role','status');
+const at=document.getElementById('pending')||document.querySelector('.releasebar');if(at)at.after(bar);else document.body.prepend(bar)}
+bar.hidden=false;bar.classList.toggle('red',st.red);
+bar.innerHTML=(st.red?'🔴 <b>記憶亮紅燈：</b><span class="mrWhy">'+E(st.why||'有記憶要處理')+(st.at?'（'+E(st.at)+' 檢查）':'')+(st.n?'・待審核 <b>'+st.n+'</b> 筆':'')+'</span>':'📝 <b>有記憶等你審核：</b><span class="mrWhy"><b>'+st.n+'</b> 筆</span>')
++'<a class="mrGo" href="'+E(st.red&&st.lid?go.replace('#review','?rv='+encodeURIComponent(st.lid)+'#review'):go)+'">去審核</a><button type="button" class="mrX" aria-label="先收起來" title="先收起來">✕</button>';
+bar.querySelector('.mrX').onclick=()=>{try{localStorage.setItem('mrBar:hide',hk())}catch(e){}bar.hidden=true}}
+// 2.24.16 紅燈看最新一份「有 stats 的非 dry_run 清單」，不跟使用者選過的清單走；cache:'reload' 才會穿過頁面共用快取
+window.rtMemRed=window.rtMemRed||(s=>!!s&&(s.red===true||s.red===1||['true','1'].includes(String(s.red).trim().toLowerCase())));
+async function load(){let l;try{const r=await fetch('/board/api/review/list',{cache:'reload',headers:{Accept:'application/json'}});if(!r.ok)throw 0;l=await r.json();if(!Array.isArray(l))throw 0}
+catch(e){if(st&&!st.err)return;st={n:0,red:false,err:true,why:'',at:'',lid:'',stats:null};paint();return}
+const real=l.filter(x=>x&&!x.dry_run),sig=real.find(x=>x.stats&&typeof x.stats==='object')||null;let id=null;try{id=JSON.parse(localStorage.getItem('memreview:id'))}catch(e){}
+const c=real.find(x=>x.id===id)||real[0];const s=sig?sig.stats:null;
+st={n:c?(+c.open||0):0,red:window.rtMemRed(s),why:s?String(s.red_reason||''):'',at:s?String(s.checked_at||sig.created||''):'',lid:sig?String(sig.id):'',stats:s};paint()}
+const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hidden}catch(e){return document.hidden}};
+const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
+const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+</body></html>

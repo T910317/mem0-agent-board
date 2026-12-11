@@ -128,6 +128,14 @@ def raises(fn):
     return False
 
 
+def rejection(fn):
+    try:
+        fn()
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 def subjects(rows): return sorted(r["subject"] for r in rows)
 def get(mid): return [m for m in STORE if m["id"] == mid][0]
 
@@ -190,21 +198,43 @@ check("inactive identity calling inbox sees itself as owing (caller counts as ac
 f = new._feed(500)
 ids = [m["id"] for m in f["messages"]]
 check("test messages hidden from feed", t1 not in ids and all("[測試]" not in m["subject"] for m in f["messages"]))
-check("todo_by before close", f["todo_by"] == {"codex": 2, "hermes": 1, "user": 1, "claude": 1})
-check("todo total matches", f["todo"] == 5)
+# cd9f164 收進的 _is_todo 規則：已讀不是結案，
+# 只有寄件人結案或撤回才離開待辦；a3 已讀仍算 codex，op_all 全員回覆仍算 all。
+check("todo_by before close", f["todo_by"] == {"codex": 3, "hermes": 1, "user": 1, "claude": 1, "all": 1})
+check("todo total matches", f["todo"] == 7)
 fm = {m["id"]: m for m in f["messages"]}
+check("previously read action message remains pending", fm[a3]["todo"] and fm[a3]["closed"] is None)
 check("message to user with an AI reader still waits on user", fm[u2]["todo"] and fm[u2]["waiting_on"] == "user")
 check("feed has closed=None and waiting_on", fm[a1]["closed"] is None and fm[a1]["waiting_on"] == "codex")
 check("feed opinion has offline list", fm[op_all]["opinion"]["offline"] == ["codex-max", "codex-pc", "hermes-beta"])
 check("session address waits on claude", fm[c1]["waiting_on"] == "claude")
 
+# 公開 ACK 確實記入已讀，但待辦及總數不減；不只靠預先填好的 read_by 假資料。
+as_(new, "claude-laptop").message_ack(c1, session="mem0-deploy")
+after_ack = new._feed(500)
+acked = next(m for m in after_ack["messages"] if m["id"] == c1)
+check("recipient ACK records read but keeps message pending",
+      "claude-laptop:mem0-deploy" in acked["readers"] and acked["todo"] and acked["closed"] is None)
+check("ACK leaves todo total unchanged", after_ack["todo"] == f["todo"])
+
 # 4. 結案權限
-check("recipient cannot close", raises(lambda: as_(new, "codex-laptop").message_close(a1, "做完了")))
-check("other identity cannot close", raises(lambda: as_(new, "hermes-gamma").message_close(a1, "做完了")))
+before_denied = copy.deepcopy(STORE)
+for who, label in (("codex-laptop", "recipient"), ("hermes-gamma", "other identity")):
+    denied = rejection(lambda: as_(new, who).message_close(a1, "做完了"))
+    check(label + " cannot close", denied.startswith("只有寄件人"))
+    denied_feed = new._feed(500)
+    check(label + " denial leaves data and todo unchanged",
+          STORE == before_denied and denied_feed["todo"] == after_ack["todo"]
+          and next(m for m in denied_feed["messages"] if m["id"] == a1)["todo"])
 check("reason required", raises(lambda: as_(new, "claude-laptop").message_close(a1, "  ")))
+before_close = new._feed(500)
 r = as_(new, "claude-laptop").message_close(a1, "IP 搬遷已完成", session="mcp")
 check("sender (old name claude) closes via new name with session", r["closed"]["by"] == "claude-laptop:mcp"
       and r["closed"]["reason"] == "IP 搬遷已完成" and r["closed"]["at"])
+after_close = new._feed(500)
+check("sender public close removes message from todo",
+      not next(m for m in after_close["messages"] if m["id"] == a1)["todo"])
+check("sender public close reduces todo total by exactly one", after_close["todo"] == before_close["todo"] - 1)
 check("read_by untouched by close", get(a1)["metadata"]["read_by"] == "")
 r = new._close("user", h1, "Hermes 已回報成功")
 check("user can close anyone's message", r["closed"]["by"] == "user")
@@ -218,7 +248,7 @@ check("include_read lists closed with closed field", row["closed"]["by"] == "cla
 check("unclosed rows have no closed key", all("closed" not in x for x in L if x["id"] != a1))
 check("hermes default inbox drops closed", "試 DC 頻道" not in subjects(as_(new, "hermes-gamma").inbox()))
 f = new._feed(500)
-check("todo_by after close", f["todo_by"] == {"codex": 1, "user": 1, "claude": 1})
+check("todo_by after close", f["todo_by"] == {"codex": 2, "user": 1, "claude": 1, "all": 1})
 
 # 6. closes：追問／撤回時順手結自己的舊信；不能結別人的（而且不會先寄出去）
 n0 = len(STORE)
