@@ -61,6 +61,11 @@ except Exception as _e:
     _lookup = None
     print(f"[找收件人] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
 
+# 公開發行號（GitHub 標記，跟 CHANGELOG 同一個號）與建置時的提交編號；只在帶權杖的 /health 回傳，
+# 不帶權杖的探測看不到（V4.3 審查 E7、C7）。頁面上的 board-version 是公告欄網頁自己的版號，不是這個。
+RT_RELEASE = "2.2.0"
+RT_COMMIT = (os.environ.get("RT_COMMIT") or "unknown").strip()[:40]
+
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
 OPS_UID = "roundtable-ops"  # 交流層：留言、認領
 OPS_TYPES = ("message", "claim", "ticket")
@@ -4886,6 +4891,10 @@ def _with_security_headers(send):
             if not message.get("more_body"):  # 整頁收齊才改內容；太大的頁面原樣送
                 nonce = secrets.token_urlsafe(18)
                 body = _SCRIPT_TAG.sub(b'<script nonce="' + nonce.encode() + b'"', body)
+                # 公告欄頁面另外標上公開發行號，版本紀錄的提示顯示「圓桌 vX.Y.Z · 公告欄網頁 v…」（V4.3 審查 E9）；
+                # 只有帶 board-version 的頁面（登入後的公告欄各頁）才有，登入頁不會有
+                body = body.replace(b'<meta name="board-version"',
+                                    b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
                 csp = _HTML_CSP.format(n=nonce).encode()
                 extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
@@ -4936,7 +4945,8 @@ class AuthMiddleware:
             # 不帶權杖的探測（監控、外人）只知道活著沒，省得外人知道有哪些 AI、用什麼儲存層
             h_auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
             if _agent_for(h_auth):
-                body.update({"store": STORE.name, "agents": sorted(set(TOKENS.values())),
+                body.update({"release": RT_RELEASE, "commit": RT_COMMIT,
+                             "store": STORE.name, "agents": sorted(set(TOKENS.values())),
                              "list_cache": _list_cache_stats(), "tool_threads": _tool_pool_stats()})
                 if note:
                     body["store_note"] = note

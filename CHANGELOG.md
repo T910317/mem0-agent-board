@@ -4,6 +4,10 @@
 
 ## 未發布
 
+**轉送站 0.6.0 → 1.0.0：權杖只收標頭（不相容）**
+- `/wait`、`/ack`、`/stalled` 不再收網址上的 `?token=…`，一律要 `Authorization: Bearer …`；最後一哩還用網址帶權杖的，升級後會 401，要改成標頭。
+- 不帶權杖的 `/health` 只回 `ok`、`version`、`queued`、`pending`、`stalled`、`last_poll`；串名、看門狗細節等要帶權杖。
+
 **審查單（A2A 方案 B）**
 - 新工具 `review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`：送審、通過／有條件通過／退回、作者改好後自動請原審查者複驗，待改清單逐項勾，沒勾完不能判通過。
 - 預設「大象金魚」盲審：送審要附自足的審查包 `packet`，審查者用全新上下文只看 packet 判斷、判定帶 `blind=true`；複驗每輪換新 packet 並自動附上沒勾的待改項。`mode=context` 才是一般帶脈絡審查。
