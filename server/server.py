@@ -1362,7 +1362,7 @@ def _tk_view(m: dict, items: list | None = None) -> dict:
            "since": md.get("round_at") or "", "opened": md.get("opened_at") or "",
            "verdicts": verdicts, "items": todo, "open_items": sum(1 for x in todo if not x.get("done")),
            "log": _tk_json(md, "log", [])[-10:], "last_message": md.get("last_msg") or "",
-           "mode": md.get("mode") or "context", "mode_label": TICKET_MODES.get(md.get("mode") or "context")}
+           "last_reason": md.get("last_reason") or "", "mode": md.get("mode") or "context", "mode_label": TICKET_MODES.get(md.get("mode") or "context")}
     if state in TICKET_WAITING:
         out["waiting_on"] = [r for r in reviewers if r not in verdicts]
         if items is not None and md.get("last_msg"):  # 審查者按過已讀＝審查中
@@ -1408,7 +1408,12 @@ def _tk_close_msg(mid: str, reason: str) -> None:
         pass
 
 
+TICKET_NOTE_MAX = 900  # 通知信本文上限（_send 收 1000 字）；完整內容留在審查單上
+
+
 def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
+    if len(body) > TICKET_NOTE_MAX:
+        body = body[:TICKET_NOTE_MAX - 40].rstrip() + f"…\n（完整內容用 review_list(ticket_id=\"{tid}\") 看）"
     res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session)
     return next((r.get("id") for r in _items(res) if r.get("id")), "")
 
@@ -1455,8 +1460,16 @@ def _review_open(me: str, reviewers: str, title: str, target: str, project: str,
     pk = _tk_packet(packet, mode, "送審")
     fs = _label(session)
     author = me + (f":{fs}" if fs else "")
-    revs = _tos((reviewers or "").lower())
-    if not revs:
+    revs, seen = [], set()
+    for r in _tos((reviewers or "").lower()):
+        base = _sub(r)[0]
+        if base in ("all", "user") or (base in _groups() and _canon(base) not in set(TOKENS.values())):
+            raise ValueError(f"審查者要寫具體的身分（或「身分:串名」），不能寫群組、all 或 user：{r}")
+        c = _canon(r)
+        if c not in seen:  # 同一位（含舊名）只留一次
+            seen.add(c)
+            revs.append(c)
+    if not revs or revs == [""]:
         raise ValueError("reviewers 至少要一位審查者")
     if any(_tk_base(r) == _tk_base(me) and not (fs and _sub(r)[1] and _sub(r)[1] != fs) for r in revs):
         raise ValueError("不能自己審自己；同身分的另一串請寫「身分:串名」並帶 session")
@@ -1497,9 +1510,17 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
         md = dict(m.get("metadata") or {})
         if md.get("state") not in TICKET_WAITING:
             raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不在等審查")
-        who = next((r for r in _tos(md.get("reviewers")) if _tk_is(me, r)), None)
-        if not who:
+        verdicts = _tk_json(md, "verdicts", {})
+        mine = [r for r in _tos(md.get("reviewers")) if _tk_is(me, r)]
+        if not mine:
             raise ValueError("只有這張單指定的審查者能判定")
+        # 同身分好幾串都被指定時，用 session 對到自己那一格；沒對到就取還沒判的那一格（沒指定串名的優先）
+        exact = f"{_canon(me)}:{fs}" if fs else ""
+        who = (exact if exact in mine else None) or next(
+            (r for r in sorted(mine, key=lambda r: bool(_sub(r)[1])) if r not in verdicts
+             and not (_sub(r)[1] and fs and _sub(r)[1] != fs)), None)
+        if not who or who in verdicts:
+            raise ValueError("你這一輪已經判過了；同一輪每位審查者只判一次，要改請等送審者 review_fixed 送下一輪")
         if (md.get("mode") or "context") == "goldfish" and not blind:
             raise ValueError("這張是金魚盲審：判定要來自只看過 packet 的全新上下文，確認後帶 blind=true；"
                              "如果你看過前情，請另開乾淨的上下文重審")
@@ -1521,7 +1542,6 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             raise ValueError(f"待改清單還有第 {left} 項沒勾，不能判通過；複驗通過的項次放 checked，或改判 conditional／changes")
         for t in new:
             todo.append({"n": len(todo) + 1, "text": t, "done": False, "by": who, "round": int(md.get("round") or 1)})
-        verdicts = _tk_json(md, "verdicts", {})
         verdicts[who] = v
         revs = _tos(md.get("reviewers"))
         if "changes" in verdicts.values():
@@ -1539,9 +1559,11 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
                 lines.append("待改：\n" + "\n".join(left))
             if state == "changes":
                 lines.append(f"改完請用 review_fixed(ticket_id=\"{tid}\", note=…)，會自動請原審查者複驗")
-            _tk_close_msg(md.get("last_msg"), f"審查單已判定：{TICKET_STATES[state]}")
+            prev = md.get("last_msg")  # 新通知寄成功才結掉舊的，寄失敗時單子和舊通知都不動
             md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
                                         "\n".join(lines), md, tid)
+            _tk_close_msg(prev, f"審查單已判定：{TICKET_STATES[state]}")
+        md["last_reason"] = why
         _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums),
                           **({"blind": True} if blind else {})})
         return _tk_view(_find_ticket(tid))
@@ -1564,13 +1586,14 @@ def _review_fixed(me: str, ticket_id: str, note: str, session: str, packet: str 
         md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
         tid = m["id"]
         left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
-        _tk_close_msg(md.get("last_msg"), "作者已改好，進入複驗")
+        prev = md.get("last_msg")
         md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
                                     "\n".join(x for x in (GOLDFISH_RULE + "（這一輪也要重開，不沿用上一輪的對話）" if mode == "goldfish" else "",
                                                           _clean(note, "note", 1000) if (note or "").strip() else "",
                                                           ("待勾：\n" + "\n".join(left)) if left else "",
                                                           f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
                                     md, tid)
+        _tk_close_msg(prev, "作者已改好，進入複驗")
         _tk_write(m, md, {"by": by, "do": "fixed", "note": (note or "")[:200]})
         return _tk_view(_find_ticket(tid))
 

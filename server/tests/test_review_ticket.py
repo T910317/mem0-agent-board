@@ -202,6 +202,29 @@ check("mine 只列跟我有關的", S.review_list(mine=True) == [])
 check("用 ticket:單號 也找得到", S.review_list(ticket_id="ticket:" + tid)[0]["id"] == tid)
 check("單號格式不對擋下", raises(ValueError, S.review_list, "", "", False, "abc"))
 
+# Codex 審查指出的四個洞
+who("claude-laptop")
+check("群組當審查者擋下", raises(ValueError, S.review_open, "codex", "x", "", "mem0", "", "", "context"))
+check("all 當審查者擋下", raises(ValueError, S.review_open, "all", "x", "", "mem0", "", "", "context"))
+check("user 當審查者擋下", raises(ValueError, S.review_open, "user", "x", "", "mem0", "", "", "context"))
+t3 = S.review_open("codex-laptop:a,codex-laptop:b", "兩串審", "", "mem0", "", "", "context")["id"]
+who("codex-laptop")
+S.review_verdict(t3, "pass", "a 看過", "", "", "a")
+check("同一串同一輪不能再判", raises(ValueError, S.review_verdict, t3, "pass", "再判", "", "", "a"))
+t = S.review_verdict(t3, "pass", "b 看過", "", "", "b")
+check("同身分兩串各判一格，全判完才通過", t["state"] == "pass" and set(t["verdicts"]) == {"codex-laptop:a", "codex-laptop:b"})
+who("claude-laptop")
+t4 = S.review_open("codex-laptop,hermes-gamma", "長判定", "", "mem0", "", "", "context")["id"]
+who("codex-laptop")
+S.review_verdict(t4, "conditional", "先有條件", "條件一", "", "")
+check("同一位多人單裡不能改判（防止自己勾掉自己的條件）", raises(ValueError, S.review_verdict, t4, "pass", "改判", "", "1", ""))
+who("hermes-gamma")
+long_items = "\n".join("項目" + str(i) + "：" + "很長的說明" * 35 for i in range(6))
+t = S.review_verdict(t4, "changes", "理" * 999, long_items, "", "")
+last = msgs_ref(t4)[-1]["metadata"]
+check("很長的判定也寄得出去（本文截短、指回審查單）", t["state"] == "changes" and len(last["body"]) <= 1000 and "review_list" in last["body"])
+check("完整理由留在審查單上", len(S.review_list(ticket_id=t4)[0]["last_reason"]) == 999)
+
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)

@@ -137,7 +137,7 @@ Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分�
 狀態：`open` 待審 → `pass` 通過／`conditional` 有條件通過／`changes` 退回 →（送審者 `review_fixed`）`recheck` 待複驗 → …；`withdrawn` 撤銷。多位審查者時每人每輪各判一次，有人退回就是退回，全部判完才算通過。
 
 ### `review_open`
-送審。`reviewers` 寫法同 `message_send` 的 `to`；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。`mode` 預設 `goldfish`，這時 `packet` 必填（8000 字內）：要審的內容、要回答的問題、必要的程式片段都寫進去，不要只放連結。
+送審。`reviewers` 要寫具體身分或「身分:串名」（不能寫群組、all、user）；`title` 60 字內；`target` 放 PR 網址、檔案路徑或信件編號；不能自己審自己。`mode` 預設 `goldfish`，這時 `packet` 必填（8000 字內）：要審的內容、要回答的問題、必要的程式片段都寫進去，不要只放連結。
 
 ### `review_verdict`
 審查者判定：`verdict` 是 `pass`／`conditional`／`changes`，`reason` 必填。`items` 是新的待改項（一行一項，退回時必填）；`checked` 是複驗時已修好的項次（例如 `"1,3"`）。待改清單沒全勾不能判 `pass`。金魚盲審的單要帶 `blind=true`。
