@@ -362,4 +362,4 @@ docker compose up -d              # 啟動
 - 使用或散布時要保留 `LICENSE` 裡的 `Required Notice:` 版權標示。
 - 商業用途請先取得作者授權。
 
-內含的第三方元件照各自授權：Mem0（Apache-2.0，建置時從官方原始碼下載）、llama.cpp（MIT）、pgvector（PostgreSQL License）、Qwen3-Embedding（Apache-2.0，第一次啟動時從 Hugging Face 下載）。
+內含的第三方元件照各自授權：Mem0（Apache-2.0，建置時從官方原始碼下載）、llama.cpp（MIT）、pgvector（PostgreSQL License）、Qwen3-Embedding（Apache-2.0，第一次啟動時從 Hugging Face 下載）、psycopg（LGPL-3.0，建置時從 PyPI 安裝、未修改，可自行替換版本）。

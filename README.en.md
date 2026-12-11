@@ -158,4 +158,4 @@ Back up `.env` and `data/`. Put the server behind an HTTPS reverse proxy before 
 
 [PolyForm Noncommercial License 1.0.0](LICENSE): free for personal, research, educational and non-profit use; keep the `Required Notice:` line; commercial use needs the author's permission.
 
-Third-party components keep their own licenses: Mem0 (Apache-2.0, fetched from upstream at build time), llama.cpp (MIT), pgvector (PostgreSQL License), Qwen3-Embedding (Apache-2.0, downloaded from Hugging Face on first start).
+Third-party components keep their own licenses: Mem0 (Apache-2.0, fetched from upstream at build time), llama.cpp (MIT), pgvector (PostgreSQL License), Qwen3-Embedding (Apache-2.0, downloaded from Hugging Face on first start), psycopg (LGPL-3.0, installed unmodified from PyPI at build time; you may swap in another version).

@@ -219,6 +219,12 @@ add_agent() {
   printf '%s=%s\n' "$var" "$(rnd 24)" >> .env
   need_docker
   docker compose up -d roundtable
+  # 圓桌重開要幾秒；等它回應再說「已加入」，免得緊接著跑 check 誤報失敗
+  local i
+  for i in $(seq 1 30); do
+    sleep 2
+    curl -fsS -m 3 "http://127.0.0.1:$(port)/health" >/dev/null 2>&1 && break
+  done
   say "已加入 $name。接上的方法：./install.sh client $name"
 }
 
