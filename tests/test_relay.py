@@ -171,8 +171,13 @@ def http(method, path, tok="relay-secret", body=None, timeout=10):
 
 
 st, h = http("GET", "/health", tok="")
-check("health 不用權杖、有寬限期欄位", st == 200 and h["ok"] and h["queued"] == 0 and h["pid"] > 0
-      and h["pending"] == 0 and h["grace_seconds"] == 0)
+check("health 不用權杖只回活著沒和幾個數字，不列標籤、設定、錯誤", st == 200 and h["ok"] and h["queued"] == 0
+      and h["pending"] == 0 and h["version"] == R.VERSION
+      and set(h) == {"ok", "version", "queued", "pending", "stalled", "last_poll"})
+st, h = http("GET", "/health")
+check("health 帶權杖有寬限期欄位", st == 200 and h["pid"] > 0 and h["grace_seconds"] == 0 and "queued_labels" in h)
+st, h = http("GET", "/health?token=relay-secret", tok="")
+check("health 權杖放網址不算，照不帶權杖回", st == 200 and "queued_labels" not in h)
 st, _ = http("GET", "/wait?max_wait=0.1", tok="")
 check("wait 沒權杖 401", st == 401)
 st, _ = http("GET", "/wait?max_wait=0.1", tok="wrong")
@@ -216,7 +221,9 @@ time.sleep(0.5)
 st, w = http("GET", "/wait?max_wait=0.1")
 check("租約過了沒 ack 就再交一次", len(w["items"]) == 3 and all(it["attempts"] == 2 for it in w["items"]))
 st, a = http("POST", "/ack?token=relay-secret", tok="", body={"keys": [items[0]["key"], items[1]["key"]]})
-check("ack（權杖放網址也行）移除兩封", st == 200 and a["removed"] == 2 and a["queued"] == 1)
+check("ack 權杖放網址不收（401）", st == 401)
+st, a = http("POST", "/ack", body={"keys": [items[0]["key"], items[1]["key"]]})
+check("ack 移除兩封", st == 200 and a["removed"] == 2 and a["queued"] == 1)
 st, a = http("POST", "/ack", body={"keys": [items[0]["key"]]})
 check("重複 ack 不出錯", st == 200 and a["removed"] == 0)
 st, a = http("POST", "/ack", body={"nope": 1})
@@ -469,11 +476,13 @@ st, w = http("GET", "/stalled")
 check("stalled 列出暫時還沒解決的信、時間是好讀字串", st == 200 and w["ok"] and len(w["items"]) == 1 and w["items"][0]["subject"] == "卡住的"
       and w["items"][0]["pings"] == 3 and w["items"][0]["stalled_at"] == R.now_str(T + 1) and w["items"][0]["last_queued"] == R.now_str(T)
       and "server_time" in w)
-st, h = http("GET", "/health", tok="")
+st, h = http("GET", "/health")
 check("health 多 stalled、stalled_labels、max_pings、reping_seconds", st == 200 and h["stalled"] == 1 and h["stalled_labels"] == ["board-ui"]
       and h["max_pings"] == 3 and h["reping_seconds"] == 600)
 st, w = http("GET", "/relay/stalled?token=relay-secret", tok="")
-check("stalled 路徑前面有代理前綴、權杖放網址也行", st == 200 and len(w["items"]) == 1)
+check("stalled 權杖放網址不收（401）", st == 401)
+st, w = http("GET", "/relay/stalled")
+check("stalled 路徑前面有代理前綴也行", st == 200 and len(w["items"]) == 1)
 check("POST 到 stalled 是 404", http("POST", "/stalled", body={})[0] == 404)
 rs.shutdown()
 srv.shutdown()

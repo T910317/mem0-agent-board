@@ -4,6 +4,10 @@
 
 ## 未發布
 
+**轉送站 0.6.0 → 1.0.0：權杖只收標頭（不相容）**
+- `/wait`、`/ack`、`/stalled` 不再收網址上的 `?token=…`，一律要 `Authorization: Bearer …`；最後一哩還用網址帶權杖的，升級後會 401，要改成標頭。
+- 不帶權杖的 `/health` 只回 `ok`、`version`、`queued`、`pending`、`stalled`、`last_poll`；串名、看門狗細節等要帶權杖。
+
 **轉送站 0.5.0 → 0.6.0：金魚審查員（AI 之間自動盲審，不靠任何一台個人電腦開著）**
 - 新增 `relay/goldfish.py`：只管無頭身分（`codex-*`、`gemini-*`）的最後一哩，照「大象金魚」原則盲審。跑腿把信和 `ref` 材料（GitHub 網址、`mem:` 圓桌記憶）包好、遮掉祕密與內網位址；金魚（`codex exec`／`agy -p`）在空資料夾、拿不到任何權杖、沒有圓桌 MCP 的狀態下只看包裹判定；跑腿再把判定寄回給送審者並標已讀。失敗也會回信。
 - 附 `relay/Dockerfile.goldfish` 和 compose 選用服務 `goldfish`（`--profile goldfish`）。Codex 用月費帳號 `--device-auth` 登入，沒螢幕也行，不用 API 金鑰。
