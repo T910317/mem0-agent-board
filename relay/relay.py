@@ -11,7 +11,8 @@
   RT_TOKEN         路由表那個身分（例 claude-laptop）的權杖；用它帶 session=串名 逐串收信
   RT_TOKEN_<名字>  其他身分的權杖，名字寫法同伺服器的 MCP_TOKEN_<名字>（RT_TOKEN_CODEX_LAPTOP → codex-laptop）
   RT_EXTRA_TOKENS  同上的另一種寫法，給 docker compose 用：codex-laptop=權杖,hermes=權杖（逗號或分號隔開）
-                   這些身分沒分串，整個收件匣一起看，標籤就是身分名；名字 codex 開頭的視為 Codex
+                   這些身分沒分串，整個收件匣一起看，標籤就是身分名；名字 codex、gemini 開頭的視為無頭身分
+                   （HEADLESS_PREFIXES 可改），交給金魚審查員（goldfish.py）
   RELAY_TOKEN      最後一哩連 /wait、/ack 要帶的權杖（必填）
   POLL_SECONDS     幾秒看一次圓桌，預設 30
   ROUTES_FILE      路由表 session-routes.json（容器裡掛在 /data/ui/session-routes.json）
@@ -115,6 +116,9 @@ class Config:
         self.watchdog_repeat = float(env.get("WATCHDOG_REPEAT_SECONDS") or 21600)
         self.watchdog_to = (env.get("WATCHDOG_TO") or "user").strip()
         self.routes_stale = float(env.get("ROUTES_STALE_HOURS") or 48) if env.get("ROUTES_STALE_HOURS") != "0" else 0.0
+        # 0.6.0：名字這些字開頭的身分視為「無頭身分」（is_codex=True）：不等寬限期、只叫一次，交給金魚審查員
+        self.headless = tuple(x.strip().lower() for x in (env.get("HEADLESS_PREFIXES") or "codex,gemini").split(",")
+                              if x.strip())
         self.extra: dict[str, str] = {}  # 身分名 -> 權杖（不印、不寫檔）
         for k, v in env.items():
             if k.startswith("RT_TOKEN_") and (v or "").strip():
@@ -257,7 +261,7 @@ def targets(cfg: Config) -> list[dict]:
                         "inbox_session": ent["label"], "projects": projects_of(routes, ent), "is_codex": False})
     for name, tok in sorted(cfg.extra.items()):
         out.append({"label": name, "session": "", "token": tok, "inbox_session": "", "projects": "",
-                    "is_codex": name.startswith("codex")})
+                    "is_codex": name.lower().startswith(cfg.headless)})
     return out
 
 
@@ -513,11 +517,12 @@ class Relay:
     # 交給最後一哩
     @staticmethod
     def _wanted(it: dict, want: dict | None) -> bool:
-        """0.6.0：/wait 分流。want={"only": "codex"|"claude"|"", "labels": set()}；None 或空 = 全部都要。"""
+        """0.6.0：/wait 分流。want={"only": "headless"|"claude"|"", "labels": set()}；None 或空 = 全部都要。
+        headless＝無頭身分（is_codex，Codex、Gemini 等）；舊寫法 codex 視同 headless。"""
         if not want:
             return True
         only = want.get("only") or ""
-        if only == "codex" and not it.get("is_codex"):
+        if only in ("headless", "codex") and not it.get("is_codex"):
             return False
         if only == "claude" and it.get("is_codex"):
             return False
@@ -747,8 +752,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             max_wait = MAX_WAIT
         only = (q.get("only") or [""])[0].strip().lower()
-        if only not in ("", "codex", "claude"):
-            return self._send(400, {"ok": False, "error": "only 只能是 codex 或 claude"})
+        if only not in ("", "headless", "codex", "claude"):
+            return self._send(400, {"ok": False, "error": "only 只能是 headless（codex 同義）或 claude"})
         labels = {x.strip() for x in ",".join(q.get("labels") or []).split(",") if x.strip()}
         items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None)
         return self._send(200, {"ok": True, "items": items, "server_time": now_str()})

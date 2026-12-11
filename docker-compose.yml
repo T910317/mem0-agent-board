@@ -152,25 +152,25 @@ services:
       timeout: 6s
       retries: 3
 
-  codex-lastmile:
-    # Codex 收信小幫手（選用）：只領寄給 Codex 身分的信，每封起一條 codex exec 讓它自己讀信、回信。
-    # 放在一直開著的機器上，就不用靠某台個人電腦開著。要用：
-    #   1. .env 設 RELAY_TOKEN（同轉送站）；只想管某幾個身分再設 CODEX_LABELS=codex-pve,codex-xxx
-    #   2. 先登入一次（月費帳號）：docker compose --profile codex-lastmile run --rm codex-lastmile codex login --device-auth
-    #   3. 在 ./data/codex-home/config.toml 設好圓桌 MCP（那個 Codex 身分的權杖），人設／審查標準寫在 ./data/codex-work/AGENTS.md
-    #   4. docker compose --profile relay --profile codex-lastmile up -d --build
-    # 說明見 relay/README.md「Codex 收信小幫手」。
+  goldfish:
+    # 金魚審查員（選用）：只領寄給無頭身分（codex-*、gemini-*）的信，照「大象金魚」原則盲審後自動回信。
+    # 金魚本人（codex exec／agy -p）拿不到圓桌權杖、沒有圓桌 MCP、在空資料夾裡跑，只看跑腿整理好的包裹。要用：
+    #   1. .env 設 GOLDFISH_TOKENS=codex-pve=權杖,gemini-pve=權杖（要先在圓桌開這兩個身分，並加進 RELAY_EXTRA_TOKENS）
+    #   2. 登入一次 Codex（月費帳號）：docker compose --profile goldfish run --rm goldfish codex login --device-auth
+    #   3. docker compose --profile relay --profile goldfish up -d --build
+    # ./data/goldfish-codex 只放 Codex 登入資料，不要在裡面的 config.toml 設圓桌 MCP。說明見 relay/README.md「金魚審查員」。
     build:
       context: ./relay
-      dockerfile: Dockerfile.codex
-    profiles: ["codex-lastmile"]
+      dockerfile: Dockerfile.goldfish
+    profiles: ["goldfish"]
     restart: unless-stopped
     environment:
       RELAY_URL: http://relay:8891
       RELAY_TOKEN: ${RELAY_TOKEN:-}
-      CODEX_LABELS: ${CODEX_LABELS:-}
-      CODEX_MAX_PARALLEL: ${CODEX_MAX_PARALLEL:-2}
-      CODEX_TIMEOUT: ${CODEX_TIMEOUT:-1800}
+      RT_URL: http://roundtable:8890/mcp
+      GOLDFISH_TOKENS: ${GOLDFISH_TOKENS:-}
+      GOLDFISH_MAX_PARALLEL: ${GOLDFISH_MAX_PARALLEL:-2}
+      GOLDFISH_TIMEOUT: ${GOLDFISH_TIMEOUT:-1800}
+      ENGINE_GEMINI: ${GOLDFISH_ENGINE_GEMINI:-}
     volumes:
-      - ./data/codex-home:/codex-home
-      - ./data/codex-work:/work
+      - ./data/goldfish-codex:/codex-home
