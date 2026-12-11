@@ -7,7 +7,8 @@ name: roundtable
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg17
+    # 映像都釘到摘要（@sha256:…）：標籤可以被改指向別的內容，摘要不行（V4.3 審查 E12）
+    image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     restart: unless-stopped
     shm_size: 128mb
     environment:
@@ -27,7 +28,8 @@ services:
 
   embed:
     # llama.cpp 的 embedding 伺服器（只用 CPU）。第一次啟動會從 Hugging Face 下載約 640MB 的模型。
-    image: ghcr.io/ggml-org/llama.cpp:${LLAMA_CPP_TAG:-server-b11723}
+    # 要換版本就在 .env 設 LLAMA_CPP_IMAGE=完整映像名（建議也帶 @sha256: 摘要）
+    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b11723@sha256:143926008cbbbab8fae8fd87809875af3e42d3d676c30c11c55c0f3f683a5a07}
     restart: unless-stopped
     environment:
       LLAMA_CACHE: /models
@@ -81,7 +83,10 @@ services:
       start_period: 30s
 
   roundtable:
-    build: ./server
+    build:
+      context: ./server
+      args:
+        RT_COMMIT: ${RT_COMMIT:-unknown}   # ./install.sh 會帶 git 的提交編號；帶權杖的 /health 回 commit
     restart: unless-stopped
     env_file: .env
     environment:
@@ -151,3 +156,26 @@ services:
       interval: 30s
       timeout: 6s
       retries: 3
+
+  goldfish:
+    # 金魚審查員（選用）：只領寄給無頭身分（codex-*、gemini-*）的信，照「大象金魚」原則盲審後自動回信。
+    # 金魚本人（codex exec／agy -p）拿不到圓桌權杖、沒有圓桌 MCP、在空資料夾裡跑，只看跑腿整理好的包裹。要用：
+    #   1. .env 設 GOLDFISH_TOKENS=codex-pve=權杖,gemini-pve=權杖（要先在圓桌開這兩個身分，並加進 RELAY_EXTRA_TOKENS）
+    #   2. 登入一次 Codex（月費帳號）：docker compose --profile goldfish run --rm goldfish codex login --device-auth
+    #   3. docker compose --profile relay --profile goldfish up -d --build
+    # ./data/goldfish-codex 只放 Codex 登入資料，不要在裡面的 config.toml 設圓桌 MCP。說明見 relay/README.md「金魚審查員」。
+    build:
+      context: ./relay
+      dockerfile: Dockerfile.goldfish
+    profiles: ["goldfish"]
+    restart: unless-stopped
+    environment:
+      RELAY_URL: http://relay:8891
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
+      RT_URL: http://roundtable:8890/mcp
+      GOLDFISH_TOKENS: ${GOLDFISH_TOKENS:-}
+      GOLDFISH_MAX_PARALLEL: ${GOLDFISH_MAX_PARALLEL:-2}
+      GOLDFISH_TIMEOUT: ${GOLDFISH_TIMEOUT:-1800}
+      ENGINE_GEMINI: ${GOLDFISH_ENGINE_GEMINI:-}
+    volumes:
+      - ./data/goldfish-codex:/codex-home

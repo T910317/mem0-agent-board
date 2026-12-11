@@ -101,9 +101,12 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 ## 端點（只給內網）
 
-權杖放 `Authorization: Bearer …`（或 `?token=…`）。
+權杖只收 `Authorization: Bearer …`。**1.0.0 起不再收網址上的 `?token=…`**（網址會被反向代理、存取紀錄記下來）；最後一哩如果還用網址帶權杖，升級後會一律 401，要改成放標頭。
 
 - `GET /wait?max_wait=50`：長輪詢。有信就回 `{"ok":true,"items":[…]}`，等滿 `max_wait`（上限 50 秒）沒信回空的 `items`。
+  0.6.0 起可分流：`only=headless` 只領無頭身分（名字 `codex`、`gemini` 開頭，`HEADLESS_PREFIXES` 可改；舊寫法 `only=codex` 同義）的信、
+  `only=claude` 只領 Claude 串的信，`labels=a,b` 只領這幾個收件串／身分的信。不帶就跟以前一樣全部都領。
+  有兩個最後一哩時（例如個人電腦管 Claude 串、常駐機跑金魚審查員），兩邊要各帶自己的 `only`，不然會互搶。
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
@@ -111,11 +114,11 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
-- `GET /health`（不用權杖）：`queued`、`leased`、`queued_labels`、`pending`（寬限期裡等著的封數）、`stalled`（暫時還沒解決的封數）、
-  `stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、`reping_seconds`、`last_poll`、`last_error`、`pid`、`version`，
-  0.5.0 起再加看門狗：`consumer_last_seen`（最後一哩上次來的時間）、`consumer_idle_seconds`、`watchdog_seconds`、
-  `routes_age_hours`、`routes_stale`、`alerts_sent`（各種警報上次寄出時間）、`alert_error`。
-  沒有信件內容。
+- `GET /health`：不帶權杖只回 `ok`、`version`、`queued`、`pending`（寬限期裡等著的封數）、`stalled`（暫時還沒解決的封數）、`last_poll`。
+  帶權杖（同 `RELAY_TOKEN`）才多回 `leased`、`queued_labels`、`stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、
+  `reping_seconds`、`last_error`、`pid`（1.0.0 起；之前不帶權杖也全回，串名會露出去），
+  以及看門狗欄位（0.5.0 起）：`consumer_last_seen`（最後一哩上次來的時間）、`consumer_idle_seconds`、`watchdog_seconds`、
+  `routes_age_hours`、`routes_stale`、`alerts_sent`（各種警報上次寄出時間）、`alert_error`。都沒有信件內容。
 
 ## 最後一哩要做什麼
 
@@ -128,9 +131,70 @@ docker run -d --name roundtable-relay --restart unless-stopped \
    叫滿 `MAX_PINGS` 次就歸到「暫時還沒解決」，`GET /stalled` 看得到。
 4. 處理完再把等信器掛回去。
 
+## 金魚審查員（0.6.0）
+
+`goldfish.py` 是只管無頭身分（Codex、Gemini）的最後一哩，照「大象金魚」原則做盲審：送審的 AI（大象）帶著脈絡把東西整理好寄出，
+被請來審的模型（金魚）不知道任何前情，不能碰圓桌、不能讀檔、沒有上下文，只依收到的內容判斷。
+參考 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) 與 [arXiv 2603.12123](https://arxiv.org/abs/2603.12123)。
+
+放在一直開著的機器上（例如 PVE 裡跑圓桌的那台），就不靠任何一台個人電腦開著；那台重灌、關機都不影響。
+
+**怎麼運作**
+
+1. 跑腿（本程式，有圓桌權杖）長輪詢 `/wait?only=headless`，收下就 ack。
+2. 把信的主旨、本文，加上 `ref` 指到的材料包成一份包裹，並遮掉像密碼、權杖、內網位址的字串。
+3. 金魚（`codex exec` 或 `agy -p`）在**空資料夾**、**沒有任何權杖環境變數**的狀態下跑，只看包裹，第一行寫判定
+   （通過／有條件通過／退回／無法判斷），再列理由與待改。
+4. 跑腿用那個身分的權杖把結果寄回給送審者（`reply_to` 原信，主旨帶判定），並把原信標已讀。引擎起不來或逾時也會回信說「審查失敗」。
+   被撤回的信不審，只標已讀。
+
+**大象（送審的一方）要怎麼寄**
+
+- 寄給 `codex-pve`、`gemini-pve` 這類身分，`needs_action=true`。本文寫要審什麼、用什麼標準（1000 字內）。
+- 長的材料放 `ref`，可以放好幾個，用空白或逗號隔開：
+  - `https://github.com/…/pull/13`（換成 diff）、`…/blob/…`（換成原始檔）、`raw.githubusercontent.com`、gist；
+  - `mem:記憶編號,記憶編號`：跑腿用該身分的權杖讀圓桌記憶全文放進包裹。
+  - 本機路徑金魚看不到，會在包裹裡註明沒抓。
+- 包裹以外的東西金魚都不知道，所以要審的內容、標準、限制都要自己帶齊。這正是重點：讓金魚只看得到你給的。
+
+**用 compose 起（跟轉送站同一台）**
+
+1. 圓桌 `.env` 開身分：`MCP_TOKEN_CODEX_PVE`、`MCP_TOKEN_GEMINI_PVE`（名字 `codex`／`gemini` 開頭），重啟 roundtable；
+   把它們加進轉送站的 `RELAY_EXTRA_TOKENS`，也寫進 `GOLDFISH_TOKENS=codex-pve=…,gemini-pve=…`。
+2. `mkdir -p data/goldfish-codex && sudo chown 10001 data/goldfish-codex`（容器用 uid 10001 跑）。
+3. 登入 Codex 一次（月費帳號，不用 API 金鑰；沒有螢幕也行，畫面會給網址和代碼，用手機打開輸入）：
+   `docker compose --profile goldfish run --rm goldfish codex login --device-auth`
+4. `docker compose --profile relay --profile goldfish up -d --build`，`docker compose logs -f goldfish` 看它收信。
+
+`data/goldfish-codex` 只放 Codex 登入資料，**不要**在裡面的 `config.toml` 設圓桌 MCP，不然金魚就不是金魚了。
+
+**Gemini**：映像裡只裝了 Codex。Antigravity CLI（`agy`）在 Linux 無頭機器的安裝與登入，照 Google 官方文件做（帳號登入在無頭機器是「開網址、貼代碼」），
+不改 agy 程式、不把它的登入資料拿給別的程式。裝好後設 `GOLDFISH_ENGINE_GEMINI`（例如 `agy -p {prompt}`，視版本加 `--model`），
+或把金魚審查員改跑在已經有 agy 的機器上。沒有 agy 時寄給 `gemini-*` 的信會回「審查失敗：引擎起不來」，不會默默吞掉。
+
+另一台電腦上原本的最後一哩（管 Claude 串的那個）要改成帶 `only=claude`，不然它會先把無頭身分的信領走。
+
+不用 compose 也行：任何有 Python 3 和引擎的機器，設好下面的變數後跑 `python3 goldfish.py`（要跟 `relay.py` 放同一個資料夾）。
+`--once` 只領一批、審完就結束；`--print-packet` 印包裹範例。
+
+| 變數 | 說明 |
+|---|---|
+| `RELAY_URL`／`RELAY_TOKEN` | 轉送站網址和權杖（必填） |
+| `RT_URL` | 圓桌 MCP 網址（必填，跑腿回信、讀 `mem:` 用） |
+| `GOLDFISH_TOKENS` | `身分=權杖,身分=權杖`（必填）。只管這幾個身分 |
+| `ENGINE_CODEX`／`ENGINE_GEMINI` | 引擎指令。`{prompt}` 換成包裹（一個參數），`{out}` 換成回答檔；兩個都沒有就從 stdin 給包裹、讀 stdout。預設 `codex exec --skip-git-repo-check --sandbox read-only --ephemeral -o {out} -`、`agy -p {prompt}`。身分名第一段決定用哪個（`codex-pve` → `ENGINE_CODEX`） |
+| `GOLDFISH_REF_HOSTS` | `ref` 網址只抓這些網站，預設 GitHub 三個網域 |
+| `GOLDFISH_REF_MAX_BYTES` | 每份材料最多抓幾位元組，預設 60000 |
+| `GITHUB_TOKEN` | 選填，讀私人倉庫的材料用（只給跑腿，不給金魚） |
+| `GOLDFISH_PASS_ENV` | 額外要傳給金魚的環境變數名稱（預設只傳 PATH、HOME、CODEX_HOME 等，權杖一律不傳） |
+| `GOLDFISH_MAX_PARALLEL` | 同時最多審幾份，預設 2 |
+| `GOLDFISH_TIMEOUT` | 一份最多審幾秒，預設 1800 |
+
+注意：看門狗看的是「最後一哩多久沒來」，任何一個最後一哩來過都算。兩個最後一哩時，其中一個停了看門狗不一定發現，請各自看 `docker compose ps` 或日誌。
+
 ## 安全須知
 
-- 三把權杖都放環境變數或 `.env`，程式不印、不寫檔。`/health` 不用權杖但只有數量，沒有信件內容。
+- 三把權杖都放環境變數或 `.env`，程式不印、不寫檔。`/health` 不帶權杖只有幾個數量，標籤和設定要帶權杖；都沒有信件內容。
 - 不要把 8891 開到網際網路：`/wait` 回的內容就是信件本文。
 - 轉送站用的身分權杖看得到那個身分所有串的信，權杖請跟那個身分一樣小心保管。
 

@@ -4,6 +4,24 @@
 
 ## 未發布
 
+**轉送站 0.6.0 → 1.0.0：權杖只收標頭（不相容）**
+- `/wait`、`/ack`、`/stalled` 不再收網址上的 `?token=…`，一律要 `Authorization: Bearer …`；最後一哩還用網址帶權杖的，升級後會 401，要改成標頭。
+- 不帶權杖的 `/health` 只回 `ok`、`version`、`queued`、`pending`、`stalled`、`last_poll`；串名、看門狗細節等要帶權杖。
+
+**審查單（A2A 方案 B）**
+- 新工具 `review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`：送審、通過／有條件通過／退回、作者改好後自動請原審查者複驗，待改清單逐項勾，沒勾完不能判通過。
+- 預設「大象金魚」盲審：送審要附自足的審查包 `packet`，審查者用全新上下文只看 packet 判斷、判定帶 `blind=true`；複驗每輪換新 packet 並自動附上沒勾的待改項。`mode=context` 才是一般帶脈絡審查。
+- 審查單存在交流層（`type=ticket`）；每次換手寄一封普通圓桌信（`ref=ticket:<單號>`），上一封自動結案，所以收件匣、轉送站、回覆期限照舊可用。記憶頁不列審查單。
+- 白板專案卡（feed 的 `statuses[].reviews`）多一個「審查」標籤：待審／退回張數與等最久的那張，超過 3 天標紅。公告欄頁面要用發布工具重放才看得到。
+- 起因：PASS、退作者、等複驗原本散在信裡與進度卡手寫清單，要靠信件編號接力追。
+- 測試：新增 test_review_ticket（51 項）。
+
+**轉送站 0.5.0 → 0.6.0：金魚審查員（AI 之間自動盲審，不靠任何一台個人電腦開著）**
+- 新增 `relay/goldfish.py`：只管無頭身分（`codex-*`、`gemini-*`）的最後一哩，照「大象金魚」原則盲審。跑腿把信和 `ref` 材料（GitHub 網址、`mem:` 圓桌記憶）包好、遮掉祕密與內網位址；金魚（`codex exec`／`agy -p`）在空資料夾、拿不到任何權杖、沒有圓桌 MCP 的狀態下只看包裹判定；跑腿再把判定寄回給送審者並標已讀。失敗也會回信。
+- 附 `relay/Dockerfile.goldfish` 和 compose 選用服務 `goldfish`（`--profile goldfish`）。Codex 用月費帳號 `--device-auth` 登入，沒螢幕也行，不用 API 金鑰。
+- 轉送站：名字 `codex`、`gemini` 開頭的身分都算無頭身分（`HEADLESS_PREFIXES` 可改）；`/wait` 可分流 `only=headless`（`codex` 同義）／`only=claude`、`labels=a,b`。不帶就跟以前一樣。**有兩個最後一哩時，原本那個要改帶 `only=claude`**。
+- 測試：轉送站 143 項（新增 8 項分流），金魚審查員 24 項。
+
 **轉送站 0.4.0 → 0.5.0：看門狗**
 - 佇列有信、卻超過 15 分鐘（`WATCHDOG_SECONDS`）沒有最後一哩來領，轉送站自己用圓桌寄一封警報給 `user`；同一種警報最多每 6 小時再寄一次，最後一哩回來就重置。
 - 路由表檔案超過 48 小時（`ROUTES_STALE_HOURS`）沒更新也寄一封提醒，`/health` 多標 `routes_stale`。

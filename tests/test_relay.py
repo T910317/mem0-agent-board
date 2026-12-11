@@ -171,8 +171,13 @@ def http(method, path, tok="relay-secret", body=None, timeout=10):
 
 
 st, h = http("GET", "/health", tok="")
-check("health 不用權杖、有寬限期欄位", st == 200 and h["ok"] and h["queued"] == 0 and h["pid"] > 0
-      and h["pending"] == 0 and h["grace_seconds"] == 0)
+check("health 不用權杖只回活著沒和幾個數字，不列標籤、設定、錯誤", st == 200 and h["ok"] and h["queued"] == 0
+      and h["pending"] == 0 and h["version"] == R.VERSION
+      and set(h) == {"ok", "version", "queued", "pending", "stalled", "last_poll"})
+st, h = http("GET", "/health")
+check("health 帶權杖有寬限期欄位", st == 200 and h["pid"] > 0 and h["grace_seconds"] == 0 and "queued_labels" in h)
+st, h = http("GET", "/health?token=relay-secret", tok="")
+check("health 權杖放網址不算，照不帶權杖回", st == 200 and "queued_labels" not in h)
 st, _ = http("GET", "/wait?max_wait=0.1", tok="")
 check("wait 沒權杖 401", st == 401)
 st, _ = http("GET", "/wait?max_wait=0.1", tok="wrong")
@@ -216,7 +221,9 @@ time.sleep(0.5)
 st, w = http("GET", "/wait?max_wait=0.1")
 check("租約過了沒 ack 就再交一次", len(w["items"]) == 3 and all(it["attempts"] == 2 for it in w["items"]))
 st, a = http("POST", "/ack?token=relay-secret", tok="", body={"keys": [items[0]["key"], items[1]["key"]]})
-check("ack（權杖放網址也行）移除兩封", st == 200 and a["removed"] == 2 and a["queued"] == 1)
+check("ack 權杖放網址不收（401）", st == 401)
+st, a = http("POST", "/ack", body={"keys": [items[0]["key"], items[1]["key"]]})
+check("ack 移除兩封", st == 200 and a["removed"] == 2 and a["queued"] == 1)
 st, a = http("POST", "/ack", body={"keys": [items[0]["key"]]})
 check("重複 ack 不出錯", st == 200 and a["removed"] == 0)
 st, a = http("POST", "/ack", body={"nope": 1})
@@ -469,11 +476,13 @@ st, w = http("GET", "/stalled")
 check("stalled 列出暫時還沒解決的信、時間是好讀字串", st == 200 and w["ok"] and len(w["items"]) == 1 and w["items"][0]["subject"] == "卡住的"
       and w["items"][0]["pings"] == 3 and w["items"][0]["stalled_at"] == R.now_str(T + 1) and w["items"][0]["last_queued"] == R.now_str(T)
       and "server_time" in w)
-st, h = http("GET", "/health", tok="")
+st, h = http("GET", "/health")
 check("health 多 stalled、stalled_labels、max_pings、reping_seconds", st == 200 and h["stalled"] == 1 and h["stalled_labels"] == ["board-ui"]
       and h["max_pings"] == 3 and h["reping_seconds"] == 600)
 st, w = http("GET", "/relay/stalled?token=relay-secret", tok="")
-check("stalled 路徑前面有代理前綴、權杖放網址也行", st == 200 and len(w["items"]) == 1)
+check("stalled 權杖放網址不收（401）", st == 401)
+st, w = http("GET", "/relay/stalled")
+check("stalled 路徑前面有代理前綴也行", st == 200 and len(w["items"]) == 1)
 check("POST 到 stalled 是 404", http("POST", "/stalled", body={})[0] == 404)
 rs.shutdown()
 srv.shutdown()
@@ -598,6 +607,47 @@ check("/health 有看門狗欄位、沒有信件內容", all(k in r18.health() f
     "consumer_last_seen", "consumer_idle_seconds", "watchdog_seconds", "routes_age_hours", "routes_stale", "alerts_sent",
     "alert_error")) and "秘密" not in json.dumps(r18.health(), ensure_ascii=False))
 R.rpc = real_rpc
+
+# 19. 0.6.0 /wait 分流：only=codex／claude、labels
+r19 = R.Relay(cfg_for("c19"))
+r19.queue = [
+    {"key": "board-ui:c1", "label": "board-ui", "id": "c1", "is_codex": False, "queued_at": 0.0},
+    {"key": "codex-laptop:x1", "label": "codex-laptop", "id": "x1", "is_codex": True, "queued_at": 0.0},
+    {"key": "codex-pve:x2", "label": "codex-pve", "id": "x2", "is_codex": True, "queued_at": 0.0},
+]
+got19 = r19.take(now=100.0, want={"only": "codex", "labels": set()})
+check("only=codex 只領 Codex 的信", sorted(it["id"] for it in got19) == ["x1", "x2"])
+check("only=codex 領走的才租出去，Claude 串的信還留著能交",
+      [it["id"] for it in r19._deliverable_locked(100.0)] == ["c1"])
+r19b = R.Relay(cfg_for("c19b"))
+r19b.queue = [dict(it, lease_until=0.0) for it in r19.queue]
+check("only=claude 只領 Claude 串的信", [it["id"] for it in r19b.take(now=1.0, want={"only": "claude"})] == ["c1"])
+check("labels 只領指定身分", [it["id"] for it in r19b.take(now=1.0, want={"labels": {"codex-pve"}})] == ["x2"])
+check("不帶分流跟以前一樣全領", [it["id"] for it in r19b.take(now=1.0)] == ["x1"])
+r19c = R.Relay(cfg_for("c19c"))
+r19c.queue = [{"key": "board-ui:c9", "label": "board-ui", "id": "c9", "is_codex": False, "queued_at": 0.0}]
+t19 = time.time()
+w19 = r19c.wait(0.4, {"only": "codex"})
+check("只有別人的信時等滿 max_wait 回空批，不空轉也不偷領", w19 == [] and 0.35 <= time.time() - t19 < 2
+      and r19c.queue[0].get("lease_until", 0) == 0)
+srv19 = R.serve(r19c, "127.0.0.1", 0)
+base19 = f"http://127.0.0.1:{srv19.server_address[1]}"
+
+
+def http19(path):
+    req = urllib.request.Request(base19 + path, headers={"Authorization": "Bearer relay-secret"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+st19, b19 = http19("/wait?max_wait=0.1&only=nobody")
+check("only 亂填回 400", st19 == 400)
+st19, b19 = http19("/wait?max_wait=0.1&only=claude&labels=board-ui,other")
+check("HTTP 帶 only=claude&labels 領得到", st19 == 200 and [it["id"] for it in b19["items"]] == ["c9"])
+srv19.shutdown()
 
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
