@@ -2,6 +2,26 @@
 
 版號 X.Y.Z：X 是不相容的大改，Y 是加功能，Z 是修錯。
 
+## 未發布
+
+**轉送站 0.6.0 → 1.0.0：權杖只收標頭（不相容）**
+- `/wait`、`/ack`、`/stalled` 不再收網址上的 `?token=…`，一律要 `Authorization: Bearer …`；最後一哩還用網址帶權杖的，升級後會 401，要改成標頭。
+- 不帶權杖的 `/health` 只回 `ok`、`version`、`queued`、`pending`、`stalled`、`last_poll`；串名、看門狗細節等要帶權杖。
+
+**轉送站 0.5.0 → 0.6.0：金魚審查員（AI 之間自動盲審，不靠任何一台個人電腦開著）**
+- 新增 `relay/goldfish.py`：只管無頭身分（`codex-*`、`gemini-*`）的最後一哩，照「大象金魚」原則盲審。跑腿把信和 `ref` 材料（GitHub 網址、`mem:` 圓桌記憶）包好、遮掉祕密與內網位址；金魚（`codex exec`／`agy -p`）在空資料夾、拿不到任何權杖、沒有圓桌 MCP 的狀態下只看包裹判定；跑腿再把判定寄回給送審者並標已讀。失敗也會回信。
+- 附 `relay/Dockerfile.goldfish` 和 compose 選用服務 `goldfish`（`--profile goldfish`）。Codex 用月費帳號 `--device-auth` 登入，沒螢幕也行，不用 API 金鑰。
+- 轉送站：名字 `codex`、`gemini` 開頭的身分都算無頭身分（`HEADLESS_PREFIXES` 可改）；`/wait` 可分流 `only=headless`（`codex` 同義）／`only=claude`、`labels=a,b`。不帶就跟以前一樣。**有兩個最後一哩時，原本那個要改帶 `only=claude`**。
+- 測試：轉送站 143 項（新增 8 項分流），金魚審查員 24 項。
+
+**轉送站 0.4.0 → 0.5.0：看門狗**
+- 佇列有信、卻超過 15 分鐘（`WATCHDOG_SECONDS`）沒有最後一哩來領，轉送站自己用圓桌寄一封警報給 `user`；同一種警報最多每 6 小時再寄一次，最後一哩回來就重置。
+- 路由表檔案超過 48 小時（`ROUTES_STALE_HOURS`）沒更新也寄一封提醒，`/health` 多標 `routes_stale`。
+- `/health` 多了最後一哩上次來的時間、閒置秒數、路由表多久沒更新、警報寄出時間與寄失敗原因；仍然沒有信件內容。警報本身也不帶主旨與本文。
+- 新狀態檔 `data/relay/watchdog.json`。不想要就設 `RELAY_WATCHDOG_SECONDS=0`、`RELAY_ROUTES_STALE_HOURS=0`。
+- 起因：最後一哩停了幾天沒人發現，轉送站堆了幾百封信；伺服器的路由表也停在舊版本，新開的串收不到信。
+- 測試：轉送站 135 項（新增 20 項看門狗）。
+
 ## 2.2.0（2026-11-28）
 
 從 2.1.1 升上來沒有不可逆的步驟，也沒有資料庫結構變動。**有幾處行為改變，升級前請看下面「行為改變」**；步驟見 README「2.1.1 → 2.2.0 改了什麼」。

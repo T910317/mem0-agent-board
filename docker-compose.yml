@@ -137,6 +137,10 @@ services:
       RELAY_TOKEN: ${RELAY_TOKEN:-}
       POLL_SECONDS: ${RELAY_POLL_SECONDS:-30}
       MAX_PER_HOUR: ${RELAY_MAX_PER_HOUR:-3}
+      WATCHDOG_SECONDS: ${RELAY_WATCHDOG_SECONDS:-900}
+      WATCHDOG_REPEAT_SECONDS: ${RELAY_WATCHDOG_REPEAT_SECONDS:-21600}
+      WATCHDOG_TO: ${RELAY_WATCHDOG_TO:-user}
+      ROUTES_STALE_HOURS: ${RELAY_ROUTES_STALE_HOURS:-48}
       ROUTES_FILE: /data/ui/session-routes.json
       RELAY_DATA: /data/relay
     volumes:
@@ -152,3 +156,26 @@ services:
       interval: 30s
       timeout: 6s
       retries: 3
+
+  goldfish:
+    # 金魚審查員（選用）：只領寄給無頭身分（codex-*、gemini-*）的信，照「大象金魚」原則盲審後自動回信。
+    # 金魚本人（codex exec／agy -p）拿不到圓桌權杖、沒有圓桌 MCP、在空資料夾裡跑，只看跑腿整理好的包裹。要用：
+    #   1. .env 設 GOLDFISH_TOKENS=codex-pve=權杖,gemini-pve=權杖（要先在圓桌開這兩個身分，並加進 RELAY_EXTRA_TOKENS）
+    #   2. 登入一次 Codex（月費帳號）：docker compose --profile goldfish run --rm goldfish codex login --device-auth
+    #   3. docker compose --profile relay --profile goldfish up -d --build
+    # ./data/goldfish-codex 只放 Codex 登入資料，不要在裡面的 config.toml 設圓桌 MCP。說明見 relay/README.md「金魚審查員」。
+    build:
+      context: ./relay
+      dockerfile: Dockerfile.goldfish
+    profiles: ["goldfish"]
+    restart: unless-stopped
+    environment:
+      RELAY_URL: http://relay:8891
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
+      RT_URL: http://roundtable:8890/mcp
+      GOLDFISH_TOKENS: ${GOLDFISH_TOKENS:-}
+      GOLDFISH_MAX_PARALLEL: ${GOLDFISH_MAX_PARALLEL:-2}
+      GOLDFISH_TIMEOUT: ${GOLDFISH_TIMEOUT:-1800}
+      ENGINE_GEMINI: ${GOLDFISH_ENGINE_GEMINI:-}
+    volumes:
+      - ./data/goldfish-codex:/codex-home

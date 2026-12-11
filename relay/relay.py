@@ -11,7 +11,8 @@
   RT_TOKEN         路由表那個身分（例 claude-laptop）的權杖；用它帶 session=串名 逐串收信
   RT_TOKEN_<名字>  其他身分的權杖，名字寫法同伺服器的 MCP_TOKEN_<名字>（RT_TOKEN_CODEX_LAPTOP → codex-laptop）
   RT_EXTRA_TOKENS  同上的另一種寫法，給 docker compose 用：codex-laptop=權杖,hermes=權杖（逗號或分號隔開）
-                   這些身分沒分串，整個收件匣一起看，標籤就是身分名；名字 codex 開頭的視為 Codex
+                   這些身分沒分串，整個收件匣一起看，標籤就是身分名；名字 codex、gemini 開頭的視為無頭身分
+                   （HEADLESS_PREFIXES 可改），交給金魚審查員（goldfish.py）
   RELAY_TOKEN      最後一哩連 /wait、/ack 要帶的權杖（必填）
   POLL_SECONDS     幾秒看一次圓桌，預設 30
   ROUTES_FILE      路由表 session-routes.json（容器裡掛在 /data/ui/session-routes.json）
@@ -27,6 +28,11 @@
   REPING_SECONDS   叫過之後隔多久再叫（秒），從最後一哩回報送達算起，預設 600，至少 60
   MAX_ATTEMPTS     同一封信（同一個 key）交給最後一哩幾次還沒回報送達就不再交，歸到「暫時還沒解決」，預設 10
                    （0.3.0，2026-11-02：之前沒上限，租約到期就每 5 分鐘重交，一封信交了 82 次、每次都叫醒值班串）
+  WATCHDOG_SECONDS 看門狗（0.5.0）：佇列有信、卻超過這麼多秒沒有最後一哩來 /wait 領，就用圓桌寄一封警報，預設 900；0 = 關掉
+  WATCHDOG_REPEAT_SECONDS  同一種警報隔多久才再寄一次，預設 21600（6 小時），至少 600
+  WATCHDOG_TO      警報寄給誰（圓桌 message_send 的 to），預設 user
+  ROUTES_STALE_HOURS  路由表檔案超過幾小時沒更新就算「可能過期」，/health 會標出來、看門狗也寄一封，預設 48；0 = 不查
+                   （2026-12：最後一哩 12/03 停了沒人發現，轉送站堆到 434 封；伺服器的路由表停在 11/29，新開的串收不到信）
 
 收信資格（0.3.0）：路由表上 label 是 unnamed 開頭又沒訂專案（projects 空）的串、或那一列寫了 "archived": true 的串，不看它的收件匣；
 收件串從路由表拿掉（找不到）時，佇列裡還沒送達的信直接拿掉，不再交。
@@ -107,6 +113,13 @@ class Config:
         self.max_pings = int(env.get("MAX_PINGS") or 3)  # 路由表上 Claude 串的每封信最多叫幾次；Codex 身分固定 1
         self.reping = float(env.get("REPING_SECONDS") or 600)  # 叫過之後隔多久再叫（從回報送達算起）
         self.max_attempts = int(env.get("MAX_ATTEMPTS") or 10)  # 同一個 key 最多交幾次（0.3.0）
+        self.watchdog = float(env.get("WATCHDOG_SECONDS") or 900) if env.get("WATCHDOG_SECONDS") != "0" else 0.0
+        self.watchdog_repeat = float(env.get("WATCHDOG_REPEAT_SECONDS") or 21600)
+        self.watchdog_to = (env.get("WATCHDOG_TO") or "user").strip()
+        self.routes_stale = float(env.get("ROUTES_STALE_HOURS") or 48) if env.get("ROUTES_STALE_HOURS") != "0" else 0.0
+        # 0.6.0：名字這些字開頭的身分視為「無頭身分」（is_codex=True）：不等寬限期、只叫一次，交給金魚審查員
+        self.headless = tuple(x.strip().lower() for x in (env.get("HEADLESS_PREFIXES") or "codex,gemini").split(",")
+                              if x.strip())
         self.extra: dict[str, str] = {}  # 身分名 -> 權杖（不印、不寫檔）
         for k, v in env.items():
             if k.startswith("RT_TOKEN_") and (v or "").strip():
@@ -132,7 +145,15 @@ class Config:
             out.append("MAX_PINGS 至少 1（每封信至少叫一次）")
         if self.reping < 60:
             out.append("REPING_SECONDS 至少 60 秒（叫過之後隔多久再叫），不要連環叫")
+        if self.watchdog < 0 or self.routes_stale < 0:
+            out.append("WATCHDOG_SECONDS、ROUTES_STALE_HOURS 不能是負的（0 = 關掉）")
+        if self.watchdog_repeat < 600:
+            out.append("WATCHDOG_REPEAT_SECONDS 至少 600 秒，警報不要連環寄")
         return out
+
+    def alert_token(self) -> str:
+        """看門狗寄警報用哪把權杖：有 RT_TOKEN 用它，沒有就用另外身分裡排第一的。"""
+        return self.token or (self.extra[sorted(self.extra)[0]] if self.extra else "")
 
 
 # ---------- 連圓桌 ----------
@@ -241,7 +262,7 @@ def targets(cfg: Config) -> list[dict]:
                         "inbox_session": ent["label"], "projects": projects_of(routes, ent), "is_codex": False})
     for name, tok in sorted(cfg.extra.items()):
         out.append({"label": name, "session": "", "token": tok, "inbox_session": "", "projects": "",
-                    "is_codex": name.startswith("codex")})
+                    "is_codex": name.lower().startswith(cfg.headless)})
     return out
 
 
@@ -308,6 +329,12 @@ class Relay:
         self.last_poll = 0.0
         self.last_error = ""
         self.polls = 0
+        # 看門狗（0.5.0）：最後一次有最後一哩來 /wait 或 /ack 的時間；各種警報上次寄出、上次嘗試的時間；寄失敗的原因
+        self.last_consumer = 0.0
+        self.alerts: dict[str, float] = {}
+        self.alert_tries: dict[str, float] = {}
+        self.alert_error = ""
+        self.started = time.time()
         self.load()
 
     # 狀態檔
@@ -331,6 +358,14 @@ class Relay:
         sd = self._read("stalled.json", {})
         self.stalled = ({k: v for k, v in sd.items() if isinstance(v, dict) and v.get("label") and v.get("id")}
                         if isinstance(sd, dict) else {})
+        wd = self._read("watchdog.json", {})
+        wd = wd if isinstance(wd, dict) else {}
+        try:
+            self.last_consumer = float(wd.get("last_consumer") or 0)
+            al = wd.get("alerts") or {}
+            self.alerts = {str(k): float(v) for k, v in al.items()} if isinstance(al, dict) else {}
+        except (TypeError, ValueError):
+            self.last_consumer, self.alerts = 0.0, {}
 
     def _write(self, name: str, obj) -> None:
         self.cfg.data.mkdir(parents=True, exist_ok=True)
@@ -345,6 +380,7 @@ class Relay:
         self._write("pending.json", self.pending)
         self._write("pings.json", self.pings)
         self._write("stalled.json", self.stalled)
+        self._write("watchdog.json", {"last_consumer": self.last_consumer, "alerts": self.alerts})
 
     def save(self) -> None:
         with self.lock:
@@ -480,8 +516,22 @@ class Relay:
         self.stalled = {k: v for k, v in self.stalled.items() if now - float(v.get("stalled_at") or now) < SEEN_KEEP}
 
     # 交給最後一哩
-    def _deliverable_locked(self, now: float) -> list[dict]:
-        return [it for it in self.queue if it.get("lease_until", 0) <= now]
+    @staticmethod
+    def _wanted(it: dict, want: dict | None) -> bool:
+        """0.6.0：/wait 分流。want={"only": "headless"|"claude"|"", "labels": set()}；None 或空 = 全部都要。
+        headless＝無頭身分（is_codex，Codex、Gemini 等）；舊寫法 codex 視同 headless。"""
+        if not want:
+            return True
+        only = want.get("only") or ""
+        if only in ("headless", "codex") and not it.get("is_codex"):
+            return False
+        if only == "claude" and it.get("is_codex"):
+            return False
+        labels = want.get("labels")
+        return not labels or it.get("label") in labels
+
+    def _deliverable_locked(self, now: float, want: dict | None = None) -> list[dict]:
+        return [it for it in self.queue if it.get("lease_until", 0) <= now and self._wanted(it, want)]
 
     @staticmethod
     def _public(it: dict) -> dict:
@@ -489,12 +539,12 @@ class Relay:
         out["queued_at"] = now_str(it["queued_at"])
         return out
 
-    def take(self, now: float | None = None) -> list[dict]:
-        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。"""
+    def take(self, now: float | None = None, want: dict | None = None) -> list[dict]:
+        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。want 見 _wanted。"""
         now = time.time() if now is None else now
         gave_up = []
         with self.lock:
-            items = self._deliverable_locked(now)
+            items = self._deliverable_locked(now, want)
             for it in [it for it in items if it.get("attempts", 0) >= self.cfg.max_attempts]:
                 # 0.3.0：交滿 MAX_ATTEMPTS 次還沒回報送達，不再交，歸到「暫時還沒解決」
                 items.remove(it)
@@ -516,24 +566,32 @@ class Relay:
             log(f'{it["label"]}：信 {it["id"][:8]} 交了 {it.get("attempts")} 次都沒回報送達，歸到「暫時還沒解決」，不再交')
         return out
 
-    def wait(self, max_wait: float) -> list[dict]:
-        """長輪詢：有能交的就立刻回，不然最多等 max_wait 秒。"""
+    def touch_consumer(self, now: float | None = None) -> None:
+        """最後一哩來過（/wait 或 /ack）：記時間給看門狗。只改記憶體，下次存檔一起寫，不為這個多寫一次檔。"""
+        with self.lock:
+            self.last_consumer = time.time() if now is None else now
+
+    def wait(self, max_wait: float, want: dict | None = None) -> list[dict]:
+        """長輪詢：有能交的就立刻回，不然最多等 max_wait 秒。want 只領某些信（見 _wanted）。"""
+        self.touch_consumer()
         deadline = time.time() + max(0.0, min(max_wait, MAX_WAIT))
         with self.cond:
             while not self.stop.is_set():
                 now = time.time()
-                if self._deliverable_locked(now) or now >= deadline:
+                if self._deliverable_locked(now, want) or now >= deadline:
                     break
-                nxt = min((it.get("lease_until", 0) for it in self.queue), default=None)  # 租約到期也要醒
+                nxt = min((it["lease_until"] for it in self.queue  # 租約到期也要醒；別人的信不算，免得空轉
+                           if it.get("lease_until", 0) > now and self._wanted(it, want)), default=None)
                 timeout = deadline - now if nxt is None else max(0.05, min(deadline - now, nxt - now))
                 self.cond.wait(timeout)
-        return self.take()
+        return self.take(want=want)
 
     def ack(self, keys, now: float | None = None) -> int:
         """最後一哩回報送達：從佇列移除；這封的「上次叫」時間改成現在，再叫的間隔從送達算起。"""
         now = time.time() if now is None else now
         keys = {str(k) for k in (keys or [])}
         with self.lock:
+            self.last_consumer = now
             before = len(self.queue)
             done = [it for it in self.queue if it["key"] in keys]
             self.queue = [it for it in self.queue if it["key"] not in keys]
@@ -548,16 +606,90 @@ class Relay:
             log(f"最後一哩回報送達 {removed} 封")
         return removed
 
+    # ---------- 看門狗（0.5.0） ----------
+    def routes_age(self, now: float | None = None) -> float | None:
+        """路由表檔案多久沒改（秒）；讀不到回 None。"""
+        now = time.time() if now is None else now
+        try:
+            return max(0.0, now - self.cfg.routes.stat().st_mtime)
+        except OSError:
+            return None
+
+    def consumer_idle(self, now: float | None = None) -> float:
+        """最後一哩多久沒來（秒）。從沒來過就從轉送站啟動算起，剛開機不會立刻叫。"""
+        now = time.time() if now is None else now
+        return max(0.0, now - max(self.last_consumer, self.started))
+
+    def watchdog_check(self, now: float | None = None) -> list[str]:
+        """每輪輪詢後看一次：該寄的警報寄出去，回這次寄出的種類。只寄數量、標籤和時間，不寄信件內容。"""
+        now = time.time() if now is None else now
+        cfg, due = self.cfg, []
+        with self.lock:
+            idle = self.consumer_idle(now)
+            waiting = [it for it in self.queue if it.get("lease_until", 0) <= now]
+            if cfg.watchdog and waiting and idle >= cfg.watchdog:
+                labels = sorted({it["label"] for it in waiting})
+                oldest = min(float(it.get("queued_at") or now) for it in waiting)
+                due.append(("consumer", f"轉送站：{len(waiting)} 封信沒人領，最後一哩已經 {int(idle // 60)} 分鐘沒來",
+                            f"佇列裡有 {len(waiting)} 封信在等最後一哩來領，最舊的排進來是 {now_str(oldest)}。\n"
+                            f"最後一哩（收信那台電腦的等信器）上次來領是 "
+                            f"{now_str(self.last_consumer) if self.last_consumer else '轉送站這次啟動後還沒來過'}。\n"
+                            f"在等的收件串：{'、'.join(labels[:20])}{' 等' if len(labels) > 20 else ''}\n"
+                            "請把收信那台電腦的等信器重新掛上；轉送站會照常排隊，掛回來就會補交。"))
+            elif idle < cfg.watchdog or not waiting:
+                self.alerts.pop("consumer", None)  # 恢復了：下次再斷立刻能叫
+            age = self.routes_age(now)
+            if cfg.routes_stale and cfg.token and age is not None and age >= cfg.routes_stale * 3600:
+                due.append(("routes", f"轉送站：路由表已經 {int(age // 3600)} 小時沒更新，新開的串可能收不到信",
+                            f"轉送站讀的路由表（{cfg.routes.name}）上次更新是 {now_str(now - age)}。\n"
+                            "新開的串如果沒寫進這份路由表，寄給它的信轉送站看不到、也不會叫醒它。\n"
+                            "請確認這份跟收信那台電腦的路由表是同步的。"))
+            elif age is not None:
+                self.alerts.pop("routes", None)
+            todo = []
+            for kind, subject, body in due:
+                last, tried = self.alerts.get(kind), self.alert_tries.get(kind)
+                if (last is not None and now - last < cfg.watchdog_repeat) or (tried is not None and now - tried < 300):
+                    continue  # 寄過的等重寄間隔；寄失敗的 5 分鐘後再試
+                self.alert_tries[kind] = now
+                todo.append((kind, subject, body))
+        sent = []
+        for kind, subject, body in todo:
+            try:
+                rpc(cfg.url, cfg.alert_token(), "message_send",
+                    {"to": cfg.watchdog_to, "subject": subject, "body": body, "project": "relay"})
+            except Exception as e:  # 寄不出去：記下來，/health 看得到，5 分鐘後再試
+                with self.lock:
+                    self.alert_error = f"{kind}：{type(e).__name__}"
+                log(f"看門狗警報寄不出去（{kind}）：{err_text(e)}")
+                continue
+            with self.lock:
+                self.alerts[kind] = now
+                self.alert_error = ""
+                self._save_locked()
+            sent.append(kind)
+            log(f"看門狗寄出警報：{subject}")
+        return sent
+
     def health(self) -> dict:
         with self.lock:
             labels = sorted({it["label"] for it in self.queue})
             leased = sum(1 for it in self.queue if it.get("lease_until", 0) > time.time())
+            age = self.routes_age()
+            stale = bool(self.cfg.routes_stale and age is not None and age >= self.cfg.routes_stale * 3600)
+            watch = {"consumer_last_seen": now_str(self.last_consumer) if self.last_consumer else "",
+                     "consumer_idle_seconds": int(self.consumer_idle()),
+                     "watchdog_seconds": self.cfg.watchdog,
+                     "routes_age_hours": round(age / 3600, 1) if age is not None else None, "routes_stale": stale,
+                     "alerts_sent": {k: now_str(v) for k, v in sorted(self.alerts.items())},
+                     "alert_error": self.alert_error}
             return {"ok": True, "version": VERSION, "pid": os.getpid(), "queued": len(self.queue), "leased": leased,
                     "queued_labels": labels, "pending": len(self.pending), "polls": self.polls,
                     "stalled": len(self.stalled), "stalled_labels": sorted({v["label"] for v in self.stalled.values()}),
                     "poll_seconds": self.cfg.poll, "grace_seconds": self.cfg.grace,
                     "max_pings": self.cfg.max_pings, "max_attempts": self.cfg.max_attempts, "reping_seconds": self.cfg.reping,
-                    "last_poll": now_str(self.last_poll) if self.last_poll else "", "last_error": self.last_error}
+                    "last_poll": now_str(self.last_poll) if self.last_poll else "", "last_error": self.last_error,
+                    **watch}
 
     def stalled_list(self) -> list[dict]:
         """「暫時還沒解決」的信（叫滿還沒人處理），舊的在前；時間換成好讀的字串。"""
@@ -625,7 +757,11 @@ class Handler(BaseHTTPRequestHandler):
             max_wait = float((q.get("max_wait") or [MAX_WAIT])[0])
         except ValueError:
             max_wait = MAX_WAIT
-        items = self.server.relay.wait(max_wait)
+        only = (q.get("only") or [""])[0].strip().lower()
+        if only not in ("", "headless", "codex", "claude"):
+            return self._send(400, {"ok": False, "error": "only 只能是 headless（codex 同義）或 claude"})
+        labels = {x.strip() for x in ",".join(q.get("labels") or []).split(",") if x.strip()}
+        items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None)
         return self._send(200, {"ok": True, "items": items, "server_time": now_str()})
 
     def do_POST(self):
@@ -675,6 +811,7 @@ def main() -> int:
         names = []
     log(f"轉送站 {VERSION} 啟動：圓桌 {cfg.url}，每 {cfg.poll:g} 秒看一次，Claude 串的信先等 {cfg.grace:g} 秒，"
         f"每封最多叫 {cfg.max_pings} 次、送達後 {cfg.reping:g} 秒沒人處理再叫，叫滿歸「暫時還沒解決」，"
+        f"看門狗 {f'{cfg.watchdog:g} 秒沒人領就寄給 {cfg.watchdog_to}' if cfg.watchdog else '關閉'}，"
         f"HTTP {cfg.bind}:{cfg.port}，"
         f"狀態放 {cfg.data}，佇列裡有 {len(relay.queue)} 封、暫時還沒解決 {len(relay.stalled)} 封")
     log("看這些收件匣：" + ("、".join(names) if names else "（路由表讀不到，先等它出現）"))
@@ -688,6 +825,10 @@ def main() -> int:
             relay.poll_once()
         except Exception as e:  # 不讓任何意外把大腦弄死
             log(f"這輪出錯：{type(e).__name__}: {str(e)[:200]}")
+        try:
+            relay.watchdog_check()
+        except Exception as e:  # 看門狗自己出事也不能拖垮轉送站
+            log(f"看門狗出錯：{type(e).__name__}: {str(e)[:200]}")
         relay.stop.wait(cfg.poll)
     relay.shutdown()  # 主迴圈已跳出，這時才喚醒長輪詢
     srv.shutdown()

@@ -525,6 +525,130 @@ box.clear()
 r17g.poll_once(now=3000.0)
 check("收件串不在路由表了：佇列裡的信直接拿掉、不再交", r17g.queue == [] and r17g.take(now=3001.0) == [])
 
+# 18. 看門狗（0.5.0）：最後一哩斷了要有人知道；路由表太久沒更新要提醒
+import os  # noqa: E402
+sent18 = []
+real_rpc = R.rpc
+
+
+def fake_rpc(url, tok, name, args, timeout=20.0):
+    if box.get("rpc-fail"):
+        raise RuntimeError("圓桌連不上")
+    sent18.append((tok, name, dict(args)))
+    return [{"ok": True}]
+
+
+R.rpc = fake_rpc
+c18 = cfg_for("c18", WATCHDOG_SECONDS="900", WATCHDOG_REPEAT_SECONDS="3600")
+check("看門狗設定：預設 900 秒、6 小時重寄、寄給 user、路由表 48 小時；0 = 關",
+      cfg_for("c18d").watchdog == 900 and cfg_for("c18d").watchdog_repeat == 21600 and cfg_for("c18d").watchdog_to == "user"
+      and cfg_for("c18d").routes_stale == 48 and cfg_for("c18o", WATCHDOG_SECONDS="0", ROUTES_STALE_HOURS="0").watchdog == 0
+      and cfg_for("c18o", WATCHDOG_SECONDS="0", ROUTES_STALE_HOURS="0").routes_stale == 0)
+check("看門狗設定：重寄間隔太短、負數會列出來",
+      any("WATCHDOG_REPEAT" in x for x in cfg_for("c18b", WATCHDOG_REPEAT_SECONDS="60").problems())
+      and any("WATCHDOG_SECONDS" in x for x in cfg_for("c18b", WATCHDOG_SECONDS="-5").problems()))
+os.utime(routes, None)  # 路由表是新的
+r18 = R.Relay(c18)
+r18.started = 10000.0
+r18.queue = [{"key": "board-ui:w1", "label": "board-ui", "id": "w1", "subject": "秘密主旨", "text": "秘密本文",
+              "queued_at": 10000.0, "attempts": 0}]
+box.clear()
+check("剛啟動、還沒到 900 秒：不寄", r18.watchdog_check(now=10500.0) == [] and sent18 == [])
+got18 = r18.watchdog_check(now=11000.0)
+body18 = sent18[0][2]["body"] if sent18 else ""
+check("佇列有信、最後一哩超過 900 秒沒來：寄一封給 user，用 message_send",
+      got18 == ["consumer"] and sent18[0][1] == "message_send" and sent18[0][2]["to"] == "user"
+      and sent18[0][0] == "tok-claude" and "board-ui" in body18 and "1 封" in sent18[0][2]["subject"])
+check("警報不帶信件主旨與本文", "秘密" not in body18 and "秘密" not in sent18[0][2]["subject"])
+check("寄過之後重寄間隔內不再寄", r18.watchdog_check(now=11500.0) == [] and len(sent18) == 1)
+check("過了重寄間隔還沒人來：再寄一次", r18.watchdog_check(now=14700.0) == ["consumer"] and len(sent18) == 2)
+r18.wait(0)  # 最後一哩回來了（拿走佇列）
+check("/wait 會記最後一哩來的時間", r18.last_consumer > 0 and r18.health()["consumer_last_seen"] != "")
+r18.queue = [dict(it, lease_until=0) for it in [{"key": "board-ui:w2", "label": "board-ui", "id": "w2",
+                                                 "queued_at": 20000.0, "attempts": 0}]]
+r18.last_consumer = 20000.0
+check("最後一哩有在來：不寄，且之前的警報狀態清掉", r18.watchdog_check(now=20100.0) == [] and "consumer" not in r18.alerts)
+check("恢復後再斷：不用等重寄間隔，過 900 秒立刻再寄", r18.watchdog_check(now=21000.0) == ["consumer"] and len(sent18) == 3)
+r18b = R.Relay(c18)
+check("看門狗狀態存檔，重開後還記得", r18b.alerts.get("consumer") == 21000.0 and r18b.last_consumer == 20000.0)
+r18c = R.Relay(cfg_for("c18c", WATCHDOG_SECONDS="900"))
+r18c.started = 0.0
+check("佇列是空的：最後一哩再久沒來也不寄", r18c.watchdog_check(now=99999.0) == [])
+r18c.queue = [{"key": "board-ui:w3", "label": "board-ui", "id": "w3", "queued_at": 0.0, "attempts": 1,
+               "lease_until": 200000.0}]
+check("信都租出去了（還在等 ack）：不算沒人領", r18c.watchdog_check(now=99999.0) == [])
+r18d = R.Relay(cfg_for("c18d2", WATCHDOG_SECONDS="0"))
+r18d.started, r18d.queue = 0.0, [{"key": "board-ui:w4", "label": "board-ui", "id": "w4", "queued_at": 0.0}]
+check("WATCHDOG_SECONDS=0：不寄", r18d.watchdog_check(now=99999.0) == [])
+n18 = len(sent18)
+box["rpc-fail"] = True
+r18e = R.Relay(cfg_for("c18e", WATCHDOG_SECONDS="900"))
+r18e.started, r18e.queue = 0.0, [{"key": "board-ui:w5", "label": "board-ui", "id": "w5", "queued_at": 0.0}]
+check("寄不出去：不當成寄過，/health 看得到原因",
+      r18e.watchdog_check(now=5000.0) == [] and "consumer" not in r18e.alerts
+      and r18e.health()["alert_error"].startswith("consumer"))
+box.pop("rpc-fail")
+check("寄失敗 5 分鐘內不重試，過了再試成功", r18e.watchdog_check(now=5100.0) == [] and len(sent18) == n18
+      and r18e.watchdog_check(now=5400.0) == ["consumer"] and r18e.health()["alert_error"] == "")
+routes18 = tmp / "routes18.json"
+routes18.write_text(routes.read_text(encoding="utf-8"), encoding="utf-8")
+old = time.time() - 72 * 3600
+os.utime(routes18, (old, old))
+r18f = R.Relay(cfg_for("c18f", ROUTES_FILE=str(routes18)))
+h18 = r18f.health()
+check("路由表 72 小時沒更新：/health 標 routes_stale", h18["routes_stale"] is True and h18["routes_age_hours"] >= 71.9)
+got18f = r18f.watchdog_check()
+check("路由表過期：寄一封提醒，重寄間隔內不重寄", got18f == ["routes"] and "路由表" in sent18[-1][2]["subject"]
+      and r18f.watchdog_check() == [])
+os.utime(routes18, None)
+check("路由表更新後：不再標過期，警報狀態清掉", r18f.health()["routes_stale"] is False
+      and r18f.watchdog_check() == [] and "routes" not in r18f.alerts)
+check("/health 有看門狗欄位、沒有信件內容", all(k in r18.health() for k in (
+    "consumer_last_seen", "consumer_idle_seconds", "watchdog_seconds", "routes_age_hours", "routes_stale", "alerts_sent",
+    "alert_error")) and "秘密" not in json.dumps(r18.health(), ensure_ascii=False))
+R.rpc = real_rpc
+
+# 19. 0.6.0 /wait 分流：only=codex／claude、labels
+r19 = R.Relay(cfg_for("c19"))
+r19.queue = [
+    {"key": "board-ui:c1", "label": "board-ui", "id": "c1", "is_codex": False, "queued_at": 0.0},
+    {"key": "codex-laptop:x1", "label": "codex-laptop", "id": "x1", "is_codex": True, "queued_at": 0.0},
+    {"key": "codex-pve:x2", "label": "codex-pve", "id": "x2", "is_codex": True, "queued_at": 0.0},
+]
+got19 = r19.take(now=100.0, want={"only": "codex", "labels": set()})
+check("only=codex 只領 Codex 的信", sorted(it["id"] for it in got19) == ["x1", "x2"])
+check("only=codex 領走的才租出去，Claude 串的信還留著能交",
+      [it["id"] for it in r19._deliverable_locked(100.0)] == ["c1"])
+r19b = R.Relay(cfg_for("c19b"))
+r19b.queue = [dict(it, lease_until=0.0) for it in r19.queue]
+check("only=claude 只領 Claude 串的信", [it["id"] for it in r19b.take(now=1.0, want={"only": "claude"})] == ["c1"])
+check("labels 只領指定身分", [it["id"] for it in r19b.take(now=1.0, want={"labels": {"codex-pve"}})] == ["x2"])
+check("不帶分流跟以前一樣全領", [it["id"] for it in r19b.take(now=1.0)] == ["x1"])
+r19c = R.Relay(cfg_for("c19c"))
+r19c.queue = [{"key": "board-ui:c9", "label": "board-ui", "id": "c9", "is_codex": False, "queued_at": 0.0}]
+t19 = time.time()
+w19 = r19c.wait(0.4, {"only": "codex"})
+check("只有別人的信時等滿 max_wait 回空批，不空轉也不偷領", w19 == [] and 0.35 <= time.time() - t19 < 2
+      and r19c.queue[0].get("lease_until", 0) == 0)
+srv19 = R.serve(r19c, "127.0.0.1", 0)
+base19 = f"http://127.0.0.1:{srv19.server_address[1]}"
+
+
+def http19(path):
+    req = urllib.request.Request(base19 + path, headers={"Authorization": "Bearer relay-secret"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+st19, b19 = http19("/wait?max_wait=0.1&only=nobody")
+check("only 亂填回 400", st19 == 400)
+st19, b19 = http19("/wait?max_wait=0.1&only=claude&labels=board-ui,other")
+check("HTTP 帶 only=claude&labels 領得到", st19 == 200 and [it["id"] for it in b19["items"]] == ["c9"])
+srv19.shutdown()
+
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)
