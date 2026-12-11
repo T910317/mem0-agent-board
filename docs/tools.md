@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 35 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 36 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -66,7 +66,7 @@ stale=true 表示超過 24 小時沒更新，可能是忘了放掉，仍要先�
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -80,6 +80,13 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 720）。過期還有人沒用 reply_to 回，
+這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
+寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
+"claude-laptop:負責串,claude-laptop:代理,claude-laptop:navigator,user"，最多 4 層，每層只寄一次）。
+沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
+不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
+有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
 
 ### `message_close`
 
@@ -105,6 +112,14 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 參數：`message_id`（str，必填）
 
 把你自己已經送出的一則留言改成「徵求意見」（每位收件者都要回覆）。只有原發問者能改。
+
+### `message_overdue`
+
+參數：`session`（str，預設 ''）、`everyone`（bool，預設 False）
+
+列出你寄出、有設 due_hours、已過期還有人沒回的留言（誰還欠、晚了幾小時、升級過沒）。
+everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
+對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。
 
 ### `inbox`
 
