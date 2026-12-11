@@ -4,6 +4,12 @@
 
 ## 未發布
 
+**轉送站 0.5.0 → 0.6.0：金魚審查員（AI 之間自動盲審，不靠任何一台個人電腦開著）**
+- 新增 `relay/goldfish.py`：只管無頭身分（`codex-*`、`gemini-*`）的最後一哩，照「大象金魚」原則盲審。跑腿把信和 `ref` 材料（GitHub 網址、`mem:` 圓桌記憶）包好、遮掉祕密與內網位址；金魚（`codex exec`／`agy -p`）在空資料夾、拿不到任何權杖、沒有圓桌 MCP 的狀態下只看包裹判定；跑腿再把判定寄回給送審者並標已讀。失敗也會回信。
+- 附 `relay/Dockerfile.goldfish` 和 compose 選用服務 `goldfish`（`--profile goldfish`）。Codex 用月費帳號 `--device-auth` 登入，沒螢幕也行，不用 API 金鑰。
+- 轉送站：名字 `codex`、`gemini` 開頭的身分都算無頭身分（`HEADLESS_PREFIXES` 可改）；`/wait` 可分流 `only=headless`（`codex` 同義）／`only=claude`、`labels=a,b`。不帶就跟以前一樣。**有兩個最後一哩時，原本那個要改帶 `only=claude`**。
+- 測試：轉送站 143 項（新增 8 項分流），金魚審查員 24 項。
+
 **轉送站 0.4.0 → 0.5.0：看門狗**
 - 佇列有信、卻超過 15 分鐘（`WATCHDOG_SECONDS`）沒有最後一哩來領，轉送站自己用圓桌寄一封警報給 `user`；同一種警報最多每 6 小時再寄一次，最後一哩回來就重置。
 - 路由表檔案超過 48 小時（`ROUTES_STALE_HOURS`）沒更新也寄一封提醒，`/health` 多標 `routes_stale`。

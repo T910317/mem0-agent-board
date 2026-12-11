@@ -599,6 +599,47 @@ check("/health 有看門狗欄位、沒有信件內容", all(k in r18.health() f
     "alert_error")) and "秘密" not in json.dumps(r18.health(), ensure_ascii=False))
 R.rpc = real_rpc
 
+# 19. 0.6.0 /wait 分流：only=codex／claude、labels
+r19 = R.Relay(cfg_for("c19"))
+r19.queue = [
+    {"key": "board-ui:c1", "label": "board-ui", "id": "c1", "is_codex": False, "queued_at": 0.0},
+    {"key": "codex-laptop:x1", "label": "codex-laptop", "id": "x1", "is_codex": True, "queued_at": 0.0},
+    {"key": "codex-pve:x2", "label": "codex-pve", "id": "x2", "is_codex": True, "queued_at": 0.0},
+]
+got19 = r19.take(now=100.0, want={"only": "codex", "labels": set()})
+check("only=codex 只領 Codex 的信", sorted(it["id"] for it in got19) == ["x1", "x2"])
+check("only=codex 領走的才租出去，Claude 串的信還留著能交",
+      [it["id"] for it in r19._deliverable_locked(100.0)] == ["c1"])
+r19b = R.Relay(cfg_for("c19b"))
+r19b.queue = [dict(it, lease_until=0.0) for it in r19.queue]
+check("only=claude 只領 Claude 串的信", [it["id"] for it in r19b.take(now=1.0, want={"only": "claude"})] == ["c1"])
+check("labels 只領指定身分", [it["id"] for it in r19b.take(now=1.0, want={"labels": {"codex-pve"}})] == ["x2"])
+check("不帶分流跟以前一樣全領", [it["id"] for it in r19b.take(now=1.0)] == ["x1"])
+r19c = R.Relay(cfg_for("c19c"))
+r19c.queue = [{"key": "board-ui:c9", "label": "board-ui", "id": "c9", "is_codex": False, "queued_at": 0.0}]
+t19 = time.time()
+w19 = r19c.wait(0.4, {"only": "codex"})
+check("只有別人的信時等滿 max_wait 回空批，不空轉也不偷領", w19 == [] and 0.35 <= time.time() - t19 < 2
+      and r19c.queue[0].get("lease_until", 0) == 0)
+srv19 = R.serve(r19c, "127.0.0.1", 0)
+base19 = f"http://127.0.0.1:{srv19.server_address[1]}"
+
+
+def http19(path):
+    req = urllib.request.Request(base19 + path, headers={"Authorization": "Bearer relay-secret"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+st19, b19 = http19("/wait?max_wait=0.1&only=nobody")
+check("only 亂填回 400", st19 == 400)
+st19, b19 = http19("/wait?max_wait=0.1&only=claude&labels=board-ui,other")
+check("HTTP 帶 only=claude&labels 領得到", st19 == 200 and [it["id"] for it in b19["items"]] == ["c9"])
+srv19.shutdown()
+
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)
