@@ -43,8 +43,9 @@ HTTP（只給內網，不要對外開；路徑前面可以多一層反向代理�
   GET  /wait?max_wait=50    長輪詢：有信就回一批，最多等 max_wait 秒（上限 50）回空批
   POST /ack  {"keys":[...]} 最後一哩回報已送達，從佇列移除
   GET  /stalled             「暫時還沒解決」的信：標籤、信編號、主旨、寄件人、叫了幾次、歸進來的時間（要權杖）
-  GET  /health              不用權杖：佇列長度、看哪些標籤、寬限期裡等著的封數、暫時還沒解決的封數、上次輪詢時間；不含信件內容
-  權杖放 Authorization: Bearer … 或 ?token=…
+  GET  /health              不用權杖：只回 ok、版號、佇列長度、寬限期裡等著的封數、暫時還沒解決的封數、上次輪詢時間；
+                            帶權杖才多回標籤、租出去的數量、設定與上次錯誤的類別；都不含信件內容
+  權杖只收 Authorization: Bearer …（1.0.0 起不再收網址上的 ?token=）
 """
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ try:
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "0.4.0"
+VERSION = "1.0.0"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
@@ -598,7 +599,8 @@ class Handler(BaseHTTPRequestHandler):
         return name, urllib.parse.parse_qs(u.query)
 
     def _authed(self, q) -> bool:
-        tok = (q.get("token") or [""])[0]
+        # 1.0.0（圓桌 3.0.0）起只收 Authorization: Bearer；網址上的 ?token= 一律不算（會被代理、存取紀錄記下來，V4.3 審查 C15）
+        tok = ""
         auth = self.headers.get("Authorization") or ""
         if auth.lower().startswith("bearer "):
             tok = auth[7:].strip()
@@ -608,7 +610,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         name, q = self._route()
         if name == "health":
-            return self._send(200, self.server.relay.health())
+            h = self.server.relay.health()
+            if self._authed(q):
+                return self._send(200, h)
+            # 不帶權杖只回活著沒和幾個數字；標籤（串名、身分名）和錯誤類別要帶權杖（跟圓桌的 /health 同一個做法）
+            return self._send(200, {k: h[k] for k in ("ok", "version", "queued", "pending", "stalled", "last_poll")})
         if name not in ("wait", "stalled"):
             return self._send(404, {"ok": False, "error": "沒有這個路徑"})
         if not self._authed(q):

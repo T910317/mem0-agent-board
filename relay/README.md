@@ -91,7 +91,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 ## 端點（只給內網）
 
-權杖放 `Authorization: Bearer …`（或 `?token=…`）。
+權杖只收 `Authorization: Bearer …`。**1.0.0 起不再收網址上的 `?token=…`**（網址會被反向代理、存取紀錄記下來）；最後一哩如果還用網址帶權杖，升級後會一律 401，要改成放標頭。
 
 - `GET /wait?max_wait=50`：長輪詢。有信就回 `{"ok":true,"items":[…]}`，等滿 `max_wait`（上限 50 秒）沒信回空的 `items`。
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
@@ -101,9 +101,9 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
-- `GET /health`（不用權杖）：`queued`、`leased`、`queued_labels`、`pending`（寬限期裡等著的封數）、`stalled`（暫時還沒解決的封數）、
-  `stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、`reping_seconds`、`last_poll`、`last_error`、`pid`、`version`。
-  沒有信件內容。
+- `GET /health`：不帶權杖只回 `ok`、`version`、`queued`、`pending`（寬限期裡等著的封數）、`stalled`（暫時還沒解決的封數）、`last_poll`。
+  帶權杖（同 `RELAY_TOKEN`）才多回 `leased`、`queued_labels`、`stalled_labels`、`polls`、`poll_seconds`、`grace_seconds`、`max_pings`、
+  `reping_seconds`、`last_error`、`pid`（1.0.0 起；之前不帶權杖也全回，串名會露出去）。都沒有信件內容。
 
 ## 最後一哩要做什麼
 
@@ -118,7 +118,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 ## 安全須知
 
-- 三把權杖都放環境變數或 `.env`，程式不印、不寫檔。`/health` 不用權杖但只有數量，沒有信件內容。
+- 三把權杖都放環境變數或 `.env`，程式不印、不寫檔。`/health` 不帶權杖只有幾個數量，標籤和設定要帶權杖；都沒有信件內容。
 - 不要把 8891 開到網際網路：`/wait` 回的內容就是信件本文。
 - 轉送站用的身分權杖看得到那個身分所有串的信，權杖請跟那個身分一樣小心保管。
 
