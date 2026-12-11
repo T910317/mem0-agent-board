@@ -182,7 +182,7 @@ check("收件人回覆後 inbox 不再列", a not in [x["id"] for x in as_("code
 b = sid(as_("claude-laptop").message_send("codex", "選哪個方案", ask_opinion=True, due_hours=1))
 age(b, 2)
 owed = as_("claude-laptop").message_overdue()[0]["owed"]
-check("徵求意見逾期列出全部沒回的（含沒連線）", set(owed) == new._members("codex"))
+check("群組徵求意見：只算活躍沒回的，沒連線的不擋", owed == ["codex-laptop"])
 check("沒有升級對象就只標逾期不寄", new._escalate_overdue() == [])
 
 # ---- 結案就消失 ----
@@ -250,9 +250,9 @@ check("環境變數第 2 層", q in new._escalate_overdue() and esc_for(q) == ["
 new.ESCALATE_TO = ""
 
 # ---- 封存不吃掉有期限還沒結案的信 ----
-check("有期限沒結案不封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW) is False)
+check("有期限沒結案不封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW, new._list_all()) is False)
 as_("claude-laptop").message_close(q, "收掉")
-check("結案後照常封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW) is True)
+check("結案後照常封存", new._archive_due_one(dict(get(q), created_at=_ts(30)), NOW, new._list_all()) is True)
 
 # ---- 測試信不升級 ----
 e = sid(as_("claude-laptop").message_send("codex-laptop", "上線測試", needs_action=True, due_hours=1, project="inbox-test-1", escalate_to="user"))
@@ -283,6 +283,55 @@ STORE.append({"id": str(uuid.uuid4()), "memory": "[狀態] x", "agent_id": "clau
 g = sid(as_("claude-laptop").message_send("codex-laptop", "照專案卡升級", needs_action=True, due_hours=1, project="chainproj"))
 age(g, 2)
 check("沒填 escalate_to 用專案卡的鏈", new._escalate_overdue() == [g] and STORE[-1]["metadata"]["to"] == "hermes-gamma")
+
+# ---- 第二輪金魚審 ----
+# 點名寄給沒連線的人（像失聯的對帳對象）的徵求意見：照樣算欠
+o = sid(as_("claude-laptop").message_send("hermes-beta", "點名問失聯的人", ask_opinion=True, due_hours=1))
+age(o, 2)
+check("點名寄給沒連線的人：算欠", [x["owed"] for x in as_("claude-laptop").message_overdue() if x["id"] == o] == [["hermes-beta"]])
+as_("claude-laptop").message_close(o, "測完")
+
+# 鏈上寫群組，成員代回就算解決
+g2 = sid(as_("claude-laptop").message_send("hermes-beta", "鏈寫群組", needs_action=True, due_hours=1, escalate_to="codex,user"))
+age(g2, 2)
+check("群組層：先寄 codex", g2 in new._escalate_overdue() and esc_for(g2) == ["codex"])
+as_("codex-pc").message_send("claude-laptop", "群組成員代回", reply_to=g2)
+check("群組成員代回就解決", not any(x["id"] == g2 for x in as_("claude-laptop").message_overdue()))
+new._escalate_overdue()
+check("解決後升級信自動結案", all(m["metadata"].get("closed_by") for m in STORE if m["metadata"].get("escalation_of") == g2)
+      and any(m["metadata"].get("escalation_of") == g2 for m in STORE))
+check("原信記 escalation_done", bool(get(g2)["metadata"].get("escalation_done")))
+
+# 鏈上寫「身分:串名」：同身分別串回不算
+g3 = sid(as_("codex-pc").message_send("hermes-beta", "鏈寫串地址", needs_action=True, due_hours=1, escalate_to="claude-laptop:navigator,user"))
+age(g3, 2)
+check("串地址層：先寄 navigator", g3 in new._escalate_overdue() and esc_for(g3) == ["claude-laptop:navigator"])
+as_("claude-laptop").message_send("codex-pc", "無關的串亂回", reply_to=g3, session="random")
+check("同身分別串回不算那層解決", any(x["id"] == g3 for x in as_("codex-pc").message_overdue()))
+as_("claude-laptop").message_send("codex-pc", "主控回了", reply_to=g3, session="navigator")
+check("那一串回了才算", not any(x["id"] == g3 for x in as_("codex-pc").message_overdue()))
+
+# 收件人回的是寄件人的追問，也算回了原信
+g4 = sid(as_("claude-laptop").message_send("codex-laptop", "回追問測試", needs_action=True, due_hours=1))
+age(g4, 2)
+fu = sid(as_("claude-laptop").message_send("codex-laptop", "還在嗎", reply_to=g4))
+check("只有追問還算逾期", any(x["id"] == g4 for x in as_("claude-laptop").message_overdue()))
+as_("codex-laptop").message_send("claude-laptop", "在，做完了", reply_to=fu)
+check("回追問也算回了原信", not any(x["id"] == g4 for x in as_("claude-laptop").message_overdue()))
+
+# 鏈不能有自己這一串
+check("鏈有自己這一串擋下", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "自己串", needs_action=True, due_hours=1,
+                                                                    session="boss", escalate_to="claude-laptop:boss")))
+check("同身分別串可以當鏈", sid(as_("claude-laptop").message_send("codex-laptop", "別串當鏈", needs_action=True, due_hours=1,
+                                                                    session="boss", escalate_to="claude-laptop:navigator")) is not None)
+
+# 第一次升級時把鏈固定在信上
+STORE.append({"id": str(uuid.uuid4()), "memory": "[狀態] y", "agent_id": "claude-laptop", "created_at": _ts(0.1), "updated_at": _ts(0.1),
+              "metadata": {"type": "status", "project": "freeze", "escalate_chain": "codex-pc,user"}})
+fz = sid(as_("claude-laptop").message_send("codex-laptop", "鏈固定", needs_action=True, due_hours=1, project="freeze"))
+age(fz, 2)
+new._escalate_overdue()
+check("第一次升級後鏈寫在信上", get(fz)["metadata"].get("escalate_to") == "codex-pc,user")
 
 print(f"\n{'全部通過' if not fails else '失敗：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)
