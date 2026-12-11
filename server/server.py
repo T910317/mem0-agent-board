@@ -1192,7 +1192,7 @@ def message_ask_opinion(message_id: str) -> dict:
 # 寄信時給 due_hours：metadata 多 due_at（UTC ISO）與可選的 escalate_to。過期後還有收件人沒用 reply_to 回，就算逾期：
 # 收件人 inbox 持續列出、寄件人 message_overdue 看得到；背景每 ESCALATE_MINUTES 分鐘掃一次，逾期的寄一封彙整給
 # escalate_to（或環境變數 ESCALATE_TO），寫回 escalated_at／escalated_id，同一則只升級一次。沒設期限的信完全不受影響。
-DUE_MAX_HOURS = 168  # 一週；4 層走完最多 4 週，不會撞上 14 天封存（有期限且沒結案的信也不封存）
+DUE_MAX_HOURS = 168  # 一週；有期限、沒結案、還有人欠的信不封存（見 _archive_due_one），所以走完 4 層也不會被封存吃掉
 ESCALATE_CHAIN_MAX = 4
 ESCALATE_EXCERPT = 300  # 升級信附原信內文前幾字
 ESCALATE_TO = (os.environ.get("ESCALATE_TO") or "").strip().lower()  # 逗號分隔就是多層，寫法同 escalate_to
@@ -1436,6 +1436,7 @@ def _escalate_overdue(now=None) -> list:
                 nmd = dict(cur.get("metadata") or {})
                 if not nmd.get("escalate_to"):  # 第一次升級時把當下的鏈固定在信上，之後改專案卡或環境變數不會錯位
                     nmd["escalate_to"] = ",".join(chain)
+                nmd["escalation_done"] = ""  # 結案又取消後再升級：之後解決時要重新收這批升級信
                 nmd.update(escalate_level=str(level + 1), escalated_at=now.isoformat(timespec="seconds"), escalated_id=sent_id,
                            escalated_to=target if not err else f"{target}（寄不出：{err}）")
                 _st_update(m.get("id"), cur.get("memory") or "", nmd)
@@ -1450,13 +1451,17 @@ def _close_escalations(m: dict, items: list) -> None:
     """原信不再逾期（有人回了或結案）：把伺服器代寄、還開著的升級信以原寄件人名義結案，原信記 escalation_done。"""
     md = m.get("metadata") or {}
     by = md.get("from") + (f":{md['from_session']}" if md.get("from_session") else "")
+    ok = True
     for x in items:
         xm = x.get("metadata") or {}
         if xm.get("escalation_of") == m.get("id") and not _closed(x):
             try:
                 _close(by, x.get("id"), "原信已有人回覆或已結案，這封升級信自動收掉")
             except Exception as e:
+                ok = False
                 print(f"[逾期升級] 收掉升級信 {x.get('id')} 失敗：{e}", flush=True)
+    if not ok:
+        return  # 有一封沒收掉：先不記 escalation_done，下一輪再試
     try:
         with _write_lock:
             cur = _find_message(m.get("id"))
@@ -2699,7 +2704,8 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
         return False
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
-    if (m.get("metadata") or {}).get("due_at") and not _closed(m) and items is not None and _owed(m, items):
+    if (m.get("metadata") or {}).get("due_at") and not _closed(m) and items is not None and _owed(m, items) \
+            and not _chain_resolved(m, items):
         return False  # 有期限、沒結案、還有人欠回覆：逾期追蹤要看得到（回齊了就照常封存）
     return True
 
