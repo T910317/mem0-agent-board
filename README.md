@@ -33,10 +33,10 @@
 
 ## 數字一覽
 
-> **這是 3.0.0-beta.1 預覽分支，不是正式版。** 要穩定使用請用 `main`（2.2.0）。
+> **`main` 目前是 3.0.0-beta.1 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
 > 已含：內部新底版（新增 `server/diagnostics.py` 選配耗時診斷、`server/http_pool.py` 共用連線池、`server/op_ledger.py` 重送防重帳本）與補強後的測試。
 > 還沒合入：讀取紀錄批次化、派工只送一次、撤回紀錄、經驗補充、審查修訂、人格權限、編號改版、密碼攔截、相依套件釘版（容器檔在公開版是手寫的，這次沒更新）。
-> 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的測試還沒在 Linux 全套跑過。
+> 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的伺服器測試與安全測試已在 Linux 全套跑過（Postgres 兩支沒接資料庫的部分略過）。
 
 ![版本](https://img.shields.io/badge/版本-3.0.0--beta.1-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-35-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
@@ -361,5 +361,7 @@ docker compose up -d              # 啟動
 - 個人、研究、學校、非營利：免費使用、修改、散布。
 - 使用或散布時要保留 `LICENSE` 裡的 `Required Notice:` 版權標示。
 - 商業用途請先取得作者授權。
+
+想送 PR 請先看 [CONTRIBUTING.md](CONTRIBUTING.md)（草稿，條款待作者確認）。資料放在哪裡、安裝和執行時會連到哪些外部網址，見 [docs/privacy.md](docs/privacy.md)。
 
 內含的第三方元件照各自授權：Mem0（Apache-2.0，建置時從官方原始碼下載）、llama.cpp（MIT）、pgvector（PostgreSQL License）、Qwen3-Embedding（Apache-2.0，第一次啟動時從 Hugging Face 下載）、psycopg（LGPL-3.0，建置時從 PyPI 安裝、未修改，可自行替換版本）。
