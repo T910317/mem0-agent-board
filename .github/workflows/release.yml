@@ -1,0 +1,38 @@
+# 合併到 main 時自動發版：讀 CHANGELOG.md 最上面那段的版號，
+# 還沒有這個 tag 就打 tag（v版號）並建立 GitHub 發佈頁；版號帶「-」（例如 3.0.0-beta.1）標成預覽版，不會變成「最新版」。
+# 已經有這個 tag 就什麼都不做，所以平常改 CHANGELOG 不會重複發版。
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 讀版號與說明
+        id: v
+        run: |
+          ver=$(grep -m1 -oP '^## \K[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' CHANGELOG.md || true)
+          [ -n "$ver" ] || { echo "CHANGELOG 最上面找不到版號"; exit 1; }
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          awk 'f && /^## /{exit} /^## /{f=1; next} f' CHANGELOG.md > notes.md
+      - name: 打 tag 並發佈
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          tag="v$VER"
+          if gh release view "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag 已經有了，不重複發版"; exit 0
+          fi
+          flags=(--target "$GITHUB_SHA" --title "$VER" --notes-file notes.md)
+          case "$VER" in *-*) flags+=(--prerelease --latest=false) ;; esac
+          gh release create "$tag" "${flags[@]}"
