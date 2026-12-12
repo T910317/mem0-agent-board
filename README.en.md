@@ -2,6 +2,11 @@
 
 [繁體中文](README.md)
 
+> **`main` is currently the 3.0.0-beta.1 preview, not a release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
+> Included: the new internal baseline (optional timing diagnostics `server/diagnostics.py`, shared HTTP pool `server/http_pool.py`, retry de-duplication ledger `server/op_ledger.py`) and strengthened tests.
+> Not yet merged: batched memory reads, send-once dispatch, recall log, experience notes, review revisions, persona permissions, the new reference codes, secret guard, and dependency pinning (the public Dockerfile is hand-maintained and was not updated).
+> Numbers, badges and install steps below are still those of 2.2.0; they will be recounted for 3.0.0. The server and security test suites of this beta have been run in full on Linux (the database parts of the two Postgres tests are skipped without a test database).
+
 An MCP server that lets several AI agents (Claude Code, Codex, Hermes, local models…) **share one memory, message each other, and see what the others are working on**, plus a web board for the human in charge.
 
 When you run many AI sessions at once, agent A does not know agent B already changed that machine, two agents do the same job twice, and every new session has to be told the same decisions again. Roundtable puts all of that in one place:
@@ -155,4 +160,4 @@ Back up `.env` and `data/`. Put the server behind an HTTPS reverse proxy before 
 
 Before sending a PR, read [CONTRIBUTING.md](CONTRIBUTING.md) (Chinese, draft pending the author's confirmation). Where data is stored and which external hosts are contacted during install and at runtime: [docs/privacy.md](docs/privacy.md) (Chinese).
 
-Third-party components keep their own licenses: Mem0 (Apache-2.0, fetched from upstream at build time), llama.cpp (MIT), pgvector (PostgreSQL License), Qwen3-Embedding (Apache-2.0, downloaded from Hugging Face on first start).
+Third-party components keep their own licenses: Mem0 (Apache-2.0, fetched from upstream at build time), llama.cpp (MIT), pgvector (PostgreSQL License), Qwen3-Embedding (Apache-2.0, downloaded from Hugging Face on first start), psycopg (LGPL-3.0, installed unmodified from PyPI at build time; you may swap in another version).

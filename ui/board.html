@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.22.3"><meta name="board-revision" content="2"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.24.20"><meta name="board-revision" content="3"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -98,6 +98,7 @@ textarea{width:100%;border:0;background:none;resize:none;outline:none;min-height
 #projLabel b{color:var(--ac);font-weight:700}#pcMenu .pgx{display:block;font-size:12px;color:var(--mut);font-weight:400;white-space:normal;max-width:240px;line-height:1.45;margin-top:2px}#pcWarn{display:none;padding:4px 8px 2px;max-width:280px}#pcMenu.warn>button{display:none}#pcMenu.warn #pcWarn{display:block}#pcWarn p{margin:0 4px 8px;font-size:13px;line-height:1.55;color:var(--tx);white-space:normal}#pcWarn p b{color:var(--c-ping)}#pcWarn .wb{display:flex;gap:6px}#pcMenu #pcWarn button{width:auto;flex:1;text-align:center;border:1px solid var(--bd)}#pcMenu #pcWarnNo{font-weight:600}
 #pcMenu .mh{padding:4px 12px 6px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--bd);margin-bottom:4px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #pcTip{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:30;background:var(--tx);color:var(--card);padding:6px 14px;border-radius:8px;font-size:13px;pointer-events:none}
+@media (pointer:coarse){.pc{-webkit-user-select:none;user-select:none}.pc input,.pc textarea,.pc [contenteditable]{-webkit-user-select:text;user-select:text}}
 .pc{-webkit-touch-callout:none;background:var(--card);border:1px solid var(--bd);border-radius:8px;margin-bottom:8px;font-size:13.5px;transition:border-color .15s,box-shadow .15s}
 .pc:hover{border-color:color-mix(in srgb,var(--mut) 45%,var(--bd))}.pc.done{opacity:.6}
 .pch{padding:9px 11px 8px;cursor:pointer}
@@ -145,7 +146,7 @@ textarea{width:100%;border:0;background:none;resize:none;outline:none;min-height
 .cl b{font-family:ui-monospace,Consolas,monospace;font-size:14.5px}.cl .cs{color:var(--mut);overflow-wrap:anywhere;margin-top:2px}
 .seg{display:inline-flex;border:1px solid var(--bd);border-radius:8px;overflow:hidden}.seg a{padding:4px 12px;color:var(--mut);text-decoration:none;font-size:13.5px;background:var(--card)}
 .seg a.on{background:var(--ac);color:var(--on-ac);font-weight:700}.seg a small{font-weight:500;opacity:.8;margin-left:4px;font-variant-numeric:tabular-nums}.seg a.diff:not(.on){color:var(--ac);font-weight:700}
-.live{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mut);white-space:nowrap}.live i{width:10px;height:10px;border-radius:50%;background:#9aa3b2}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mut);white-space:nowrap}.live[hidden]{display:none}.live i{width:10px;height:10px;border-radius:50%;background:#9aa3b2}
 .live.ok i{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.25)}.live.warn i{background:#eab308}.live.bad i{background:#ef4444;box-shadow:0 0 0 3px rgba(239,68,68,.25)}
 .ch .on-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;margin-left:auto;flex:none}
 /* 2.15.0 左側頻道跟額度頁目錄同一套：卡片裡的項目左對齊、選中的淡藍底加左邊藍線、長名稱不斷行 */
@@ -296,7 +297,8 @@ button[aria-busy=true]{opacity:.65;cursor:progress}
 :root[data-theme="dark"]{--on-ac:#0b1020}:root[data-theme="light"]{--on-ac:#fff}
 /* 2.16.5 版號收進「版本紀錄」：版本列平常只留小灰「正式版／預覽版」，版號和內部碼在版本紀錄視窗（或滑過「版本紀錄」）才看得到 */
 .releasebar [data-ui-version],.releasebar [data-ui-rev]{display:none}
-.releasebar [data-release-which],.releasebar .rbwhich{font-weight:400;font-size:12.5px;color:var(--mut)}
+.releasebar [data-release-which],.releasebar .vsw2{border-color:var(--ac);color:var(--ac);font-weight:600}.releasebar .rbk{border-color:var(--hot);color:var(--hot)}.releasebar .rbk:disabled{opacity:.5;cursor:default}
+.releasebar .rbwhich{font-weight:400;font-size:12.5px;color:var(--mut)}
 .rbcur{margin:0 0 10px;font-size:13px;color:var(--mut)}
 .releasebar [data-open-versions],.releasebar a[href$="/versions"]{display:inline-flex;align-items:center;min-height:28px}
 html{scroll-behavior:smooth}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
@@ -368,7 +370,7 @@ const pageName=()=>{const m=/^\/board(?:\/preview)?(?:\/([a-z]+))?/.exec(locatio
 const ver=()=>meta('version').replace(/-rc\.\d+$/,''),build=()=>{const m=document.querySelector('meta[name="ui-build"]');return m?m.content:''};
 /* 版號：v2.15.0 · 內部 <git 短碼> / rev <內部流水號> */
 const tail=()=>{const b=build(),r=meta('revision');return b||r?' · 內部 '+(b||'—')+(r?' / rev '+r:''):''};
-const label=el=>{const t=el.textContent;if(!/^v\d/.test(t)||t.includes('內部'))return;el.textContent=t+tail()};
+const label=el=>{const t=el.textContent;if(!/^v\d/.test(t))return;const x=tail().replace(/^ · /,'');if(x&&el.title!==x)el.title=x};
 const watch=()=>document.querySelectorAll('[data-ui-version]').forEach(el=>{label(el);new MutationObserver(()=>label(el)).observe(el,{childList:true,characterData:true,subtree:true})});
 /* 左側目錄：目前捲到哪一段就把那一項標亮（只在捲動時算，用 requestAnimationFrame 合併） */
 const spy=()=>{const links=[...document.querySelectorAll('.side .jump a[href^="#"]')];if(!links.length)return;const tg=links.map(a=>document.querySelector(a.getAttribute('href')));let raf=0;
@@ -401,7 +403,7 @@ const info=['','── 自動附上 ──','頁面：'+location.pathname+locati
 const body=(d+'\n'+info).slice(0,1000);
 const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done('已送到 Claude（公告欄負責串）');say('已送出，Claude 會處理。','ok');go.hidden=true}
+tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
 catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver()+tail():'')};
@@ -411,11 +413,11 @@ fill();setTimeout(fill,1500);document.querySelectorAll('[data-open-versions]').f
 const ready=()=>{watch();spy();setup();verTip()};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready()})();</script>
 <!-- side-common:end --><div class="pv" id="pvbar" hidden><b id="pvTitle">這是預覽版：正式的公告欄不受影響</b>
-<button type="button" id="rollback" disabled hidden>正式版回滾上一版</button><span id="publishState" role="status"></span></div>
+<button type="button" id="rollback" disabled hidden>回滾正式版</button><span id="publishState" role="status"></span></div>
 <details class="pvnotes" id="pvNotes" hidden open><summary>這次預覽改了什麼 <span id="pvNotesN"></span></summary><div id="pvNotesBody" class="pvb"></div></details>
-<div class="releasebar"><b data-release-which>版本</b><span data-ui-rev></span><span class="rbver" data-ui-version></span><span data-release-state></span><span class="rbwarn" id="rbWarn" hidden></span><button type="button" class="go" id="promote" hidden disabled title="把這個預覽版換成正式版">確認版本中…</button><button type="button" data-open-versions>版本紀錄</button></div><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶；2.17.0 收進版本紀錄視窗，等整頁載入完再接 */document.addEventListener('DOMContentLoaded',()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'看正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 *//* 2.19.0 FRONT-1：自己的版號直接讀 <head> 的 meta，不再把自己這頁又抓一次；另一版用 rtPage 共用那一份 */const sr=(document.querySelector('meta[name="board-revision"]')||{}).content;window.rtPage(other).then(o=>{const orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})});</script>
+<div class="releasebar"><b data-release-which>版本</b><span data-ui-rev></span><span class="rbver" data-ui-version></span><span data-release-state></span><span class="rbwarn" id="rbWarn" hidden></span><button type="button" class="go" id="promote" hidden disabled title="把這個預覽版換成正式版">確認版本中…</button><button type="button" data-open-versions>版本紀錄</button><button type="button" class="vsw2" id="vSwitch2">切到正式版</button><button type="button" class="rbk" id="rbTop" hidden disabled title="正式版退回上一版">回滾正式版</button></div><script>/* 預覽版／正式版切換鈕：跳到同一頁的另一版，網址後面的 ?… 和 #… 照帶；2.17.0 收進版本紀錄視窗，等整頁載入完再接 */document.addEventListener('DOMContentLoaded',()=>{const a=document.getElementById('vSwitch');if(!a)return;const p=location.pathname.replace(/\/+$/,'')||'/board',pv=/^\/board\/preview(\/|$)/.test(p),other=pv?p.replace(/^\/board\/preview/,'/board'):p.replace(/^\/board/,'/board/preview'),to=()=>other+location.search+location.hash;a.textContent=pv?'切到正式版':'看預覽版';a.title=pv?'切到這一頁的正式版':'切到這一頁的預覽版';a.href=to();a.addEventListener('click',()=>{a.href=to()});if(pv){a.hidden=false;return}/* 正式版：預覽跟正式一樣時，預覽頁會自動跳回正式版，按了沒反應，所以先藏起來，有待採用的修改才出現 *//* 2.19.0 FRONT-1：自己的版號直接讀 <head> 的 meta，不再把自己這頁又抓一次；另一版用 rtPage 共用那一份 */const sr=(document.querySelector('meta[name="board-revision"]')||{}).content;window.rtPage(other).then(o=>{const orv=(/<meta name="[a-z]+-revision" content="(\d+)"/.exec(o)||[])[1];a.hidden=!orv||orv===sr})});</script>
 <div class="pending" id="pending" hidden>🆕 <b>有新版本等你看：</b><span id="pendingTx"></span><a class="go" href="/board/preview">去預覽頁看</a><button type="button" data-open-versions>改了什麼</button></div>
-<dialog id="releaseHistory" aria-labelledby="releaseTitle"><button type="button" class="xclose" data-close-versions aria-label="關閉">✕</button><h2 id="releaseTitle" tabindex="-1" autofocus>版本紀錄</h2><div class="rhx"><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions">打開完整的版本紀錄</a><a href="/board/legacy">看最舊版</a></div><div id="releaseBody"><p>讀取中…</p></div><p id="rbStable" hidden>正式版有問題？<button type="button" id="rollbackStable" disabled>回滾上一版</button></p><button type="button" data-close-versions>關閉</button></dialog><dialog id="rbAsk" aria-labelledby="rbAskT"><h2 id="rbAskT"></h2><div id="rbAskB"></div><div id="rbAskW" class="rbaskw" hidden></div><div id="rbAskF" class="rbaskf" hidden></div><label id="rbAskL" class="rbaskl" hidden><input type="checkbox" id="rbAskC"><span id="rbAskLt"></span></label><div class="rbaskbtn"><button type="button" id="rbAskNo">取消</button><button type="button" id="rbAskYes"></button></div></dialog>
+<dialog id="releaseHistory" aria-labelledby="releaseTitle"><button type="button" class="xclose" data-close-versions aria-label="關閉">✕</button><h2 id="releaseTitle" tabindex="-1" autofocus>版本紀錄</h2><div class="rhx"><a class="vswitch" id="vSwitch" hidden></a><a href="/board/preview/versions">打開完整的版本紀錄</a><a href="/board/legacy">看最舊版</a></div><div id="releaseBody"><p>讀取中…</p></div><p id="rbStable" hidden>正式版有問題？<button type="button" id="rollbackStable" disabled>回滾正式版</button></p><button type="button" data-close-versions>關閉</button></dialog><dialog id="rbAsk" aria-labelledby="rbAskT"><h2 id="rbAskT"></h2><div id="rbAskB"></div><div id="rbAskW" class="rbaskw" hidden></div><div id="rbAskF" class="rbaskf" hidden></div><label id="rbAskL" class="rbaskl" hidden><input type="checkbox" id="rbAskC"><span id="rbAskLt"></span></label><div class="rbaskbtn"><button type="button" id="rbAskNo">取消</button><button type="button" id="rbAskYes"></button></div></dialog>
 <script>(()=>{const d=document.getElementById('releaseHistory');document.querySelectorAll('[data-open-versions]').forEach(b=>b.addEventListener('click',()=>{d.showModal();if(window.loadReleaseNotes)window.loadReleaseNotes()}));d.querySelectorAll('[data-close-versions]').forEach(b=>b.addEventListener('click',()=>d.close()));d.addEventListener('click',e=>{const r=d.getBoundingClientRect();if(e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close()})})();</script>
 <div class="sumbar" id="sumbar" role="status"><span class="si" id="sumIcon" aria-hidden="true">…</span><span id="sumTx">讀取中…</span><span class="sacts" id="sumActs"></span></div>
 <div class="app">
@@ -431,29 +433,30 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <section class="main">
 <div class="hd"><h2 id="title"># 全部</h2><span class="cnt" id="cnt"></span>
 <div class="sp"><span class="rfr" id="rfr"><span class="rk">最後更新</span><span class="rt" id="rfrTx">—</span><button type="button" id="rfrBtn" title="立刻重抓留言和白板"><svg viewBox="0 0 16 16" aria-hidden="true"><circle class="rg0" cx="8" cy="8" r="6"/><circle class="rg1" id="rfrRing" cx="8" cy="8" r="6" stroke-dasharray="37.70" stroke-dashoffset="0"/></svg><span>更新</span></button></span>
-<span class="live" id="live" title="連線狀態"><i></i><span id="liveTx">連線中</span></span>
-<button type="button" id="claimsBtn" aria-expanded="false">進度白板</button>
+<span class="live" id="live" title="連線狀態" hidden><i></i><span id="liveTx">連線中</span></span>
+<button type="button" class="toProg" id="toProg">← 專案進度</button><button type="button" id="claimsBtn" aria-expanded="false">白板</button>
 <div class="seg" id="seg" role="tablist" aria-label="切換版本" hidden><a href="/board" id="segStable" role="tab">正式版<small id="verStable"></small></a><a href="/board/preview" id="segPreview" role="tab">預覽版<small id="verPreview"></small></a></div>
 <div class="gearw"><button type="button" id="gearBtn" aria-haspopup="true" aria-expanded="false" aria-controls="gearPop" aria-label="顯示設定" title="顯示設定"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
 <div class="gearpop" id="gearPop" role="group" aria-label="顯示設定" hidden>
 <div><p class="gk"><label for="lim">一次顯示幾則留言</label></p><select id="lim"><option>30</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select></div>
 <div><p class="gk" id="thmK">深淺色</p><div class="thm" role="radiogroup" aria-labelledby="thmK"><button type="button" role="radio" data-thm="">跟系統</button><button type="button" role="radio" data-thm="light">淺色</button><button type="button" role="radio" data-thm="dark">深色</button></div></div>
-<p class="gnote">「已讀」＝收件的 AI 回報已收到（你自己看頁面不算）。事情做完了沒，要看它的回覆。</p>
+<div><p class="gk" id="homeK">打開公告欄先看</p><div class="hm" role="radiogroup" aria-labelledby="homeK"><button type="button" role="radio" data-home="prog">專案進度</button><button type="button" role="radio" data-home="chat">留言區</button></div></div>
+<p class="gnote">已讀＝AI 收到了，不等於做完</p>
 <div class="gacc"><a class="ib" href="/board/preview/login">帳號</a><form method="post" action="/board/preview/logout"><button type="submit" class="ib">登出</button></form><script>(function(f){f&&f.addEventListener('submit',function(){var b=f.querySelector('button');b.setAttribute('aria-busy','true');b.textContent='登出中…'})})(document.currentScript.previousElementSibling)</script></div></div></div></div></div>
 <div class="feed" id="feed" aria-live="polite"></div>
 <div class="comp"><div class="box" id="box">
 <div id="replyBanner" hidden><span id="replyLabel"></span><button type="button" class="ib" id="cancelReply" aria-label="取消引用">取消引用</button></div>
 <div id="projBanner" hidden><span id="projLabel"></span><button type="button" class="ib" id="cancelProj" aria-label="不指定專案">不指定專案</button></div><div class="prev" id="prev"></div>
-<textarea id="txt" rows="2" maxlength="1080" placeholder="輸入留言，Enter 送出、Shift+Enter 換行；可直接貼上或拖曳截圖"></textarea>
+<textarea id="txt" rows="2" maxlength="1080" title="寄給可以選好幾位（打 cc、cd 或名字找），每位各收到一則；在「寄給」按 Tab 會帶入被回覆的人或上次寄的對象。第一行當標題（80 字內），其餘當內文。用你的名義送出。" placeholder="輸入留言，Enter 送出、Shift+Enter 換行；可直接貼上或拖曳截圖"></textarea>
 <div class="row"><div class="tobox" id="toBox"><span class="tol" aria-hidden="true">寄給</span><span id="toChips"></span><input id="toIn" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="toSug" aria-label="寄給：打字找收件人，可以選好幾位" placeholder="打字找人"><ul id="toSug" role="listbox" aria-label="收件人建議" hidden></ul></div>
 <label><input type="checkbox" id="na"> 需要對方動手</label>
 <label title="每位收件者都要回覆，頁面會顯示誰回了誰沒回"><input type="checkbox" id="ask"> 徵求意見</label>
 <button type="button" class="ib" id="pick">📎 圖片</button><input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 <button type="button" class="send" id="send">送出</button></div>
-<div class="hint">寄給可以選好幾位（打 cc、cd 或名字找），每位各收到一則；在「寄給」按 Tab 會帶入被回覆的人或上次寄的對象。第一行會當成標題（80 字內），其餘當內文。以 user 身分送出，所有 AI 都看得到，不要貼密碼或金鑰。</div>
+<div class="hint">第一行當標題。所有 AI 都看得到，不要貼密碼。</div>
 <div class="err" id="err" hidden></div></div></div>
 </section>
-<div id="claimsBack" hidden></div><aside class="claims" id="claims"><button type="button" class="claimsClose" id="claimsClose">✕ 關閉白板</button><section class="wb" aria-label="白板"><h4>🧾 白板（各專案進度）</h4>
+<div id="claimsBack" hidden></div><aside class="claims" id="claims"><button type="button" class="claimsClose" id="claimsClose">✕ 關閉白板</button><section class="wb" aria-label="白板"><h4>🧾 白板<button type="button" class="gtOpen" id="gtOpen">專案進度</button></h4>
 <h5>專案 <span class="cnt" id="stMeta"></span></h5><div class="pfl" id="stFilter" role="group" aria-label="篩選專案"></div><div id="stList"></div>
 <h5>待研究清單 <span class="cnt" id="rsMeta"></span></h5><div id="rsList"></div></section>
 <h4>誰正在動哪台機器 <span class="cnt" id="clMeta"></span></h4><div class="pfl" id="clFilter" role="group" aria-label="篩選認領"></div><div id="claimList"></div></aside><div class="wbgrip" id="wbGrip" role="separator" aria-orientation="vertical" aria-label="拖拉調整白板寬度，雙擊恢復自動" tabindex="0" title="拖拉調整寬度，雙擊恢復自動"></div>
@@ -486,7 +489,7 @@ const vOf=s=>(((s.querySelector('h3')||{}).textContent||'').match(/v\d+\.\d+\.\d
 let relCache=null,relAt=0;
 async function releaseDoc(force){if(force||!relCache||Date.now()-relAt>60e3){relAt=Date.now();relCache=fetch(versionsUrl,{cache:'no-store'}).then(r=>r.ok?r.text():'').catch(()=>'')}const t=await relCache;if(!t)relCache=null;return t?new DOMParser().parseFromString(t,'text/html'):null}
 function releaseBadge(sec){const r=+sec.dataset.rev,b=sec.querySelector('[data-badge]');if(!r||!b||!(revStable||revPreview))return;
-const s=r<=revStable?['on','正式版已包含']:r<=revPreview?['pv','只在預覽版']:['no','未上線'];b.className='badge '+s[0];b.textContent=s[1]}
+const s=r<=revStable?['on','正式版']:r<=revPreview?['pv','預覽版']:['no','還沒上線'];b.className='badge '+s[0];b.textContent=s[1]}
 window.loadReleaseNotes=async()=>{const body=$('releaseBody'),doc=await releaseDoc(),secs=doc?[...doc.querySelectorAll('main > section')]:[];
 if(!secs.length){body.textContent='讀不到版本紀錄，請按下面的連結打開完整頁面。';return}
 body.textContent='';const can=new Set((uiState&&uiState.rollback_to||[]).map(x=>x.rev)),cur=uiState&&uiState.stable_rev;secs.forEach(s=>{const n=document.importNode(s,true),r=+n.dataset.rev;releaseBadge(n);if(r&&r===cur){const h=n.querySelector('h3');if(h)h.after(el('p','rbnow','← 現在的正式版就是這一版'))}else if(can.has(r)){const x=el('button','rbto','回滾到這一版');x.type='button';x.onclick=()=>rollbackTo(r);n.append(x)}body.append(n)})};
@@ -497,7 +500,7 @@ let okAt=0,fails=0,lat=[],latShown='',latAt=0;
 function latText(){if(!lat.length)return '';if(Date.now()-latAt>30000||!latShown){latAt=Date.now();latShown=' · 平均 '+Math.round(lat.reduce((x,y)=>x+y,0)/lat.length)+' ms'}return latShown}
 function live(){const l=$('live'),age=(Date.now()-okAt)/1000;let c='bad',t='斷線';
 if(okAt&&fails===0&&age<30){c='ok';t='已連線'+latText()}else if(okAt&&age<90){c='warn';t='重試中'}
-l.className='live '+c;$('liveTx').textContent=t;l.title=okAt?'上次更新 '+fmtTime(okAt)+(lat.length?'；最近 '+lat.length+' 次：最快 '+Math.round(Math.min(...lat))+' ms、最慢 '+Math.round(Math.max(...lat))+' ms、最後 '+Math.round(lat[lat.length-1])+' ms':''):'還沒連上'}
+l.className='live '+c;l.hidden=c==='ok'||!okAt&&!fails;$('liveTx').textContent=t;l.title=okAt?'上次更新 '+fmtTime(okAt)+(lat.length?'；最近 '+lat.length+' 次：最快 '+Math.round(Math.min(...lat))+' ms、最慢 '+Math.round(Math.max(...lat))+' ms、最後 '+Math.round(lat[lat.length-1])+' ms':''):'還沒連上';$('rfr').title=l.title}
 setInterval(live,5000);
 const LS=k=>{try{return localStorage.getItem('rt.'+k)}catch(e){return null}},SS=(k,v)=>{try{localStorage.setItem('rt.'+k,v)}catch(e){}};
 let ch=LS('ch')||'all',data=null,atts=[],uploading=0,replyTo=null,contextMessage=null,replyPrevTo=null;
@@ -508,7 +511,7 @@ const html=(t,c,h)=>{const e=el(t,c);e.innerHTML=h;return e};// h 由伺服器�
 // 2.19.0 按鈕回饋共用函式（四頁共用段 window.rtUI）：busy(btn,'結案中…') 回傳 done('已結案')；toast(字,'ok'|'bad')；timeoutSig(毫秒)；fetchErr(e) 逾時換人話
 const RTU=window.rtUI||{},busy=RTU.busy||(()=>()=>{}),toast=RTU.toast||(s=>{console.log(s)}),timeoutSig=RTU.timeoutSig||(()=>undefined),fetchErr=RTU.fetchErr||(e=>e&&e.message||String(e));
 // 把一段畫不出來的地方換成一行提示，其他段照出（FRONT-8）；錯誤也記進回報問題會附的清單
-function segBad(id,name,e){console.error('畫「'+name+'」失敗：',e);try{(window.__uiErrs=window.__uiErrs||[]).push('畫「'+name+'」失敗：'+(e&&e.message||e))}catch(x){}const box=$(id);if(!box)return;box.textContent='';box.append(el('div','segbad','這一段讀不出來（'+name+'）：'+(e&&e.message||e)))}
+function segBad(id,name,e){console.error('畫「'+name+'」失敗：',e);try{(window.__uiErrs=window.__uiErrs||[]).push('畫「'+name+'」失敗：'+(e&&e.message||e))}catch(x){}const box=$(id);if(!box)return;box.textContent='';const sb=el('div','segbad','這一段讀不出來，請按「回報問題」');sb.title=name+'：'+(e&&e.message||e);box.append(sb)}
 const seg=(id,name,fn)=>{try{fn()}catch(e){segBad(id,name,e)}};
 const ICO={reply:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5 2.5 7.5l4 4"/><path d="M2.5 7.5h6a4 4 0 0 1 4 4v1"/></svg>',
 up:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 7v7H2.5V7H5Z"/><path d="M5 7.5 8 2c1.2 0 2 .9 2 2v2.5h3a1.5 1.5 0 0 1 1.5 1.7l-.9 5A1.5 1.5 0 0 1 12.1 14H5"/></svg>',
@@ -532,7 +535,7 @@ const seen={},off=new Set();data.messages.forEach(m=>{const t=Date.parse(m.creat
 const sOf=n=>{const t=seen[n]||0,pw=PWR[n];if(pw&&pw.ps==='off')return 'down';if(pw&&pw.ps==='offline')return 'stuck';if(t&&Date.now()-t<30*6e4)return 'on';return pw&&pw.ps==='on'?'on':'unk'};
 const side=[...names].filter(n=>n&&!n.includes(':')).sort().map(n=>[n,sOf(n),Math.round((Date.now()-(seen[n]||0))/6e4/10)]),sg=JSON.stringify(side);
 if(sg!==sideSig){sideSig=sg;box.textContent='';side.forEach(([n,st])=>{const b=el('button','ch'),d=agentDot(n);b.type='button';b.dataset.ch=n;const nt=el('span','t');nt.append(plainName(n));nt.title=plainName(n)+(codeOf(n)?'（'+codeOf(n)+'）':'');const cc=codeOf(n);if(cc)nt.append(el('small','cd',cc));b.append(d,nt);
-const t0=Math.max(seen[n]||0,PWR[n]&&PWR[n].ps==='on'?PWR[n].up:0),why=st==='on'?'開著':st==='down'?'關機（本機連不上，電源是關的）':st==='stuck'?'開著，但連不到':'不明（看不出現在在不在）';
+const t0=Math.max(seen[n]||0,PWR[n]&&PWR[n].ps==='on'?PWR[n].up:0),why=st==='on'?'開著':st==='down'?'關機（本機連不上，電源是關的）':st==='stuck'?'開著，但連不到':'不明';
 b.title=plainName(n)+(codeOf(n)?'（'+codeOf(n)+'）':'')+'・'+why+'・最後出現 '+(t0?fmtTime(t0):'沒看到它的動靜')+'（右鍵或長按可以換頭像）';const o=el('span','sdot s-'+st);o.setAttribute('aria-hidden','true');b.append(o);if(st!=='on')b.append(el('span','sdl s-'+st,st==='down'?'關機':st==='stuck'?'連不到':'不明'));else b.setAttribute('aria-description','開著');
 b.oncontextmenu=e=>{e.preventDefault();avOpen(n,e.clientX,e.clientY,b)};
 b.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const r=b.getBoundingClientRect();avOpen(n,r.left+16,r.bottom,b)}};
@@ -558,7 +561,7 @@ function applyAliases(m,al){if(!m||!al||!Object.keys(al).length)return m;m.from=
 if(m.reply)m.reply.from=aliasAddr(m.reply.from,al);return m}
 function baseOf(a){return (a||'').split(':')[0]}
 // 2.18.0 B04：白話名字，代號降成小灰字。表上沒有的名字照原樣顯示
-const PN={'claude-laptop':'Claude 主機','codex-laptop':'Codex 主機','codex-desk':'Codex DESK 伺服器','codex-max':'本地 Max','codex-mini':'本地 Mini','codex-pc':'Codex PC','hermes-alpha':'Hermes 甲','hermes-beta':'Hermes 乙','hermes-gamma':'Hermes 丙',gemini:'Gemini 雙子星','gemini-b':'Gemini B',user:'你',codex:'Codex（裝置未記錄）',claude:'Claude',hermes:'Hermes'};
+const PN={'claude-laptop':'Claude 主機','codex-laptop':'Codex 主機','codex-desk':'Codex DESK 伺服器','codex-max':'本地 Max','codex-mini':'本地 Mini','codex-pc':'Codex PC','hermes-alpha':'Hermes 甲','hermes-beta':'Hermes 乙','hermes-gamma':'Hermes 丙',gemini:'Gemini 雙子星','gemini-b':'Gemini B',user:'你',codex:'Codex',claude:'Claude',hermes:'Hermes'};
 function plainName(a){a=String(a||'');const i=a.indexOf(':'),b=i<0?a:a.slice(0,i);return PN[b]?PN[b]+(i<0?'':'・'+sessShort(a.slice(i+1))):a}
 function codeOf(a){const b=baseOf(a);return PN[b]&&b!=='user'&&PN[b].toLowerCase()!==b?b:''}
 function nmEl(a,cls){const s=el('span',cls||'nm n-'+agentAv(a).id,plainName(a)),c=codeOf(a);if(c)s.append(el('small','cd',c));return s}
@@ -587,7 +590,7 @@ if(date)return d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()+' '+t;return
 // 伺服器給的「YYYY-MM-DD HH:MM」或「MM-DD HH:MM」（當地時間）轉成同一種寫法
 function fmtStr(s){s=String(s||'').trim();const m=s.match(/^(?:(\d{4})-)?(\d\d)-(\d\d)[ T](\d\d):(\d\d)/);if(!m)return s;const y=+m[1]||new Date().getFullYear(),mk=yy=>Date.parse(yy+'-'+m[2]+'-'+m[3]+'T'+m[4]+':'+m[5]+':00'+window.RT_TZS);let t=mk(y);if(!m[1]&&t>Date.now()+864e5)t=mk(y-1);return isNaN(t)?s:fmtTime(t)}
 // 伺服器只給了「剛剛／N 分鐘前／N 小時前」的地方（認領、研究）：換算成時刻；小時只能估，前面加「約」
-function fmtWhen(s){s=String(s||'').trim();let m;if(s==='剛剛')return fmtTime(Date.now());if(m=s.match(/^(\d+) 分鐘前$/))return fmtTime(Date.now()-m[1]*6e4);if(m=s.match(/^(\d+) 小時前$/))return '約 '+fmtTime(Date.now()-(+m[1]+.5)*36e5);return fmtStr(s)}
+function fmtWhen(s){s=String(s||'').trim();let m;if(s==='剛剛')return fmtTime(Date.now());if(m=s.match(/^(\d+) 分鐘前$/))return fmtTime(Date.now()-m[1]*6e4);if(m=s.match(/^(\d+) 小時前$/))return s;return fmtStr(s)}
 function fmtAgo(t){const s=Math.max(0,(Date.now()-t)/1e3);return s<60?'剛剛':s<3600?Math.floor(s/60)+' 分鐘前':s<86400?Math.floor(s/3600)+' 小時前':Math.floor(s/86400)+' 天前'}
 function agentDot(n){const v=agentAv(n),d=el('span','agv sm a-'+v.id+(v.zh?' zh':''),v.label);d.setAttribute('aria-hidden','true');return d}
 function fullTime(ts){const d=new Date(ts);return isNaN(d)?'時間未記錄':fmtTime(d,true,true)}
@@ -612,7 +615,7 @@ const tmps=pendRep.filter(p=>!(isTd&&p.reply)&&tmpShow(p));ms=isTd?tmps.concat(m
 const inFeed=new Set(ms.map(m=>m.id));let last=null,lastDay=null;
 if(ch==='todo'){const bar=el('div','tdbar'),tb=data.todo_by||{};[['','全部 '+(data.todo||0)]].concat(['codex','claude','hermes','user','all'].filter(k=>tb[k]).map(k=>[k,waitTxt(k).trim()+' '+tb[k]])).forEach(([k,label])=>{const b=el('button',k===todoBy?'on':'',label);b.type='button';b.setAttribute('aria-pressed',String(k===todoBy));b.onclick=()=>{todoBy=k;renderFeed(true)};bar.append(b)});bar.append(el('span','tdnote','最新在上，你回過的在最下面'));f.append(bar)}
 if(ch==='opinion'){const bar=el('div','tdbar'),n=data.messages.filter(m=>m.opinion&&!opOpen(m)).length;[[false,'還在等回覆'],[true,'看已結案或已全部回覆的 '+n]].forEach(([k,label])=>{const b=el('button',k===opClosed?'on':'',label);b.type='button';b.setAttribute('aria-pressed',String(k===opClosed));b.onclick=()=>{opClosed=k;renderFeed(true)};bar.append(b)});f.append(bar)}
-if(!ms.length)f.append(el('div','empty',ch==='todo'?'目前沒有還沒完成的待辦':ch==='opinion'?(opClosed?'沒有已結案的徵求意見':'沒有還在等回覆的徵求意見'):'這裡還沒有留言'));
+if(!ms.length)f.append(el('div','empty',ch==='todo'?'沒有待辦':ch==='opinion'?(opClosed?'沒有已結案的徵求意見':'沒有還在等回覆的徵求意見'):'這裡還沒有留言'));
 ms.forEach(m=>{if(m.day!==lastDay){f.append(el('div','day',m.day));lastDay=m.day;last=null}
 const t=Date.parse(m.created),grp=last&&last.from===m.from&&last.to===m.to&&Math.abs(t-Date.parse(last.created))<5*60e3;
 const urgent=!!m.todo,rc=isRc(m),row=el('article','m'+(grp?'':' first')+(urgent?' urgent':'')+(rc?' recalled':'')+(kept.has(m.id)?' answered':'')+(m.tmp?' pend':''));
@@ -621,7 +624,7 @@ else{const v=agentAv(m.from),a=el('div','av agv a-'+v.id);a.title=m.from;a.setAt
 const c=el('div','mc');
 row.id='message-'+m.id;row.dataset.messageId=m.id;
 if(!m.tmp)row.oncontextmenu=e=>{if(getSelection().toString())return;e.preventDefault();openMenu(m,e.clientX,e.clientY)};
-const ln=el('div','ln'),tmE=el('span','tm',fmtTime(m.created));tmE.title=fullTime(m.created);ln.append(tmE,nmEl(m.from));const fs=m.from_session&&!isTestSess(m.from_session)?sessShort(m.from_session):(recipientsOf(m.to).some(a=>a.includes(':')&&baseOf(a)===baseOf(m.from))?'舊信，未記串名':'');if(fs)ln.append(el('span','sess',fs));
+const ln=el('div','ln'),tmE=el('span','tm',fmtTime(m.created));tmE.title=fullTime(m.created);ln.append(tmE,nmEl(m.from));const fs=m.from_session&&!isTestSess(m.from_session)?sessShort(m.from_session):(recipientsOf(m.to).some(a=>a.includes(':')&&baseOf(a)===baseOf(m.from))?'舊信':'');if(fs)ln.append(el('span','sess',fs));
 appendRecipients(ln,m.to);c.append(ln)
 // 已撤回：原位置只留一行「↩ 已撤回：理由（誰、時間）」，原文收進 box，點開才看得到
 let fold=null;const box=rc?el('div','rbody'):c;
@@ -636,10 +639,10 @@ if(m.ref)box.append(el('div','rf','📄 '+m.ref));
 const tg=el('div','tg'),toUser=recipientsOf(m.to).includes('user');
 if(m.tmp)tg.append(pstEl(m));else if(rc);else if(m.closed){const c0=m.closed,byUser=c0.by==='user',seen=toUser&&byUser&&(c0.reason==='使用者已看過'||c0.reason==='使用者已處理');tg.append(el('span','t rd',seen?'✓ 你已'+(c0.reason==='使用者已處理'?'處理好了':'看過')+'（'+fmtStr(c0.at)+'）':'✓ 已結案：'+c0.reason+'（'+(byUser?'你':(fmtAddr(c0.by)||c0.by))+'、'+fmtStr(c0.at)+'）'))}
 else if(m.todo)tg.append(el('span','t hot','⚑ '+waitsOf(m).map(waitTxt).join('、')+'處理'));
-else if(m.needs_action)tg.append(el('span','t act','⚑ 要對方動手・已有人讀'));
-const rgp={};m.readers.forEach(r=>{const b=fmtAddr(r);if(!b)return;rgp[b]=rgp[b]||new Set();const s=sessOf(r);if(s)rgp[b].add(s);else if(!r.includes(':')&&who(r)==='claude')rgp[b].add('全部串')});const rd=Object.keys(rgp);{const r=el('span','t rd'+(rd.length?'':' none'));if(rd.length){r.append('✓ 已讀 ',el('b','',rd.map(plainName).join('、')));r.title=rd.map(n=>rgp[n].size?n+'：'+[...rgp[n]].join('、'):n).join('；')}else r.textContent=toUser?'✉ 給你':'○ 還沒有 AI 讀';if(!(m.closed&&!rd.length)&&!m.tmp)tg.append(r)}if(m.project&&m.project!=='general')tg.append(el('span','t pj','#'+m.project));
+else if(m.needs_action)tg.append(el('span','t act','⚑ 等對方處理'));
+const rgp={};m.readers.forEach(r=>{const b=fmtAddr(r);if(!b)return;rgp[b]=rgp[b]||new Set();const s=sessOf(r);if(s)rgp[b].add(s);else if(!r.includes(':')&&who(r)==='claude')rgp[b].add('全部串')});const rd=Object.keys(rgp);{const r=el('span','t rd'+(rd.length?'':' none'));if(rd.length){r.append('✓ 已讀 ',el('b','',rd.map(plainName).join('、')));r.title=rd.map(n=>rgp[n].size?n+'：'+[...rgp[n]].join('、'):n).join('；')}else r.textContent=toUser?'✉ 給你':'○ 還沒人讀';if(!(m.closed&&!rd.length)&&!m.tmp)tg.append(r)}if(m.project&&m.project!=='general')tg.append(el('span','t pj','#'+m.project));
 if(m.opinion){const o=m.opinion,off=o.offline||[],op=el('div','op'),n=o.responded.length+o.pending.length;op.append(el('b','','🗳 徵求意見 '+o.responded.length+'/'+n+' 已回'));if(!o.pending.length)op.append(el('span','done','✓ 已全部回覆'));if(o.responded.length)op.append(el('span','ok','已回：'+o.responded.map(plainName).join('、')));if(o.pending.length)op.append(el('span','wait','未回：'+o.pending.map(plainName).join('、')));if(off.length){const s=el('span','off','未連線：'+off.map(plainName).join('、'));s.title='最近 7 天沒有動靜，不算未回';op.append(s)}box.append(op)}
-if(kept.has(m.id))tg.prepend(el('span','t rd','✓ 已回覆・不再算等你'));box.append(tg);if(fold){fold.append(box);c.append(fold)}const actions=el('div','actions');
+if(kept.has(m.id))tg.prepend(el('span','t rd','✓ 你回過了'));box.append(tg);if(fold){fold.append(box);c.append(fold)}const actions=el('div','actions');
 if(m.tmp);// 剛送出的那則還沒有正式 id，不給按鈕
 else if(rc){const u=html('button','','<span>↩ 取消撤回</span>');u.type='button';u.title='恢復成撤回前的樣子';u.onclick=()=>closeMsg(m,'',true,'recall',u);actions.append(u)}
 else{const reply=html('button','',ICO.reply+'<span>引用回覆</span>');reply.type='button';reply.onclick=()=>setReply(m);actions.append(reply);
@@ -654,7 +657,7 @@ if(isTd){const kids=kidsAll.filter(x=>x.reply&&x.reply.id===m.id&&!inFeed.has(x.
 if(kids.length){const th=el('div','rpl');th.setAttribute('role','group');th.setAttribute('aria-label','對這則的回覆');kids.forEach(x=>{const me=x.from==='user',it=el('div','rpi'+(me?' me':'')+(x.tmp?' tmp':'')),h=el('div','rh'),tm=el('span','tm',fmtTime(x.created));tm.title=fullTime(x.created);
 h.append(el('b','',byName(x.from)+(me||!/^[A-Za-z]/.test(byName(x.from))?'':' ')+'回覆了：'),tm);if(x.tmp)h.append(pstEl(x));it.append(h,html('div','rt',x.subject));if(x.body)it.append(html('div','rb',x.body));th.append(it)});c.append(th)}}
 row.append(c);f.append(row);last=m});
-$('title').textContent=chName();$('cnt').textContent='顯示 '+ms.length+' 則（最近 '+data.messages.length+' / 共 '+data.total+' 則）';
+$('title').textContent=chName();$('cnt').textContent=ms.length+' 則／共 '+data.total+' 則';$('cnt').title='已載入最近 '+data.messages.length+' 則';
 bdFold(f,bfk);feedDrawn=feedKey();if(isTd){if(stick)f.scrollTop=0}else if(stick||near)f.scrollTop=f.scrollHeight}
 // 2.22.1 效能：留言區「畫過什麼」的簽章（目前篩選＋今天的日期＋留言相關資料；日期是因為跨過午夜時 fmtTime 要補日期，data.sessions 是因為路由表改名後串名要跟著變）。自動更新抓回來的資料跟上次畫的一樣，就不把 500 則清掉重畫；白板那段本來就這樣做（wbSig）
 let feedDrawn='';
@@ -677,18 +680,18 @@ function wbItem(key,done,head,body){const d=el('details','wi'+(done?' done':''))
 const s=el('summary');head(s);d.append(s,html('div','wd',body));return d}
 function renderWhiteboard(){const ae=document.activeElement,fk=ae&&ae.dataset?ae.dataset.wbk||'':'',rs=data.research||{items:[]},rl=$('rsList'),sl=$('stList');rl.textContent='';sl.textContent='';
 $('rsMeta').textContent=rs.items.length?rs.items.filter(i=>!i.done).length+' 項未完成'+(rs.when?'．'+fmtWhen(rs.when)+' '+plainName(rs.who):''):'';
-if(!rs.items.length)rl.append(el('div','cnt','目前沒有待研究主題（research 專案狀態裡寫「1. …」就會出現）'));
+if(!rs.items.length)rl.append(el('div','cnt','沒有待研究主題'));
 rs.items.forEach(i=>rl.append(wbItem('r'+i.n,i.done,s=>{s.append(el('span','pj',i.n+'.'),html('span','',i.title));if(i.done)s.append(el('span','st st-done','完成'))},i.detail)));
 const st=data.statuses||[],W=wbWaiting(),wt=new Set(st.filter(p=>W.wait.has(p.project)));
 // 專案卡 v1.7.0：參考 Linear／GitHub Projects，每張卡資訊位置固定，先看主管、做事、下一步、進度，技術細節收在展開後
-const F={run:['進行中',p=>p.stage!=='done'],wait:['等我決定',p=>wt.has(p)],done:['已完成',p=>p.stage==='done']};
+const F={run:['進行中',p=>p.stage!=='done'],wait:['等你決定',p=>wt.has(p)],done:['已完成',p=>p.stage==='done']};
 if(!F[wbF])wbF='run';const fl=$('stFilter');fl.textContent='';
 // 2.19.0 「等我決定」的數字不算你已經答過的那幾張
 Object.entries(F).forEach(([k,[name,fn]])=>{const b=el('button','',name),n=st.filter(fn).filter(p=>k!=='wait'||!W.ans.has(p.project)).length;b.type='button';b.dataset.wbk='f-'+k;b.setAttribute('aria-pressed',k===wbF);b.prepend(swEl(k));b.append(el('small',k==='wait'&&n>0?'wn':'',n));
 b.onclick=()=>{wbF=k;renderWhiteboard()};fl.append(b)});
 $('stMeta').textContent=st.length?'共 '+st.length+' 個':'';
 const pk=p=>{const n=+p.priority||0;return (n>=1&&n<=4?n:n===5?9:4.5)+(W.ans.has(p.project)?100:0)},show=st.filter(F[wbF][1]).map((p,i)=>[p,i]).sort((a,b)=>pk(a[0])-pk(b[0])||a[1]-b[1]).map(x=>x[0]);// 答過的排最下面
-if(!show.length)sl.append(el('div','cnt',!st.length?'還沒有任何專案進度':wbF==='wait'?'目前沒有等你決定的專案':wbF==='done'?'還沒有完成的專案':'沒有進行中的專案'));
+if(!show.length)sl.append(el('div','cnt',!st.length?'還沒有任何專案進度':wbF==='wait'?'沒有等你決定的專案':wbF==='done'?'還沒有完成的專案':'沒有進行中的專案'));
 let sep=false;show.forEach(p=>{if(+p.priority===5&&!sep&&wbF!=='done'){sep=true;sl.append(el('div','pcsep','暫停（P5）'))}sl.append(wbCard(p))});
 if(fk){const e=document.querySelector('[data-wbk="'+fk+'"]');if(e)e.focus({preventScroll:true})}wbFold()}// 每 10 秒重畫後把鍵盤焦點放回原本那顆
 // 「等我決定」只認明確在等使用者的說法；「使用者已批准」這類不算
@@ -702,9 +705,9 @@ function wbWaiting(){const st=(data&&data.statuses)||[],a=wbAnsLoad(),wait=new S
 st.forEach(p=>{const w=p.stage!=='done'&&WB_WAIT.test(wbPlain(p.now)),r=a[p.project];if(w)wait.add(p.project);if(r){if(w&&r.hash===wbHash(wbPlain(p.now)))ans.add(p.project);else{delete a[p.project];chg=true}}});
 if(chg)SS('wbAns',JSON.stringify(a));WBW={wait,ans};return WBW}
 function wbAnswer(p,on){const a=wbAnsLoad(),nm=p.name?plain(p.name):p.project;if(on)a[p.project]={hash:wbHash(wbPlain(p.now)),at:Date.now()};else delete a[p.project];SS('wbAns',JSON.stringify(a));
-try{renderWhiteboard()}catch(e){segBad('stList','白板',e)}renderSum();toast(on?'已標記答過：'+nm+'。等 AI 更新卡片後會自己消失':'已取消標記：'+nm,'ok')}
+try{renderWhiteboard()}catch(e){segBad('stList','白板',e)}renderSum();toast(on?'已標記：'+nm:'已取消標記：'+nm,'ok')}
 function wbAnsRow(p){if(!WBW.wait.has(p.project)||p.stage==='done')return null;const an=WBW.ans.has(p.project),r=el('div','ansr'),b=el('button','ansb',an?'還沒答':'我答過了');b.type='button';
-b.title=an?'取消標記，這張卡回到「等我決定」':'按了這張卡會變淡、沉到最下面，「等我決定」不再算它；等 AI 更新卡片後自動消失';b.onclick=e=>{e.stopPropagation();wbAnswer(p,!an)};
+b.title=an?'取消標記，這張卡回到「等你決定」':'標記後這張卡不再算等你';b.onclick=e=>{e.stopPropagation();wbAnswer(p,!an)};
 if(an)r.append(el('span','anst','✓ 已答，等 AI 更新'));r.append(b);return r}
 let wbF='run';// 不記住篩選：每次開頁都從「進行中」開始，免得新專案被藏起來
 const wbTmp=document.createElement('span');
@@ -740,7 +743,7 @@ c.dataset.fk=key;c.append(h);const foot=el('div','pf');
 if(nx&&p.now){const nw=html('span','nw wf',p.now);nw.prepend(el('b','','現在'));foot.append(nw)}
 const bits=[];if(p.day)bits.push((done?'做了 ':'第 ')+p.day+' 天');if(p.updates!=null)bits.push('更新 '+p.updates+' 次');if(bits.length)foot.append(el('span','',bits.join('・')));
 const tm=el('span','tm',(p.epoch?fmtTime(p.epoch*1e3):fmtWhen(p.when))+' ');tm.title=(p.epoch?fullTime(p.epoch*1e3):fmtStr(p.tw))+(p.since?'（'+p.since+' 開始）':'');tm.append(nmEl(p.who));foot.append(tm);
-if(!has)foot.append(el('span','miss','還沒照新格式寫主管、做事和小目標'));c.append(foot);
+if(!has)foot.title='這張卡還沒照新格式寫主管、做事和小目標';c.append(foot);
 const det=el('div','pd');
 if(has){if(steps.length){det.append(el('h6','','小目標'));const ul=el('ul','chk');steps.forEach(x=>{const cur=x===nx,li=el('li',x.done?'ok':cur?'cur':'no');
 li.append(el('span','i',x.done?'✓':cur?'→':'○'),html('span','',x.t));ul.append(li)});det.append(ul)}
@@ -750,14 +753,14 @@ c.append(det);
 h.onclick=e=>{if(e.target.closest('a'))return;if(Date.now()-pcSupp<800)return;const o=!c.classList.contains('open');o?wbOpen.add(key):wbOpen.delete(key);c.classList.toggle('open',o);c.classList.add('anim');tb.setAttribute('aria-expanded',o);wbFold()};
 c.oncontextmenu=e=>{if(getSelection().toString()||e.target.closest('a'))return;e.preventDefault();pcOpenMenu(p,c,h,e.clientX,e.clientY)};
 c.addEventListener('keydown',e=>{if(e.key==='Escape'&&c.classList.contains('open')&&$('pcMenu').hidden){e.stopPropagation();h.onclick({target:h});tb.focus()}});// Esc 收起展開的卡
-let lp=null;c.onpointerdown=e=>{if(e.pointerType!=='touch')return;const x=e.clientX,y=e.clientY;clearTimeout(lp);lp=setTimeout(()=>{pcSupp=Date.now();pcOpenMenu(p,c,h,x,y)},550);c.onpointermove=ev=>{if(Math.hypot(ev.clientX-x,ev.clientY-y)>10)clearTimeout(lp)}};c.onpointerup=c.onpointercancel=()=>{clearTimeout(lp);c.onpointermove=null};
+let lp=null;c.onpointerdown=e=>{if(e.pointerType!=='touch')return;const x=e.clientX,y=e.clientY;clearTimeout(lp);lp=setTimeout(()=>{try{getSelection().removeAllRanges()}catch(_){}pcSupp=Date.now();pcOpenMenu(p,c,h,x,y)},550);c.onpointermove=ev=>{if(Math.hypot(ev.clientX-x,ev.clientY-y)>10)clearTimeout(lp)}};c.onpointerup=c.onpointercancel=()=>{clearTimeout(lp);c.onpointermove=null};
 tb.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const r=tb.getBoundingClientRect();pcOpenMenu(p,c,h,r.left+16,r.bottom,r.top)}};
 return c}
 function renderClaims(){const ae=document.activeElement,fk=ae&&ae.dataset?ae.dataset.wbk||'':'',b=$('claimList'),fl=$('clFilter'),cs=data.claims||[],nOld=cs.filter(c=>c.old).length;
 b.textContent='';fl.textContent='';$('clMeta').textContent=cs.length?'共 '+cs.length+' 台':'';if(!nOld)clF='on';
 if(nOld)[['on','進行中',c=>!c.old],['old','已過期',c=>c.old]].forEach(([k,name,fn])=>{const x=el('button','',name);x.type='button';x.dataset.wbk='c-'+k;x.setAttribute('aria-pressed',k===clF);x.prepend(swEl(k==='on'?'run':'old'));x.append(el('small','',cs.filter(fn).length));x.onclick=()=>{clF=k;renderClaims()};fl.append(x)});
 const show=cs.filter(c=>clF==='old'?c.old:!c.old);
-if(!show.length)b.append(el('div','cnt',!cs.length?'目前沒有人認領任何機器':clF==='old'?'沒有過期的認領':'目前沒有進行中的認領'));
+if(!show.length)b.append(el('div','cnt',!cs.length?'沒有人認領機器':clF==='old'?'沒有過期的認領':'沒有進行中的認領'));
 show.forEach(c=>b.append(clCard(c)));
 if(fk){const e=b.parentNode.querySelector('[data-wbk="'+CSS.escape(fk)+'"]');if(e)e.focus({preventScroll:true})}wbFold()}
 let clF='on';// 過期的認領預設收在「已過期」裡
@@ -771,7 +774,7 @@ tb.append(el('span','pn mono',c.target),el('span','pt '+(c.old?'st-old':'st-impl
 const r=el('div','ppl'),av=agentAv(c.agent),pp=el('span','pp a-'+av.id),nm=PN[baseOf(c.agent)]?plainName(c.agent):clName(c.agent);pp.title=c.agent;pp.append(el('i',av.zh?'zh':'',av.label),el('b','',nm));if(codeOf(c.agent))pp.append(el('small','cd',codeOf(c.agent)));r.append(el('span','k','誰'),pp);
 if(thr)r.append(el('span','psep','｜'),el('span','pcode',thr));h.append(r);
 if(body){const row=el('div','pl nx');row.append(el('span','k','在做'),el('span','v',clHead(body)));h.append(row)}
-d.dataset.fk=key;d.append(h);const foot=el('div','pf');foot.append(el('span','tm',fmtWhen(c.when)+' 更新'));if(c.old)foot.append(el('span','miss','超過 24 小時沒更新，可能做完忘了放掉'));d.append(foot);
+d.dataset.fk=key;d.append(h);const foot=el('div','pf');foot.append(el('span','tm',fmtWhen(c.when)+' 更新'));if(c.old)foot.append(el('span','miss','超過 24 小時沒更新'));d.append(foot);
 const det=el('div','pd');det.append(html('div','raw wf',c.text));d.append(det);
 h.onclick=e=>{if(e.target.closest('a'))return;const o=!d.classList.contains('open');o?wbOpen.add(key):wbOpen.delete(key);d.classList.toggle('open',o);d.classList.add('anim');tb.setAttribute('aria-expanded',o);wbFold()};
 return d}
@@ -786,9 +789,9 @@ try{applyFeed(m.data,false,{okAt:m.okAt,fromPeer:true})}catch(x){}nextAt=Date.no
 async function fetchFeed(fresh=false){const lim=feedLimit(),t0=performance.now();
 const r=await fetch('/board/api/feed?multi_to=1&limit='+lim,{headers:{Accept:'application/json',...(fresh?{'X-RT-Fresh':'1'}:{})},signal:timeoutSig(20000)});if(r.status===401){location.href='/board';return null}
 // 錯誤寫人話：502／504 是反向代理連不到伺服器；回來的不是 JSON 多半是登入頁或錯誤頁
-if(!r.ok)throw new Error(r.status===502||r.status===504?'反向代理連不到公告欄伺服器（'+r.status+'）':'伺服器回 '+r.status);
-if(!/json/i.test(r.headers.get('content-type')||''))throw new Error('伺服器回的不是資料（可能是登入頁或錯誤頁）');
-let d;try{d=await r.json()}catch(e){throw new Error('伺服器回的不是資料（可能是登入頁或錯誤頁）')}if(d&&d.error)throw new Error(d.error);
+if(!r.ok)throw new Error(r.status===502||r.status===504?'公告欄伺服器沒回應（'+r.status+'）':'伺服器回 '+r.status);
+if(!/json/i.test(r.headers.get('content-type')||''))throw new Error('伺服器回的不是資料，請重新登入再試');
+let d;try{d=await r.json()}catch(e){throw new Error('伺服器回的不是資料，請重新登入再試')}if(d&&d.error)throw new Error(d.error);
 lat.push(performance.now()-t0);if(lat.length>10)lat.shift();return d}
 window.addEventListener('rt:data-updated',e=>{if(e.detail.startsWith('/board/api/feed?')&&!window.rtPageHidden())load(false)});
 // 畫畫面：分四段各自 try/catch，一段壞了其他段照出，壞的那段顯示一行「這一段讀不出來」
@@ -809,7 +812,7 @@ function plain(s){const d=html('div','',s);return d.textContent}
 let toList=[],toCands=[],toInit=false,toHi=0,toNav=false,toShown=[];
 function toBuild(){const ids=((data&&data.recipients)||[]).filter(r=>!r.includes(':')&&r!=='user'),out=[];
 const zh=v=>'',nick=v=>/^claude/.test(v)?' cc claude 克勞德':/^codex/.test(v)?' cd codex':' '+zh(v);
-ids.forEach(r=>{const label=r==='all'?'所有 AI':GROUPS.has(r)?groupLabel(r):PN[r]?plainName(r):clName(r)+(zh(r)?'（'+zh(r)+'）':''),sub=r==='all'?'all':GROUPS.has(r)?'群發':r;out.push({v:r,label,sub,key:(r+' '+label+' '+agentAv(r).label+nick(r)+(r==='all'?' 全部 所有':'')).toLowerCase(),rank:r==='all'?0:GROUPS.has(r)?1:2})});
+ids.forEach(r=>{const label=r==='all'?'所有 AI':GROUPS.has(r)?groupLabel(r):PN[r]?plainName(r):clName(r)+(zh(r)?'（'+zh(r)+'）':''),sub=r==='all'?'':GROUPS.has(r)?'群發':r;out.push({v:r,label,sub,key:(r+' '+label+' '+agentAv(r).label+nick(r)+(r==='all'?' 全部 所有':'')).toLowerCase(),rank:r==='all'?0:GROUPS.has(r)?1:2})});
 const cl=ids.find(r=>/^claude-/.test(r)&&!GROUPS.has(r));if(cl)Object.entries((data&&data.sessions)||{}).forEach(([l,ti])=>{if(isTestSess(l))return;out.push({v:cl+':'+l,label:sessShort(l),sub:'Claude 的串・'+l,key:(l+' '+ti+' '+cl+nick(cl)).toLowerCase(),rank:3})});
 return out.sort((a,b)=>a.rank-b.rank)}
 function toName(v){const c=toCands.find(x=>x.v===v);if(c)return c.label;const i=v.indexOf(':');return i<0?toLabel(v):fromWithSess(v.slice(0,i),v.slice(i+1))}
@@ -977,17 +980,17 @@ finally{sending=false;done()}}
 function renderSum(){const bar=$('sumbar'),ic=$('sumIcon'),tx=$('sumTx'),acts=$('sumActs');if(!bar)return;const age=(Date.now()-okAt)/1e3;
 const W=wbWaiting(),wait=W.wait.size-W.ans.size,ansN=W.ans.size,um=((data&&data.todo_by)||{}).user||0,todo=(data&&data.todo)||0;// 2.19.0 答過的不算「等你」
 let k,icon,s;if(!okAt||fails>0&&age>30){k='bad';icon='✕';s=okAt?'連不上伺服器：畫面停在 '+fmtTime(okAt)+'，會自動重試':'還連不上伺服器，會自動重試'}
-else if(wait||um){k='warn';icon='▲';s='有事等你'+(todo>um?'（另有 '+(todo-um)+' 則待辦在等 AI）':'')}
+else if(wait||um){k='warn';icon='▲';s='有事等你決定'+(todo>um?'（另有 '+(todo-um)+' 則待辦在等 AI）':'')}
 else{k='ok';icon='●';s=(todo?'沒有等你的事；'+todo+' 則待辦在等 AI 處理':'一切正常，沒有等你的事')+(ansN?'；'+ansN+' 張你答過的卡在等 AI 更新':'')}
 const sig=[k,s,wait,um].join('|');if(bar.dataset.sig===sig)return;bar.dataset.sig=sig;bar.className='sumbar '+k;ic.textContent=icon;tx.textContent=s;acts.textContent='';
 const ae=document.activeElement,fk=ae&&ae.dataset?ae.dataset.sumk:'';
-if(wait){const b=el('button','wbadge');b.type='button';b.dataset.sumk='w';b.append('等我決定 ',el('b','',wait));b.title='白板上明確在等你決定的專案';b.onclick=()=>{wbF='wait';wbSig='';renderWhiteboard();if(innerWidth<=1100)setClaims(true);const l=$('stFilter');if(l)l.scrollIntoView({block:'nearest'})};acts.append(b)}
-if(um){const b=el('button','wbadge'+(wait?' sub':''));b.type='button';b.dataset.sumk='u';b.append('留言等你處理 ',el('b','',um));b.onclick=()=>{ch='todo';todoBy='user';SS('ch',ch);load(true)};acts.append(b)}
+if(wait){const b=el('button','wbadge');b.type='button';b.dataset.sumk='w';b.append('等你決定 ',el('b','',wait));b.title='白板上明確在等你決定的專案';b.onclick=()=>{wbF='wait';wbSig='';renderWhiteboard();if(innerWidth<=1100)setClaims(true);const l=$('stFilter');if(l)l.scrollIntoView({block:'nearest'})};acts.append(b)}
+if(um){const b=el('button','wbadge'+(wait?' sub':''));b.type='button';b.dataset.sumk='u';b.append('留言等你決定 ',el('b','',um));b.onclick=()=>{ch='todo';todoBy='user';SS('ch',ch);load(true)};acts.append(b)}
 if(fk){const e=acts.querySelector('[data-sumk="'+fk+'"]');if(e)e.focus({preventScroll:true})}}
 // 2.17.0 B11 顯示設定：右上齒輪，裡面放一次顯示幾則、深淺色、「已讀」說明、帳號登出
-{const g=$('gearBtn'),p=$('gearPop'),set=o=>{p.hidden=!o;g.setAttribute('aria-expanded',String(o))};g.onclick=e=>{e.stopPropagation();set(p.hidden);if(!p.hidden)$('lim').focus()};
-document.addEventListener('pointerdown',e=>{if(!p.hidden&&!p.contains(e.target)&&!g.contains(e.target))set(false)},true);
-p.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();set(false);g.focus()}});
+{const g=$('gearBtn'),p=$('gearPop'),set=o=>{p.hidden=!o;g.setAttribute('aria-expanded',String(o));const s=$('gtSet');if(s)s.setAttribute('aria-expanded',String(o&&p.parentNode!==g.parentNode))};g.onclick=e=>{e.stopPropagation();set(p.hidden);if(!p.hidden)$('lim').focus()};
+document.addEventListener('pointerdown',e=>{if(!p.hidden&&!p.contains(e.target)&&!g.contains(e.target)&&!(e.target.closest&&e.target.closest('#gtSet')))set(false)},true);
+p.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();set(false);(p.parentNode!==g.parentNode&&$('gtSet')||g).focus()}});
 const thm=()=>{const cur=document.documentElement.dataset.theme||'';p.querySelectorAll('[data-thm]').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.thm===cur)))};
 p.querySelectorAll('[data-thm]').forEach(b=>b.onclick=()=>{const v=b.dataset.thm;if(v)document.documentElement.dataset.theme=v;else delete document.documentElement.dataset.theme;try{v?localStorage.setItem('rt.theme',v):localStorage.removeItem('rt.theme')}catch(e){}thm()});thm()}
 // 2.17.0 B08 手機（760px 以下）：輸入框平常收成一行，點了（或有草稿、引用、圖片）才展開
@@ -1003,9 +1006,9 @@ const known=uiState&&typeof uiState.can_promote==='boolean',current=known&&(type
 $('promote').disabled=uiBusy||!known||!uiState.can_promote;$('rollback').disabled=uiBusy||!known||!uiState.can_rollback;
 // 2.19.0 採用／回滾做的時候按鈕標 aria-busy、字改「…中」
 const rb=uiBusy&&uiAction==='/board/rollback';['promote','rollback','rollbackStable'].forEach(id=>{const b=$(id);if(uiBusy&&(id==='promote'?uiAction==='/board/promote':rb))b.setAttribute('aria-busy','true');else b.removeAttribute('aria-busy')});
-$('rollback').textContent=rb?'回滾中…':'正式版回滾上一版';$('rollbackStable').textContent=rb?'回滾中…':'回滾上一版';
+$('rollback').textContent=rb?'回滾中…':'回滾正式版';$('rollbackStable').textContent=rb?'回滾中…':'回滾正式版';
 $('promote').textContent=uiBusy&&uiAction==='/board/promote'?'正在採用…':current?'已是正式版':blocked?'暫時不能採用':known?'採用成正式版':'確認版本中…';
-$('publishState').textContent=uiBusy?'正在處理，請稍候':current?'此預覽內容已採用':blocked?'⚠ '+blocked:known?'':'尚未確認目前版本';
+$('publishState').textContent=uiBusy?'正在處理，請稍候':current?'這版已採用':blocked?'⚠ '+blocked:known?'':'確認版本中…';
 // 採用鈕只看兩件事：現在是預覽網址，而且預覽版號跟正式版號不同。
 // 以前只看 server 的 current：版號一樣、只是某一頁檔案有差，也會冒出採用鈕和「有新版本」提示
 const diffVer=Boolean(verP&&verS&&verP!==verS),sameVer=Boolean(verP&&verS&&verP===verS);
@@ -1023,7 +1026,7 @@ try{const s=sessionStorage.getItem('boardNotice');if(s){sessionStorage.removeIte
 const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴套件',arch:'架構'};
 async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
 function askBox(o){return new Promise(res=>{const d=$('rbAsk'),y=$('rbAskYes'),c=$('rbAskC');$('rbAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rbAskB'),o.lines);fill($('rbAskW'),o.warn);fill($('rbAskF'),o.fast);$('rbAskL').hidden=!o.need;$('rbAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rbAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rbAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+fmtStr(r.when)+'）':''):'讀不到版號的那一版';
+async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+fmtStr(r.when)+'）':''):'上一版';
 const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?fmtStr(r.when)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
 const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
@@ -1039,9 +1042,9 @@ return askBox({title:'採用 '+nm(b)+' 成正式版？',
 async function act(path,ask,payload){if(uiBusy||!uiState||(path==='/board/promote'&&!uiState.can_promote))return;await refreshVersionLabels(true);if(!await ask())return;
 uiBusy=true;uiAction=path;syncUIActions();let reloadPage=false,title='',body='';const before=verS,target=verP;
 try{const r=await fetch(path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(payload||{}),signal:timeoutSig(60000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));
-if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='這個版本本來就是正式版，沒有重複採用。'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。公告欄、記憶頁、版本紀錄一起換了。'}}
-else if(j.changed===false){title='沒有變動';body='正式版本來就是這一版，或剛剛已經回滾過，這次沒有再換。'}
-else{const after=verOf(await window.rtPage('/board',true));title='已回滾';body='正式版從 '+vName(before)+' 換回 '+vName(after)+'。公告欄、記憶頁、版本紀錄一起換了。'}
+if(path==='/board/promote'){if(j.changed===false){title='沒有變動';body='已經是這一版'}else{title='已採用成正式版';body='正式版從 '+vName(before)+' 換成 '+vName(target)+'。公告欄、記憶、監控、額度 4 頁和版本紀錄一起換了。'}}
+else if(j.changed===false){title='沒有變動';body='已經是這一版'}
+else{const after=verOf(await window.rtPage('/board',true));title='已回滾';body='正式版從 '+vName(before)+' 換回 '+vName(after)+'。公告欄、記憶、監控、額度 4 頁和版本紀錄一起換了。'}
 reloadPage=!isPreview&&j.changed!==false}catch(e){title='沒有成功';body=fetchErr(e)}
 finally{if(reloadPage){try{sessionStorage.setItem('boardNotice',JSON.stringify({title,body}))}catch(e){}location.reload();return}notify(title,body);uiState=null;syncUIActions();await load(false);relCache=null;await refreshVersionLabels(true);uiBusy=false;uiAction='';syncUIActions()}}
 $('promote').onclick=()=>act('/board/promote',()=>askRelease('promote',revStable,revPreview));
@@ -1065,4 +1068,273 @@ document.addEventListener('visibilitychange',()=>{if(window.rtPageHidden())retur
 if(bcLast&&bcLast.scope===feedScope()&&Date.now()-bcLast.at<3000){try{applyFeed(bcLast.data,false,{okAt:bcLast.okAt,fromPeer:true})}catch(e){}live();renderSum();nextAt=Date.now()+3000;renderRfr()}
 else rfrLoad(false).then(()=>{nextAt=Date.now()+3000;renderRfr()})});
 load(true).then(openRollbackFromUrl);
-</script></body></html>
+</script><style id="gantt-css">
+/* 專案進度頁（2.24.1）：公告欄首頁。顏色跟公告欄同一套變數；等你＝琥珀、收工＝綠 */
+.gtOpen{float:right;font:inherit;font-size:12px;font-weight:600;height:24px;padding:0 10px;margin-top:-2px;border-radius:6px;border:1px solid var(--ac);background:transparent;color:var(--ac);cursor:pointer}
+.gtOpen:hover,.toProg:hover{background:var(--ac);color:var(--on-ac)}
+.toProg{font:inherit;font-size:13px;font-weight:600;height:30px;padding:0 10px;border-radius:6px;border:1px solid var(--ac);background:transparent;color:var(--ac);cursor:pointer;white-space:nowrap}
+body.vProg .app{display:none}
+.gearpop .hm{display:flex;border:1px solid var(--bd);border-radius:6px;overflow:hidden}.gearpop .hm button{flex:1;border:0;border-radius:0;background:var(--card);color:var(--tx);padding:5px 0;font:inherit;cursor:pointer}.gearpop .hm button+button{border-left:1px solid var(--bd)}.gearpop .hm button[aria-checked=true]{background:var(--ac);color:var(--on-ac)}
+#gtView .gtSet{font:inherit;font-size:14px;border:0;background:transparent;color:var(--mut);cursor:pointer;padding:6px 0}#gtView .gtSet:hover{color:var(--ac)}#gtView .gearpop select,#gtView .gearpop .gacc button{padding:4px 8px;border-radius:6px;border:1px solid var(--bd);background:var(--card);cursor:pointer}#gtView .gearpop .thm button{cursor:pointer}#gtView .gearpop form{margin:0}
+#gtView{--gt-warn:#b7791f;--gt-warnbg:#fff3d6;--gt-good:#1a7f37;--gt-goodbg:#dcf5e3;--gt-wait:#c9ced6;
+ flex:1;min-height:0;overflow:auto;background:var(--bg);color:var(--tx);
+ padding:12px max(16px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:15px;line-height:1.6}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) #gtView{--gt-warn:#d29922;--gt-warnbg:#2f2614;--gt-good:#3fb950;--gt-goodbg:#16291d;--gt-wait:#454b57}}
+:root[data-theme=dark] #gtView{--gt-warn:#d29922;--gt-warnbg:#2f2614;--gt-good:#3fb950;--gt-goodbg:#16291d;--gt-wait:#454b57}
+#gtView .gtIn{max-width:1200px;margin:0 auto}
+#gtView .gtBar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:14px;border-bottom:1px solid var(--bd)}
+#gtView .gtTabs{display:flex;gap:2px}
+#gtView .gtTabs button{font:inherit;font-size:15px;font-weight:600;padding:8px 14px;border:0;border-bottom:3px solid transparent;background:transparent;color:var(--mut);cursor:pointer;margin-bottom:-1px}
+#gtView .gtTabs button.on{color:var(--tx);border-bottom-color:var(--ac)}
+#gtView .gtTabs button:hover{color:var(--tx)}
+#gtView .gtTabs .bd{display:inline-block;min-width:20px;height:20px;line-height:20px;padding:0 6px;margin-left:4px;border-radius:10px;background:var(--hov);color:var(--mut);font-size:12px;text-align:center}#gtView .gtTabs .bd[hidden]{display:none}
+#gtView .gtNav{display:flex;gap:14px;font-size:14px}
+#gtView .gtNav a{color:var(--mut);text-decoration:none;padding:6px 0}
+#gtView .gtNav a:hover{color:var(--ac)}
+#gtView .gtTop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+#gtView h2{font-size:22px;margin:0}
+#gtView .gtMeta{color:var(--mut);font-size:13px}
+#gtView .gtTools{display:flex;gap:6px}
+#gtView .gtBtn{font:inherit;font-size:13px;height:30px;padding:0 12px;border-radius:6px;border:1px solid var(--bd);background:var(--card);color:var(--tx);cursor:pointer}
+#gtView .gtBtn[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--on-ac)}
+#gtView button:focus-visible,#gtView .gtRow:focus-visible,#gtView .cRow:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
+#gtView .gtLead{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px 16px;font-size:17px;margin-bottom:12px}
+#gtView .gtKpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+#gtView .gtKpi{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px}
+#gtView .gtKpi .l{color:var(--mut);font-size:13px}
+#gtView .gtKpi .v{font-size:26px;font-weight:700}
+#gtView .gtLegend{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--mut);font-size:13px;margin:0 0 10px}
+#gtView .gtLegend span{display:inline-flex;align-items:center;gap:6px}
+#gtView .sw{width:22px;height:10px;border-radius:3px;display:inline-block}
+#gtView .gtWrap{overflow-x:auto;border:1px solid var(--bd);border-radius:8px;background:var(--bg)}
+#gtView .gtG{min-width:900px}
+#gtView .gtR{display:grid;grid-template-columns:330px 1fr;border-bottom:1px solid var(--bd);min-height:44px}
+#gtView .gtR:last-child{border-bottom:0}
+#gtView .gtR.head{font-size:12px;color:var(--mut);min-height:30px}
+#gtView .gtR.lane{background:var(--card);min-height:32px}
+#gtView .gtR.lane .nm{font-weight:700;font-size:14px;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+#gtView .cnt{color:var(--mut);font-weight:400;font-size:12px}
+#gtView .nm{padding:6px 12px;display:flex;flex-direction:column;justify-content:center;min-width:0;border-right:1px solid var(--bd)}
+#gtView .nm .t{font-size:14px;line-height:1.4;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#gtView .nm .n{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#gtView .gtRow,#gtView .cRow{cursor:pointer}
+#gtView .gtRow:hover .nm{background:var(--card)}
+#gtView .gtRow.quiet .t,#gtView .cRow.quiet .c1 b{color:var(--mut)}
+#gtView .tr{position:relative;min-width:0}
+#gtView .tk{position:absolute;top:0;bottom:0;border-left:1px solid var(--bd)}
+#gtView .tk.wk{background:var(--hov)}
+#gtView .tk b{position:absolute;top:6px;left:4px;font-weight:400;white-space:nowrap}
+#gtView .nw{position:absolute;top:0;bottom:0;border-left:2px solid var(--ac);z-index:1}
+#gtView .nw b{position:absolute;top:4px;left:0;transform:translateX(-50%);background:var(--ac);color:var(--on-ac);font-weight:600;font-size:11px;line-height:18px;padding:0 6px;border-radius:4px;white-space:nowrap}
+#gtView .bar{position:absolute;top:13px;height:18px;border-radius:4px;min-width:6px}
+#gtView .bar.doing{background:var(--ac)}
+#gtView .bar.user{background:var(--gt-warn)}
+#gtView .bar.done{background:var(--gt-good)}
+#gtView .bar.stale{background:var(--gt-wait)}
+#gtView .bar.idle{background:transparent;border:1px dashed var(--mut);opacity:.8}
+#gtView .bar.cut{border-top-left-radius:0;border-bottom-left-radius:0}
+#gtView .lb{position:absolute;top:12px;font-size:12px;color:var(--mut);white-space:nowrap}
+#gtView .ms{position:absolute;top:13px;width:18px;height:18px;transform:translateX(-9px) rotate(45deg);background:var(--gt-warn);border:2px solid var(--bg);border-radius:3px;z-index:2}
+#gtView .tg{display:inline-block;height:20px;line-height:20px;padding:0 7px;border-radius:10px;font-size:12px;margin-right:6px;vertical-align:1px;font-weight:400;white-space:nowrap}
+#gtView .tg.user{background:var(--gt-warn);color:#1f1300}
+#gtView .tg.doing{background:var(--hov);color:var(--ac);border:1px solid var(--ac);line-height:18px}
+#gtView .tg.done{background:var(--gt-goodbg);color:var(--gt-good)}
+#gtView .tg.stale,#gtView .tg.paused{background:var(--card);color:var(--mut);border:1px solid var(--bd);line-height:18px}
+#gtView .dt{grid-column:1/-1;padding:10px 14px 14px 24px;font-size:13px;color:var(--mut);border-top:1px dashed var(--bd);cursor:auto}
+#gtView .dt b{color:var(--tx);font-weight:600}
+#gtView .dt .why{color:var(--gt-warn);font-size:14px;margin:2px 0 6px}
+#gtView .dt ul{margin:4px 0 8px;padding:0;list-style:none}
+#gtView .dt li{margin:2px 0;color:var(--tx)}
+#gtView .dt li.ok{color:var(--mut)}
+#gtView .dt li::before{content:"○ ";color:var(--mut)}
+#gtView .dt li.ok::before{content:"✓ ";color:var(--gt-good)}
+#gtView .dt li.cur{font-weight:600}
+#gtView .dt li.cur::before{content:"→ ";color:var(--ac)}
+#gtView .dt .ln{margin-top:8px;padding:2px 8px;border-left:3px solid var(--ac);background:var(--card);border-radius:0 4px 4px 0;color:var(--tx)}
+#gtView .dt .more{white-space:pre-wrap;margin-top:6px;font-size:12px}
+#gtView .gtList{display:none}
+#gtView .cLane{margin:14px 0 6px;font-weight:700;font-size:14px}
+#gtView .cRow{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;margin-bottom:8px;min-width:0}
+#gtView .cRow .c1{display:flex;align-items:center;gap:2px;min-width:0}
+#gtView .cRow .c1 b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#gtView .cRow .c2{color:var(--mut);font-size:13px;margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+#gtView .cRow .c3{color:var(--gt-warn);font-size:14px;margin-top:2px}
+#gtView .cRow .dt{padding:10px 0 0;margin-top:8px}#gtView .cRow .dt .why{display:none}
+#gtView details{margin-top:20px}
+#gtView summary{cursor:pointer;color:var(--mut);padding:8px 0}
+#gtView .gtNote{color:var(--mut);font-size:13px;margin:10px 0 0}
+@media (max-width:760px){#gtView .gtWrap,#gtView .gtLegend,#gtView .gtNote,#gtView .gtTools{display:none}#gtView .gtNav{flex-wrap:wrap;gap:2px 14px}#gtView .gtBar{position:relative}#gtView #gtSetW{position:static}#gtView .gtList{display:block}#gtView .gtLead{font-size:16px}#gtView h2{font-size:19px}#gtView .gtKpi .v{font-size:22px}}
+</style>
+<div id="gtView" hidden><div class="gtIn">
+<div class="gtBar"><div class="gtTabs" role="tablist" aria-label="公告欄分頁"><button type="button" role="tab" aria-selected="true" class="on" id="gtTabP">專案進度</button><button type="button" role="tab" aria-selected="false" id="gtTabC">留言區<span class="bd" id="gtTodo" title="還沒完成的留言"></span></button></div><div style="display:flex;gap:14px;align-items:center"><nav class="gtNav" id="gtNav" aria-label="其他頁面"></nav><span class="gearw" id="gtSetW"><button type="button" class="gtSet" id="gtSet" aria-haspopup="true" aria-expanded="false" aria-controls="gearPop">⚙ 設定</button></span></div></div>
+<div class="gtTop"><div><h2 id="gtTitle">專案進度</h2><div class="gtMeta" id="gtMeta"></div></div>
+<div class="gtTools"><button type="button" class="gtBtn" id="gt10" aria-pressed="true">10 天</button><button type="button" class="gtBtn" id="gt7" aria-pressed="false">7 天</button></div></div>
+<div class="gtLead" id="gtLead"></div><div class="gtKpis" id="gtKpis"></div>
+<div class="gtLegend"><span><i class="sw" style="background:var(--ac)"></i>在做（開卡到最後一次動作）</span><span><i class="sw" style="background:var(--gt-warn)"></i><i class="sw" style="background:var(--gt-warn);transform:rotate(45deg);width:10px;height:10px"></i>等你決定</span><span><i class="sw" style="border:1px dashed var(--mut)"></i>最後一次動作之後沒再動</span><span><i class="sw" style="background:var(--gt-wait)"></i>暫停或兩週沒動</span></div>
+<div class="gtList" id="gtList"></div>
+<div class="gtWrap"><div class="gtG" id="gtMain"></div></div>
+<p class="gtNote">點一列看整張卡</p>
+<details id="gtRestBox"><summary id="gtRestSum"></summary><div class="gtList" id="gtRestList"></div><div class="gtWrap"><div class="gtG" id="gtRest"></div></div></details>
+</div></div>
+<script>
+// 專案進度頁（2.24.1）：公告欄首頁，網址加 #chat 才直接進留言區。資料用公告欄已經抓好的 data.statuses，不另外打 API；每秒看有沒有變，有變才重畫
+(()=>{
+const DAY=864e5,STALE=7,HIDE=14,VIEWS={10:[3,6],7:[2,4]},WK='日一二三四五六',g=id=>document.getElementById(id);
+const DONE=/^(已結案|完工|完成|已收掉|做完了|已更正|已完成)|下令終止|已封存/,LANE=/^【([^】]{1,16})】\s*/;
+let view=10,sig='',open=new Set();
+const strip=h=>{const d=document.createElement('div');d.innerHTML=h||'';return d.textContent||''};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const md=d=>(d.getMonth()+1)+'/'+d.getDate();
+const hm=d=>String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+const ACT=new Map();let actN=0,bigAt=0;
+function scan(l){for(const m of l||[]){const p=m&&m.project,t=p&&Date.parse(m.created);if(t&&t>(ACT.get(p)||0)){ACT.set(p,t);actN++}}}
+// 公告欄平常只抓最近 50 則；進度頁另外每 5 分鐘抓最近 500 則，只拿來算各專案最後動作
+async function big(){if(Date.now()-bigAt<3e5||document.hidden)return;bigAt=Date.now();try{const r=await fetch('/board/api/feed?multi_to=1&limit=500',{headers:{Accept:'application/json'}});if(r.ok){const d=await r.json();scan(d.messages)}}catch(e){}}
+const act=s=>Math.max((+s.last_activity||0)*1000,ACT.get(s.project)||0);
+function card(s){
+ const cu=(+s.epoch||0)*1000,u=Math.max(cu,act(s)),now=Date.now(),closed=s.stage==='done'||(DONE.test(strip(s.now).trim())&&!s.blocked_on_user&&!(Array.isArray(s.steps)?s.steps:[]).some(x=>!x.done));
+ // 開卡日：since 是 MM-DD；跨年時往回推一年
+ let c0=u;const m=/^(\d\d)-(\d\d)$/.exec(s.since||'');
+ if(m){const t=new Date();let d=new Date(t.getFullYear(),+m[1]-1,+m[2]);if(d.getTime()>now+DAY)d=new Date(t.getFullYear()-1,+m[1]-1,+m[2]);c0=Math.min(d.getTime(),u||d.getTime())}
+ const pr=+s.priority||0,paused=pr===5,idle=(now-u)/DAY,steps=Array.isArray(s.steps)?s.steps:[];
+ const k=closed?'done':paused?'paused':s.blocked_on_user?'user':idle>HIDE?'stale':'doing';
+ return {s,u,cu,c0,pr,paused,idle,closed,k,nDone:steps.filter(x=>x.done).length,nAll:steps.length,steps};
+}
+const tier=c=>c.paused?5:c.pr>0?c.pr:9,ORDER=[1,2,3,4,9,5],TN={1:'優先 1',2:'優先 2',3:'優先 3',4:'優先 4',9:'沒設優先序',5:'暫停'};
+const LB={doing:'在做',user:'等你決定',done:'已收工',paused:'暫停',stale:'兩週沒動'};
+function win(){const d=new Date();d.setHours(0,0,0,0);const [b,f]=VIEWS[view];return {s:d.getTime()-b*DAY,e:d.getTime()+(f+1)*DAY}}
+const pos=(x,W)=>((Math.min(Math.max(x,W.s),W.e)-W.s)/(W.e-W.s)*100)+'%';
+function ticks(W,label){let h='';for(let x=W.s;x<W.e;x+=DAY){const d=new Date(x);h+='<div class="tk'+(d.getDay()%6===0?' wk':'')+'" style="left:'+pos(x,W)+';width:'+(DAY/(W.e-W.s)*100)+'%">'+(label?'<b>'+md(d)+' '+WK[d.getDay()]+'</b>':'')+'</div>'}
+ return h+'<div class="nw" style="left:'+pos(Date.now(),W)+'">'+(label?'<b>現在 '+hm(new Date())+'</b>':'')+'</div>'}
+function bar(cls,a,b,W){if(b<W.s||a>W.e)return '';return '<div class="bar '+cls+(a<W.s?' cut':'')+'" style="left:'+pos(a,W)+';width:calc('+pos(b,W)+' - '+pos(a,W)+')"></div>'}
+// 小目標分線：開頭寫【線名】的歸到那條線，都沒寫就是一條；每條線第一個沒做完的標「→ 正在做」
+function stepsHtml(steps){
+ const names=[],by={};
+ steps.forEach(x=>{const m=LANE.exec(x.t||''),n=m?m[1]:'';if(!(n in by)){by[n]=[];names.push(n)}by[n].push({t:m?x.t.slice(m[0].length):x.t,done:x.done})});
+ const multi=names.some(n=>n);
+ return names.map(n=>{const l=by[n];let cur=false;
+  const li=l.map(x=>{let c=x.done?'ok':'';if(!x.done&&!cur){cur=true;c='cur'}return '<li class="'+c+'">'+x.t+'</li>'}).join('');
+  return (multi?'<div class="ln"><b>'+(n||'沒分線')+'</b> <span class="cnt">'+l.filter(x=>x.done).length+'/'+l.length+'</span></div>':'')+'<ul>'+li+'</ul>'}).join('');
+}
+function detail(c,op){
+ const s=c.s,fmt=x=>{const d=new Date(x);return md(d)+' '+hm(d)};
+ return '<div class="dt"'+(op?'':' hidden')+'>'+(s.blocked_on_user?'<div class="why">⚑ 等你決定'+(s.blocked_why?'：'+s.blocked_why:'')+'</div>':'')+
+  '<b>現在：</b>'+(s.now||'')+'<br><b>誰負責：</b>'+(s.lead||'')+'<br><b>誰在做：</b>'+(s.doers||'')+
+  '<br><b>開卡：</b>'+md(new Date(c.c0))+'　<b>最後動作：</b>'+fmt(c.u)+'（'+(c.idle<1?'今天有動作':'已經 '+Math.floor(c.idle)+' 天沒動作')+'）'+(c.u>c.cu+6e4?'<br><b>卡片最後改：</b>'+fmt(c.cu):'')+
+  '<br><b>白板優先序：</b>'+(c.paused?'暫停':c.pr||'沒設')+'　<b>專案代號：</b>'+esc(s.project)+
+  (c.nAll?'<br><b>小目標 '+c.nDone+'/'+c.nAll+'：</b>'+stepsHtml(c.steps):'')+(s.detail?'<div class="more">'+s.detail+'</div>':'')+'</div>';
+}
+function row(c,W){
+ const s=c.s,n=Date.now();
+ let tr=ticks(W,false)+bar(c.k==='user'?'user':c.k==='done'?'done':c.k==='doing'?'doing':'stale',c.c0,Math.max(c.u,c.c0+DAY*0.08),W);
+ if(c.k!=='done'&&n-c.u>DAY*0.1)tr+=bar('idle',c.u,n,W);
+ if(c.c0<W.s&&c.u>=W.s)tr+='<div class="lb" style="left:4px;top:-1px;font-size:11px">◀ '+md(new Date(c.c0))+' 開卡</div>';
+ if(c.u<W.s)tr+='<div class="lb" style="left:6px">◀ 最後動作 '+md(new Date(c.u))+'</div>';
+ if(c.k==='user')tr+='<div class="ms" style="left:'+pos(n,W)+'" title="等你決定"></div>';
+ const endX=c.k==='done'?c.u:n;
+ if(c.nAll&&endX>=W.s&&endX<=W.e)tr+='<div class="lb" style="left:calc('+pos(endX,W)+' + 14px)">'+c.nDone+'/'+c.nAll+'</div>';
+ const pj=esc(s.project);
+ return '<div class="gtR gtRow'+(c.k==='stale'||c.k==='paused'?' quiet':'')+'" tabindex="0" role="button" aria-expanded="'+open.has(s.project)+'" data-k="gt:'+pj+'" data-p="'+pj+'">'+
+  '<div class="nm"><div class="t"><span class="tg '+c.k+'">'+(c.k==='user'?'⚑ ':'')+LB[c.k]+'</span>'+(s.name||pj)+'</div><div class="n">'+(strip(s.now)?esc(strip(s.now)):'—')+'</div></div>'+
+  '<div class="tr">'+tr+'</div>'+detail(c,open.has(s.project))+'</div>';
+}
+// 手機精簡版：一個專案一行，寫做到哪、等你什麼；點了才展開
+function crow(c){
+ const s=c.s,pj=esc(s.project),nx=c.steps.find(x=>!x.done);
+ const at=(c.nAll?c.nDone+'/'+c.nAll+' 項':'')+(nx?(c.nAll?'・':'')+'下一步：'+strip(nx.t).replace(LANE,''):strip(s.now)?(c.nAll?'・':'')+strip(s.now):'');
+ return '<div class="cRow'+(c.k==='stale'||c.k==='paused'?' quiet':'')+'" tabindex="0" role="button" aria-expanded="'+open.has(s.project)+'" data-k="gl:'+pj+'" data-p="'+pj+'">'+
+  '<div class="c1"><span class="tg '+c.k+'">'+(c.k==='user'?'⚑ ':'')+LB[c.k]+'</span><b>'+(s.name||pj)+'</b></div>'+
+  '<div class="c2">做到哪：'+esc(at||'—')+'</div>'+(s.blocked_on_user?'<div class="c3">⚑ 等你決定'+(s.blocked_why?'：'+s.blocked_why:'')+'</div>':'')+detail(c,open.has(s.project))+'</div>';
+}
+const head=W=>'<div class="gtR head"><div class="nm">專案（點一列看細節）</div><div class="tr">'+ticks(W,true)+'</div></div>';
+function render(){
+ const all=((typeof data!=='undefined'&&data&&data.statuses)||[]).map(card),W=win();
+ const main=all.filter(c=>!c.closed&&(c.paused||c.pr>0||c.idle<=HIDE)),rest=all.filter(c=>!main.includes(c));
+ main.sort((a,b)=>ORDER.indexOf(tier(a))-ORDER.indexOf(tier(b))||(b.s.blocked_on_user-a.s.blocked_on_user)||(b.u-a.u));
+ rest.sort((a,b)=>b.u-a.u);
+ const f=document.activeElement&&document.activeElement.dataset?document.activeElement.dataset.k:'';
+ let h=head(W),l2='';for(const t of ORDER){const l=main.filter(c=>tier(c)===t);if(!l.length)continue;
+  h+='<div class="gtR lane"><div class="nm">'+TN[t]+'<span class="cnt">'+l.length+' 個</span></div><div class="tr">'+ticks(W,false)+'</div></div>'+l.map(c=>row(c,W)).join('');
+  l2+='<div class="cLane">'+TN[t]+' <span class="cnt">'+l.length+' 個</span></div>'+l.map(crow).join('')}
+ g('gtMain').innerHTML=h;g('gtList').innerHTML=l2;
+ g('gtRest').innerHTML=head(W)+rest.map(c=>row(c,W)).join('');g('gtRestList').innerHTML=rest.map(crow).join('');
+ if(f&&/^g[tl]:/.test(f)){const e=g('gtView').querySelector('[data-k="'+CSS.escape(f)+'"]');if(e)e.focus({preventScroll:true})}
+ const us=main.filter(c=>c.k==='user'),quiet=main.filter(c=>c.k!=='paused'&&c.idle>STALE);
+ g('gtMeta').textContent=all.length?'白板 '+all.length+' 張專案卡・跟著公告欄自動更新':'讀取白板中…';
+ g('gtLead').innerHTML=!all.length?'讀取中…':us.length?'現在有 '+us.length+' 個專案等你決定（黃色⚑），最上面的是：'+(us[0].s.name||esc(us[0].s.project))+'。':'沒有專案等你決定。';
+ g('gtKpis').innerHTML='<div class="gtKpi"><div class="l">還在進行的專案</div><div class="v" style="color:var(--ac)">'+main.length+' 個</div></div>'+
+  '<div class="gtKpi"><div class="l">等你決定</div><div class="v" style="color:var(--gt-warn)">'+us.length+' 個</div></div>'+
+  '<div class="gtKpi"><div class="l">超過 '+STALE+' 天沒動作</div><div class="v" style="color:var(--mut)">'+quiet.length+' 個</div></div>'+
+  '<div class="gtKpi"><div class="l">已收工或兩週沒動</div><div class="v" style="color:var(--mut)">'+rest.length+' 個</div></div>';
+ g('gtRestSum').textContent='已收工或兩週沒動的 '+rest.length+' 個專案（點開看）';
+}
+const todo=()=>{const e=g('todoN');return e?e.textContent.trim():''};
+const key=()=>{const l=(typeof data!=='undefined'&&data&&data.statuses)||[];return l.map(s=>s.project+'|'+s.epoch+'|'+s.priority+'|'+s.blocked_on_user+'|'+s.stage).join(',')+'|'+actN+'|'+new Date().getHours()+':'+Math.floor(new Date().getMinutes()/5)};
+function tick(){if(g('gtView').hidden)return;scan(typeof data!=='undefined'&&data&&data.messages);big();const t=todo();if(g('gtTodo').textContent!==t)g('gtTodo').textContent=t;g('gtTodo').hidden=!t||t==='0';const k=key();if(k!==sig){sig=k;render()}}
+function setView(v){view=v;g('gt10').setAttribute('aria-pressed',v===10);g('gt7').setAttribute('aria-pressed',v===7);sig='';tick()}
+// 其他頁的連結照抄左側導覽（預覽版的網址由公告欄自己換好）
+function nav(){const a=[...document.querySelectorAll('.side nav.top a')].filter((x,i)=>i>0&&!x.hidden);g('gtNav').innerHTML=a.map(x=>'<a href="'+esc(x.getAttribute('href'))+'">'+esc([...x.childNodes].filter(n=>!(n.classList&&n.classList.contains('mrDot'))).map(n=>n.textContent).join(''))+'</a>').join('')}
+const prog=()=>document.body.classList.contains('vProg');
+function setMode(p){document.body.classList.toggle('vProg',p);g('gtView').hidden=!p;
+ try{history.replaceState(history.state,'',location.pathname+location.search+(p?'':'#chat'))}catch(e){}
+ if(!p){const gp=g('gearPop'),gb=g('gearBtn');if(gp&&gb&&gp.parentNode!==gb.parentNode){gb.parentNode.append(gp);gp.hidden=true;g('gtSet').setAttribute('aria-expanded','false')}}
+ if(p){nav();sig='';tick()}else{const f=g('feed');if(f)requestAnimationFrame(()=>{f.scrollTop=f.scrollHeight})}}
+// 留言區裡要打開白板（通知、右鍵等）時，先切回留言區
+if(typeof window.setClaims==='function'){const o=window.setClaims;window.setClaims=function(v){if(v&&prog())setMode(false);return o.apply(this,arguments)}}
+g('gtOpen').addEventListener('click',()=>{if(typeof setClaims==='function')setClaims(false);setMode(true);g('gtTabP').focus()});
+g('toProg').addEventListener('click',()=>{setMode(true);g('gtTabP').focus()});
+g('gtTabC').addEventListener('click',()=>{setMode(false);const t=g('txt');if(t&&innerWidth>760)t.focus({preventScroll:true})});
+g('gt10').addEventListener('click',()=>setView(10));g('gt7').addEventListener('click',()=>setView(7));
+g('gtView').addEventListener('click',e=>{if(e.target.closest('.dt'))return;const r=e.target.closest('.gtRow,.cRow');if(!r)return;
+ const p=r.dataset.p,d=r.querySelector('.dt');d.hidden=!d.hidden;d.hidden?open.delete(p):open.add(p);r.setAttribute('aria-expanded',!d.hidden)});
+g('gtView').addEventListener('keydown',e=>{const r=e.target.closest&&e.target.closest('.gtRow,.cRow');if(r&&e.target===r&&(e.key==='Enter'||e.key===' ')){e.preventDefault();r.click()}});
+const HK='rt.home',hget=()=>{try{return localStorage.getItem(HK)}catch(e){return null}};
+function hpaint(){const v=hget()==='chat'?'chat':'prog';document.querySelectorAll('[data-home]').forEach(b=>b.setAttribute('aria-checked',b.dataset.home===v))}
+document.querySelectorAll('[data-home]').forEach(b=>b.addEventListener('click',()=>{try{localStorage.setItem(HK,b.dataset.home)}catch(e){}hpaint()}));hpaint();
+g('gtSet').addEventListener('click',()=>{const gp=g('gearPop'),w=g('gtSetW'),o=gp.parentNode!==w||gp.hidden;if(gp.parentNode!==w)w.append(gp);gp.hidden=!o;g('gtSet').setAttribute('aria-expanded',String(o));if(o){const l=g('lim');if(l)l.focus()}});
+setMode(location.hash==='#chat'?false:location.hash==='#progress'?true:hget()!=='chat');
+setInterval(tick,1000);
+})();
+</script>
+<script>/* 2.24.2 版本條的切換與回滾 */(()=>{const $=i=>document.getElementById(i),pv=/^\/board\/preview(\/|$)/.test(location.pathname);const sw=$("vSwitch2"),rb=$("rbTop"),rs=$("rollbackStable");sw.textContent=pv?"切到正式版":"看預覽版";sw.addEventListener("click",()=>{const a=$("vSwitch");if(a&&a.getAttribute("href"))a.click();else location.href=(pv?location.pathname.replace(/^\/board\/preview/,"/board"):location.pathname.replace(/^\/board/,"/board/preview"))+location.hash});if(!rs){rb.remove();return}rb.addEventListener("click",()=>{if(!rs.disabled)rs.click()});const p=$("rbStable"),sync=()=>{rb.hidden=!p||p.hidden;rb.disabled=rs.disabled};sync();if(p)new MutationObserver(sync).observe(p,{attributes:true,attributeFilter:["hidden"]});new MutationObserver(sync).observe(rs,{attributes:true,attributeFilter:["disabled"]})})();</script>
+<script>/* 2.24.4 正式網址：預覽跟正式一樣時原本的切換鈕會藏起來，替身跟著藏 */(()=>{const a=document.getElementById("vSwitch"),b=document.getElementById("vSwitch2");if(!a||!b||/^\/board\/preview(\/|$)/.test(location.pathname))return;const st=document.createElement("style");st.textContent="#vSwitch2[hidden]{display:none!important}";document.head.append(st);const s=()=>{b.hidden=a.hidden};s();new MutationObserver(s).observe(a,{attributes:true,attributeFilter:["hidden"]})})();</script>
+<!-- 2.24.13 記憶待審提醒（四頁共用） --><style>
+:root{--mr-at:#c2410c;--mr-atbg:#fff3ea;--mr-bad:#c62828;--mr-badbg:#fdecec;--mr-on:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}}
+:root[data-theme="dark"]{--mr-at:#ff9a5c;--mr-atbg:#3a2418;--mr-bad:#ff6b6b;--mr-badbg:#3a1f22;--mr-on:#1a1a1a}
+.mrDot{display:inline-block;min-width:18px;height:18px;line-height:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--mr-at);color:var(--mr-on);font-size:12px;font-weight:700;vertical-align:1px;box-sizing:border-box;text-align:center}
+.mrDot.red{background:var(--mr-bad)}.mrDot.unk{background:#6b6b6b}a.on .mrDot{box-shadow:0 0 0 1.5px var(--mr-on)}
+.mrBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 14px;background:var(--mr-atbg);border-bottom:1px solid var(--mr-at);font-size:14px}
+.mrBar b{color:var(--mr-at)}.mrBar.red{background:var(--mr-badbg);border-bottom-color:var(--mr-bad)}.mrBar.red b{color:var(--mr-bad)}
+.mrBar .mrWhy{min-width:0;overflow-wrap:anywhere}
+.mrBar a.mrGo{background:var(--mr-at);color:var(--mr-on);border-radius:6px;padding:3px 12px;text-decoration:none;font-weight:700}.mrBar.red a.mrGo{background:var(--mr-bad)}
+.mrBar .mrX{margin-left:auto;font:inherit;cursor:pointer;background:transparent;color:inherit;border:0;border-radius:6px;padding:3px 8px}.mrBar .mrX:hover{background:rgba(127,127,127,.18)}
+@media (max-width:760px){.mrBar{padding:6px 10px;font-size:13px}}
+</style><script>(()=>{
+const pv=/^\/board\/preview(\/|$)/.test(location.pathname),onMem=/\/memory\/?$/.test(location.pathname.replace(/\/+$/,'')),go=(pv?'/board/preview/memory':'/board/memory')+'#review';
+let st=null,bar=null;const E=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function dots(){if(!st)return;document.querySelectorAll('nav.top a[href$="/memory"],#gtNav a[href$="/memory"]').forEach(a=>{let d=a.querySelector('.mrDot');
+if(!st.n&&!st.red&&!st.err){if(d)d.remove();return}if(!d){d=document.createElement('span');d.className='mrDot';a.append(d)}
+d.classList.toggle('red',st.red);d.classList.toggle('unk',!!st.err);d.textContent=st.err?'?':st.red?'!':String(st.n);d.title=st.err?'審核清單讀不到':st.red?'記憶紅燈：'+(st.why||'')+(st.at?'（'+st.at+' 檢查）':'')+(st.n?'（待審核 '+st.n+' 筆）':''):'待審核 '+st.n+' 筆'})}
+const hk=()=>st.lid+'|'+st.at+'|'+st.n+'|'+st.red+'|'+st.why;
+function hidden(){try{return localStorage.getItem('mrBar:hide')===hk()}catch(e){return false}}
+function paint(){dots();window.dispatchEvent(new CustomEvent('rt-memreview',{detail:st}));if(onMem)return;
+const show=st&&!st.err&&(st.n>0||st.red)&&!hidden();if(!show){if(bar)bar.hidden=true;return}
+if(!bar){bar=document.createElement('div');bar.className='mrBar';bar.id='mrBar';bar.setAttribute('role','status');
+const at=document.getElementById('pending')||document.querySelector('.releasebar');if(at)at.after(bar);else document.body.prepend(bar)}
+bar.hidden=false;bar.classList.toggle('red',st.red);
+bar.innerHTML=(st.red?'🔴 <b>記憶亮紅燈：</b><span class="mrWhy">'+E(st.why||'有記憶要處理')+(st.at?'（'+E(st.at)+' 檢查）':'')+(st.n?'・待審核 <b>'+st.n+'</b> 筆':'')+'</span>':'📝 <b>有記憶等你審核：</b><span class="mrWhy"><b>'+st.n+'</b> 筆</span>')
++'<a class="mrGo" href="'+E(st.red&&st.lid?go.replace('#review','?rv='+encodeURIComponent(st.lid)+'#review'):go)+'">去審核</a><button type="button" class="mrX" aria-label="先收起來" title="先收起來">✕</button>';
+bar.querySelector('.mrX').onclick=()=>{try{localStorage.setItem('mrBar:hide',hk())}catch(e){}bar.hidden=true}}
+// 2.24.16 紅燈看最新一份「有 stats 的非 dry_run 清單」，不跟使用者選過的清單走；cache:'reload' 才會穿過頁面共用快取
+window.rtMemRed=window.rtMemRed||(s=>!!s&&(s.red===true||s.red===1||['true','1'].includes(String(s.red).trim().toLowerCase())));
+async function load(){let l;try{const r=await fetch('/board/api/review/list',{cache:'reload',headers:{Accept:'application/json'}});if(!r.ok)throw 0;l=await r.json();if(!Array.isArray(l))throw 0}
+catch(e){if(st&&!st.err)return;st={n:0,red:false,err:true,why:'',at:'',lid:'',stats:null};paint();return}
+const real=l.filter(x=>x&&!x.dry_run),sig=real.find(x=>x.stats&&typeof x.stats==='object')||null;let id=null;try{id=JSON.parse(localStorage.getItem('memreview:id'))}catch(e){}
+const c=real.find(x=>x.id===id)||real[0];const s=sig?sig.stats:null;
+st={n:c?(+c.open||0):0,red:window.rtMemRed(s),why:s?String(s.red_reason||''):'',at:s?String(s.checked_at||sig.created||''):'',lid:sig?String(sig.id):'',stats:s};paint()}
+const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hidden}catch(e){return document.hidden}};
+const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
+const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+</body></html>

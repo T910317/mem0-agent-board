@@ -6,13 +6,17 @@
 - RT_STORE=mem0：Mem0Store，一比一包 1.0.0 原本的 httpx 呼叫（含 _items、/entities 核對、cap 分批撈），行為零改變。
 """
 import datetime as dt
+import hashlib
 import json
 import os
+import re
 import sys
+import threading
 import time
 import uuid
 
 import httpx
+from http_pool import ClientPool
 
 LIST_CAP = 10000  # Mem0 列表一次最多回這麼多筆（mem0-api 的 ALL_MEMORIES_LIMIT，兩邊要一致）；
                   # 不帶 top_k 只會拿到預設筆數，資料多了會默默漏看；滿了 list() 會改依作者分批撈
@@ -40,6 +44,10 @@ class Store:
     def add(self, uid: str, agent_id, text: str, metadata: dict) -> dict:
         """新增一筆，回統一格式的那一列（至少有 id、memory、metadata、agent_id、user_id）。"""
         raise NotImplementedError
+
+    def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
+        """同一身分＋同一 operation_id 只新增一次，回 (那一列, 這次是否新建)；後端不支援就拒絕、不寫入。"""
+        raise ValueError("此儲存後端未支援 operation_id；這次沒有寫入")
 
     def get(self, memory_id: str):
         """讀一筆；不存在回 None。"""
@@ -79,12 +87,16 @@ class Mem0Store(Store):
         self.key = key if key is not None else os.environ.get("MEM0_API_KEY", "")
         self.cap = cap  # 測試會改小（原本改 server.LIST_CAP，現在改 STORE.cap）
         self.http = http or self._client
+        self._pool = ClientPool()
 
     def _client(self) -> httpx.Client:
         if not self.key:
             raise RuntimeError("RT_STORE=mem0 需要 MEM0_API_KEY")
-        return httpx.Client(base_url=self.url, headers={"X-API-Key": self.key},
-                            timeout=httpx.Timeout(20.0, connect=5.0))
+        return self._pool.client(base_url=self.url, headers={"X-API-Key": self.key},
+                                 timeout=httpx.Timeout(20.0, connect=5.0))
+
+    def close(self):
+        self._pool.close()
 
     def ping(self) -> bool:
         try:
@@ -160,22 +172,174 @@ class Mem0Store(Store):
             "raw": res,  # Mem0 原始回應（{"results":[{"id","memory","event":"ADD",...}]}），message_send 回給呼叫端用
         }
 
+    # ---- 同一次新增的重送防重（operation_id）----
+    # 誰能寫由認領帳本（op_ledger.py，sqlite，跨程序原子）決定：同一個操作鍵只有一列，搶到的人才寫 Mem0。
+    # 操作鍵＝雜湊（區＋作者身分＋操作編號），別的身分算出的鍵不同，拿不到彼此的結果。
+    # 鍵和內容指紋也寫進該筆的 metadata，帳本還在 pending（上次結果不確定）時靠它從 Mem0 找回原筆記。
+    OP_KEY, OP_FP = "rt_op_key", "rt_op_fp"
+    _ledger_obj = None
+    _ledger_guard = threading.Lock()
+    BUSY = "同一個 operation_id 的上一次新增還沒確定結果；請稍後用同一個 operation_id 重送"
+
+    @staticmethod
+    def _op_key(uid, agent_id, operation_id) -> str:
+        return hashlib.sha256(f"{uid}\x1f{agent_id}\x1f{operation_id}".encode()).hexdigest()
+
+    def _ledger(self):
+        with self._ledger_guard:
+            if self._ledger_obj is None:
+                from op_ledger import OpLedger
+                self._ledger_obj = OpLedger()
+            return self._ledger_obj
+
+    def _op_find(self, uid, agent_id, key, text=None):
+        """找同一作者、同一 op_key 的筆記。
+        先用原文做搜尋並過濾 op_key（不用撈整個作者；作者超過列表上限 LIST_CAP 也找得到）；
+        搜不到再用列表補查一次（防搜尋索引晚到）。列表撈不完整時：搜尋有正常回應就當沒有，搜尋也失敗才報錯。"""
+        def mine(m):
+            return (m.get("metadata") or {}).get(self.OP_KEY) == key and m.get("agent_id", agent_id) == agent_id
+        rows, search_ok = {}, False
+        if text:
+            try:
+                hits = self.search(uid, text, {"agent_id": agent_id, self.OP_KEY: key}, 10)
+                search_ok = True
+                rows = {m.get("id"): m for m in hits if mine(m)}
+            except Exception:
+                search_ok = False
+        if not rows:
+            try:
+                rows = {m.get("id"): m for m in self.list(uid, agent_id) if mine(m)}
+            except Exception:
+                if not search_ok:
+                    raise
+        out = [{k: v for k, v in m.items() if k != "score"} for m in rows.values()]
+        out.sort(key=lambda m: (m.get("created_at") or "", m.get("id") or ""))
+        return out
+
+    def _op_reply(self, m, fingerprint, uid, agent_id):
+        md = dict(m.get("metadata") or {})
+        if md.get(self.OP_FP) != fingerprint:
+            raise ValueError("operation_id 已用於另一項新增操作")
+        return {"id": m.get("id"), "memory": m.get("memory"), "metadata": md,
+                "agent_id": m.get("agent_id", agent_id), "user_id": m.get("user_id", uid)}
+
+    def _op_adopt(self, led, key, tok, m, fingerprint, uid, agent_id):
+        """自己搶到認領、卻在 Mem0 查到同號的舊筆記：先比內容再記完成。內容不對就放掉認領再拒絕，
+        不然帳本會記著錯內容的指紋，之後正確的重送永遠被拒（Ping d55-recheck 1b）。"""
+        try:
+            reply = self._op_reply(m, fingerprint, uid, agent_id)
+        except ValueError:
+            led.release(key, tok)
+            raise
+        led.commit(key, m.get("id"))
+        return reply
+
+    @staticmethod
+    def _ambiguous(exc) -> bool:
+        """這種錯誤發生時，Mem0 可能已經存好了（逾時、連線斷、5xx）。4xx 是確定沒存。"""
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code >= 500
+        return isinstance(exc, httpx.TransportError)
+
+    def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
+        """回 (那一列, 這次是否新建)。同號同內容只會有一筆；同號不同內容拒絕；結果不確定時不寫、請呼叫端稍後同號重送。"""
+        key = self._op_key(uid, agent_id, operation_id)
+        led = self._ledger()
+        c = led.claim(key, fingerprint)
+        if c["kind"] == "committed":
+            m = self.get(c["memory_id"])
+            if not m:
+                raise ValueError("這個 operation_id 寫過的那筆記憶已被刪除，不會重建；要再寫請換一個 operation_id")
+            return self._op_reply(m, fingerprint, uid, agent_id), False
+        tok = c["token"]
+        if c["kind"] == "won":
+            # 帳本第一次見到這個號，Mem0 也可能早就有（帳本檔不見、或另一台用別的帳本寫同一個 Mem0）：先查再寫
+            try:
+                found = self._op_find(uid, agent_id, key, text)
+            except Exception:
+                led.release(key, tok)
+                raise
+            if found:
+                return self._op_adopt(led, key, tok, found[0], fingerprint, uid, agent_id), False
+        elif c["kind"] in ("pending", "stale"):
+            found = self._op_find(uid, agent_id, key, text)
+            if found:
+                led.commit(key, found[0].get("id"))
+                return self._op_reply(found[0], fingerprint, uid, agent_id), False
+            if c["kind"] == "pending":
+                # 別的程序正在寫同一號：最多等 RT_OP_WAIT_S 秒（預設 8）看帳本變 committed，等到就回原 ID
+                deadline = time.monotonic() + float(os.environ.get("RT_OP_WAIT_S") or 8)
+                while True:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(self.BUSY)
+                    time.sleep(0.2)
+                    c2 = led.claim(key, fingerprint)
+                    if c2["kind"] == "committed":
+                        m = self.get(c2["memory_id"])
+                        if not m:
+                            raise ValueError("這個 operation_id 寫過的那筆記憶已被刪除，不會重建；要再寫請換一個 operation_id")
+                        return self._op_reply(m, fingerprint, uid, agent_id), False
+                    if c2["kind"] == "won":
+                        # 對方確定沒存（4xx）、放掉了認領，這次 claim 等於換我搶到：照搶到的流程寫，不留一筆沒人管的認領
+                        tok = c2["token"]
+                        # 對方也可能是「查不了」才放掉（不確定有沒有存）：跟搶到時一樣先查一次再寫
+                        try:
+                            found = self._op_find(uid, agent_id, key, text)
+                        except Exception:
+                            led.release(key, tok)
+                            raise
+                        if found:
+                            return self._op_adopt(led, key, tok, found[0], fingerprint, uid, agent_id), False
+                        break
+                    if c2["kind"] != "pending":
+                        raise RuntimeError(self.BUSY)
+            else:
+                tok = led.takeover(key, tok)
+                if tok is None:
+                    raise RuntimeError(self.BUSY)
+        md = {**metadata, self.OP_KEY: key, self.OP_FP: fingerprint}
+        try:
+            row = self.add(uid, agent_id, text, md)
+        except Exception as exc:
+            if not self._ambiguous(exc):
+                led.release(key, tok)
+                raise
+            err = exc
+        else:
+            led.commit(key, row.get("id"))
+            return row, True
+        # 回覆丟了但可能已存：再查一次，查到就記下來回原 ID；查不到就讓帳本停在 pending，不准別人馬上重寫。
+        try:
+            found = self._op_find(uid, agent_id, key, text)
+        except Exception:
+            found = []
+        if found:
+            led.commit(key, found[0].get("id"))
+            return self._op_reply(found[0], fingerprint, uid, agent_id), True
+        raise RuntimeError("不確定這筆有沒有存進去；請稍後用同一個 operation_id 重送") from err
+
     def get(self, memory_id: str):
+        if not _safe_id(memory_id):
+            return None
         with self.http() as c:
             r = c.get(f"/memories/{memory_id}")
             r.raise_for_status()
             return r.json() or None  # Mem0 找不到時回 200＋null（跟 1.0.0 的讀回檢查一樣，不另看 404）
 
     def update(self, memory_id: str, text: str, metadata: dict) -> None:
+        if not _safe_id(memory_id):
+            raise KeyError(f"記憶編號格式不對：{memory_id}")
         with self.http() as c:
             c.put(f"/memories/{memory_id}", json={"text": text, "metadata": metadata}).raise_for_status()
 
     def delete(self, memory_id: str) -> None:
+        if not _safe_id(memory_id):
+            raise KeyError(f"記憶編號格式不對：{memory_id}")
         with self.http() as c:
             c.delete(f"/memories/{memory_id}").raise_for_status()
 
     def search(self, uid: str, query: str, filters: dict, top_k: int, threshold=None) -> list:
-        body = {"query": query, "filters": {"user_id": uid, **(filters or {})}, "top_k": top_k}
+        body = {"query": query, "filters": {**(filters or {}), "user_id": uid}, "top_k": top_k}  # 分區放最後，過濾條件蓋不掉
         if threshold is not None:
             body["threshold"] = threshold
         with self.http() as c:
@@ -184,6 +348,8 @@ class Mem0Store(Store):
             return _items(r.json())
 
     def history(self, memory_id: str) -> list:
+        if not _safe_id(memory_id):
+            return []
         with self.http() as c:
             r = c.get(f"/memories/{memory_id}/history")
             r.raise_for_status()
@@ -242,6 +408,11 @@ def _jd(md) -> str:
     return json.dumps(md or {}, ensure_ascii=False)
 
 
+def _safe_id(s) -> bool:
+    """Mem0 後端的記憶編號會拼進網址路徑，只准英數、底線、減號（擋 ../ 之類）。"""
+    return isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", s) is not None
+
+
 def _is_uuid(s) -> bool:
     try:
         uuid.UUID(str(s))
@@ -272,7 +443,8 @@ class PgStore(Store):
 
     def _connect(self):
         import psycopg  # 用到才載入
-        return psycopg.connect(self.dsn)  # with 區塊結束自動 commit（有例外就 rollback）再關閉
+        return psycopg.connect(self.dsn, connect_timeout=10,
+                               options="-c statement_timeout=30000 -c lock_timeout=10000")  # with 區塊結束自動 commit（有例外就 rollback）再關閉
 
     def _who(self):
         """異動紀錄裡的操作者；server.py 的 current_agent 沒設時是空字串，存成 NULL。"""

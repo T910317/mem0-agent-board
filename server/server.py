@@ -19,6 +19,7 @@ import hmac
 import html
 import io
 import json
+import uuid
 import math
 import os
 import tarfile
@@ -29,6 +30,8 @@ import urllib.parse
 
 import anyio
 import httpx
+import diagnostics as _diag
+from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
@@ -40,9 +43,7 @@ from store import make_store  # 儲存層：RT_STORE=pg 直連 Postgres＋pgvect
 
 class ShownError(RuntimeError):
     """後端自己寫的、可以原樣給網頁看的錯誤（例如「寫完讀回對不上」）。
-    其他沒預期的錯誤（儲存層、連線、程式錯）網頁只看到固定一句，細節寫進伺服器紀錄。"""
-
-
+    其他沒預期的錯誤（儲存層、連線、程式錯）網頁只看到固定一句，細節寫進伺服器紀錄。（2026-12-10 從公開版 v2.2.0 搬來）"""
 
 
 def _shown(e: Exception) -> bool:
@@ -63,7 +64,7 @@ except Exception as _e:
 
 # 公開發行號（GitHub 標記，跟 CHANGELOG 同一個號）與建置時的提交編號；只在帶權杖的 /health 回傳，
 # 不帶權杖的探測看不到（V4.3 審查 E7、C7）。頁面上的 board-version 是公告欄網頁自己的版號，不是這個。
-RT_RELEASE = "2.2.0"
+RT_RELEASE = "3.0.0-beta.1"
 RT_COMMIT = (os.environ.get("RT_COMMIT") or "unknown").strip()[:40]
 
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
@@ -74,7 +75,7 @@ STAGES = ("planning", "implementing", "verifying", "done")
 TZ_HOURS = float(os.environ.get("TZ_OFFSET_HOURS", "8"))  # 所有顯示的時間都用這個時區（相對 UTC 幾小時）
 LOCAL_TZ = dt.timezone(dt.timedelta(hours=TZ_HOURS))  # 留言時間戳、每日排程用的時區
 CLAIM_TTL_HOURS = 24  # claim 超過這麼久沒更新就視為過期，可被接手
-_write_lock = threading.Lock()  # 單一進程內讓「先查後寫」不被打斷
+_write_lock = _diag.TimedLock(threading.Lock(), "write_lock_wait_ms")  # 單一進程內讓「先查後寫」不被打斷
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 TAG_RE = re.compile(r"^(\s*\[(狀態|進行中|決策|筆記|訊息)\]\s*)+")
 BOARD_USER = os.environ.get("BOARD_USER", "")
@@ -159,6 +160,7 @@ def _tool_pool_stats() -> dict:
 
 
 def _run_tool_sync(fn, args, kwargs):
+    _diag.worker_started()
     return fn(*args, **kwargs)
 
 
@@ -172,6 +174,7 @@ def _threaded_tool(*a, **k):
 
         @functools.wraps(fn)
         async def in_thread(*args, **kwargs):
+            _diag.dispatch()
             return await anyio.to_thread.run_sync(functools.partial(_run_tool_sync, fn, args, kwargs), limiter=TOOL_LIMITER)
 
         reg(in_thread)
@@ -193,9 +196,70 @@ def _items(data) -> list:
     return data or []
 
 
+# 七欄資料只從該則留言正文解析；發信身分仍以認證結果為準。
+REPORT_NAMES = {
+    "who": "誰", "task": "任務", "status": "現況", "done": "做了什麼",
+    "evidence": "產物／證據", "blockers": "阻礙", "next": "下一步",
+}
+REPORT_ALIASES = {
+    "誰": "who", "who": "who", "任務": "task", "task": "task", "現況": "status", "status": "status",
+    "做了什麼": "done", "done": "done", "產物／證據": "evidence", "產物/證據": "evidence",
+    "證據": "evidence", "evidence": "evidence", "阻礙": "blockers", "blockers": "blockers",
+    "下一步": "next", "next": "next",
+}
+REPORT_LINE = re.compile(r"^[ \t]*(誰|who|任務|task|現況|status|做了什麼|done|產物／證據|產物/證據|證據|evidence|阻礙|blockers|下一步|next)[ \t]*[:：][ \t]*(.*?)[ \t]*$", re.I | re.ASCII)
+
+
+def _parse_report(body: str, sender: str, session: str) -> dict | None:
+    """含任一欄位行才解析；缺欄只警告，不修改原正文或拒絕舊留言。"""
+    found = {}
+    for line in (body or "").splitlines():
+        if found and not line.strip():
+            break  # 契約：七行之後空一行可加補充，補充段不解析。
+        match = REPORT_LINE.fullmatch(line)
+        if not match:
+            continue
+        key = REPORT_ALIASES[match.group(1).lower()]
+        if key not in found:  # 同一欄只採第一行，包括空值。
+            found[key] = match.group(2).strip()
+    if not found:
+        return None
+    who_auto = not found.get("who")
+    fields = {key: (found.get(key) or "未知") for key in REPORT_NAMES}
+    if who_auto:
+        fields["who"] = sender + (f":{session}" if session else "")
+    missing = [key for key in REPORT_NAMES if key != "who" and not found.get(key)]
+    out = {"fields": fields, "missing": missing, "who_source": "auto" if who_auto else "provided"}
+    if missing:
+        out["warning"] = f"缺 {len(missing)} 欄：" + "、".join(REPORT_NAMES[key] for key in missing) + "，已記成未知"
+    return out
+
+
+def _report_from_metadata(metadata: dict) -> dict | None:
+    """資料格式錯誤時保留舊訊息可讀，不把壞資料冒充解析成功。"""
+    raw = metadata.get("report_fields")
+    if not isinstance(raw, str):
+        return None
+    try:
+        report = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(report, dict) or not isinstance(report.get("fields"), dict):
+        return None
+    if set(report["fields"]) != set(REPORT_NAMES) or not all(isinstance(v, str) for v in report["fields"].values()):
+        return None
+    if not isinstance(report.get("missing"), list) or not all(isinstance(k, str) and k in REPORT_NAMES and k != "who" for k in report["missing"]):
+        return None
+    if report.get("who_source") not in ("auto", "provided"):
+        return None
+    if "warning" in report and not isinstance(report["warning"], str):
+        return None
+    return report
+
+
 def _fmt(m: dict) -> dict:
     md = m.get("metadata") or {}
-    return {
+    out = {
         "id": m.get("id"),
         "text": m.get("memory"),
         "agent": m.get("agent_id"),
@@ -208,6 +272,10 @@ def _fmt(m: dict) -> dict:
         "updated_by": md.get("updated_by"),
         "version": _version(m.get("memory")),  # memory_update／memory_delete 的 base_version
     }
+    report = _report_from_metadata(md) if md.get("type") == "message" else None
+    if report is not None:
+        out["report"] = report
+    return out
 
 
 _store_list_calls = {"n": 0}  # 本程序起來後 STORE.list 真的被呼叫幾次（含兩層、經歷以外的區；/health 回報）
@@ -224,13 +292,26 @@ def _uid_for(type_: str) -> str:
     return OPS_UID if type_ in OPS_TYPES else USER_ID
 
 
+_list_read_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="rt-list-read")
+
+
+@_diag.timed("list_fetch_ms")
 def _list_all_fetch() -> list:
     """真的去儲存層整批撈兩層（不經快取）。
     先列原則記憶層再列交流層：搬舊資料（roundtable → roundtable-ops）途中，搬到一半的那則最多兩邊都列到，
     照編號去重，不會漏。"""
+    if os.environ.get("RT_LIST_PARALLEL", "0") == "1":
+        # Each task gets its own Context copy. Merge in the original fixed layer order.
+        futures = [_list_read_pool.submit(contextvars.copy_context().run, _list_uid, uid)
+                   for uid in (USER_ID, OPS_UID)]
+        concurrent.futures.wait(futures)
+        layers = [future.result() for future in futures]  # Any incomplete layer fails the whole read.
+    else:
+        layers = [_list_uid(USER_ID), _list_uid(OPS_UID)]
     seen = {}
-    for m in _list_uid(USER_ID) + _list_uid(OPS_UID):
-        seen.setdefault(m.get("id"), m)
+    for layer in layers:
+        for m in layer:
+            seen.setdefault(m.get("id"), m)
     return list(seen.values())
 
 
@@ -245,7 +326,13 @@ def _list_all_fetch() -> list:
 # - RT_LIST_CACHE_S=0 只是不記結果、也不進 single-flight 鎖，每次各自去撈（審查時量到關快取還進鎖會把所有撈排成一列，
 #   公告欄 feed 中位數回到 8 秒；現在關快取就是回到改前「各自撈」的行為）。
 LIST_CACHE_S = float(os.environ.get("RT_LIST_CACHE_S", "5") or 0)
-_list_cache = {"rows": None, "at": 0.0, "gen": 0, "store": None, "hits": 0, "fetches": 0, "completed": 0}
+# 過期先給舊的（stale-while-revalidate，2026-11-22 負載查核二）：快取過期後再 RT_LIST_STALE_S 秒內（預設 0＝關），
+# 來讀的人直接拿上一份，背景只派一個人去重撈，沒人要排隊。起因：等信器一群 15–20 個同一秒來，剛好撞上過期，
+# 51% 的收信排隊等同一次重撈（約 0.69 秒）。本程序寫入照舊立刻作廢（rows 清空），寫完下一次讀一定等新資料，不吃舊的；
+# 只有「外部直接寫 Mem0」最晚 RT_LIST_CACHE_S＋RT_LIST_STALE_S 秒後才看到。
+LIST_STALE_S = float(os.environ.get("RT_LIST_STALE_S", "0") or 0)
+_list_cache = {"rows": None, "at": 0.0, "gen": 0, "store": None, "hits": 0, "fetches": 0, "completed": 0,
+               "stale_hits": 0, "bg_refresh": 0, "bg_errors": 0}
 _list_meta_lock = threading.Lock()   # 保護 _list_cache 這個 dict
 _list_fetch_lock = threading.Lock()  # single-flight：同時只有一個人真的去撈
 
@@ -255,6 +342,101 @@ def _list_invalidate() -> None:
     with _list_meta_lock:
         _list_cache["gen"] += 1
         _list_cache["rows"] = None
+
+
+# 寫入後只換那一筆（2026-11-30）：原本每次寫入都把整份快取作廢，下一個讀的人要整批重撈（線上約 6,200 筆、1.1～1.3 秒），
+# 大量寫入時所有讀取都在排隊等重撈。現在寫完只把「那一筆」從儲存層重讀一次（約 5 毫秒）換進快取：
+# - 換進去的列是儲存層讀回來的，不是本程序手上的文字，所以 memory_update／memory_delete 的「改完讀回核對」仍然有效；
+# - 版本號照樣加一（正在整批撈的那次不存）；快取時間戳不動，外部直接寫 Mem0 最晚多久看到跟原本一樣；
+# - 任何對不上（沒有快取、撈到一半被別人換過、單筆讀失敗、讀回的編號不對、不確定在哪一層）都退回整份作廢；
+# - 寫進封存區等「不在 _list_all 裡的層」本來就不影響這份快取，不作廢。
+# 關掉：環境變數 RT_LIST_PATCH=0（回到每次寫入整份作廢）。
+LIST_PATCH = os.environ.get("RT_LIST_PATCH", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _list_layers() -> tuple:
+    return (USER_ID, OPS_UID)  # _list_all 涵蓋的兩層（呼叫時才取值）
+
+
+def _list_patch_fallback() -> None:
+    """換單筆沒把握時退回整份作廢，並記一次（/health 的 patch_fallbacks）。"""
+    with _list_meta_lock:
+        _list_cache["gen"] += 1
+        _list_cache["rows"] = None
+        _list_cache["patch_fallbacks"] = _list_cache.get("patch_fallbacks", 0) + 1
+
+
+def _list_patch(memory_id, *, uid=None, removed: bool = False) -> None:
+    """寫入成功後呼叫。uid 有給（新增）就知道在哪一層；沒給（修改、刪除）用快取裡有沒有這一筆和讀回的 user_id 判斷。
+    這裡只是維護快取：自己出任何錯都退回整份作廢，不能讓已經寫成功的動作被報成失敗。"""
+    try:
+        _list_patch_do(memory_id, uid=uid, removed=removed)
+    except Exception:  # noqa: BLE001
+        _list_patch_fallback()
+    except BaseException:
+        _list_patch_fallback()
+        raise
+
+
+def _list_patch_do(memory_id, *, uid=None, removed: bool = False) -> None:
+    if not LIST_PATCH or not memory_id or LIST_CACHE_S <= 0:
+        return _list_invalidate()
+    if uid is not None and uid not in _list_layers():
+        return  # 寫在封存區等別層：_list_all 看不到，不用動
+    with _list_meta_lock:
+        rows, gen, store = _list_cache["rows"], _list_cache["gen"], _list_cache["store"]
+        dead = time.monotonic() - _list_cache["at"] >= LIST_CACHE_S + LIST_STALE_S
+    if rows is None or store is not STORE or dead:  # dead：整份已過期到沒人會讀，換單筆是白工
+        return _list_patch_fallback()
+    at = next((i for i, m in enumerate(rows) if m.get("id") == memory_id), -1)
+    row = None
+    if removed:
+        if at < 0:
+            # 快取裡本來就沒有（別層的，或外部剛加、快取還沒看到的）：rows 不用動，但版本號要加一，
+            # 不然正在整批撈的那一次（可能已經列到這一筆）撈完會把剛刪掉的存回快取。
+            with _list_meta_lock:
+                _list_cache["gen"] += 1
+            return
+        try:
+            still = STORE.get(memory_id)
+        except Exception:  # noqa: BLE001
+            return _list_patch_fallback()
+        if still:  # 儲存層說還在：不從快取拿掉，整份重撈讓呼叫端的讀回核對看到真相
+            return _list_patch_fallback()
+    else:
+        try:
+            row = STORE.get(memory_id)
+        except Exception:  # noqa: BLE001 單筆讀失敗就退回整份作廢，不能讓寫入因此失敗
+            row = None
+        if not isinstance(row, dict) or row.get("id") != memory_id:
+            return _list_patch_fallback()
+        if uid is not None and row.get("user_id") not in (None, uid):
+            return _list_patch_fallback()  # 讀回來說它在別層，跟寫入時指定的不一致：不猜
+        layer = uid if uid is not None else row.get("user_id")
+        if layer not in _list_layers():
+            if at < 0 and layer is not None:
+                return  # 確定是別層的列（例如回收桶那筆被標成已還原）
+            return _list_patch_fallback()  # 不確定，或快取裡有但讀回來說它在別層：整份重撈最保險
+        row = {**row, "metadata": dict(row.get("metadata") or {})}
+        like = rows[at] if at >= 0 else (rows[0] if rows else None)
+        if like is None or "score" not in like:
+            row.pop("score", None)  # 單筆讀回多一個 score 欄，整批列表沒有；對齊成列表的樣子
+    with _list_meta_lock:
+        if _list_cache["gen"] != gen or _list_cache["rows"] is not rows or _list_cache["store"] is not STORE:
+            _list_cache["gen"] += 1  # 這段時間有別人動過快取：不猜，整份作廢
+            _list_cache["rows"] = None
+            _list_cache["patch_fallbacks"] = _list_cache.get("patch_fallbacks", 0) + 1
+            return
+        new = list(rows)  # 不改原 list：別的執行緒可能正在拷貝它
+        if removed:
+            del new[at]
+        elif at >= 0:
+            new[at] = row
+        else:
+            new.append(row)
+        _list_cache["gen"] += 1
+        _list_cache["rows"] = new
+        _list_cache["patches"] = _list_cache.get("patches", 0) + 1
 
 
 def _list_cached_rows():
@@ -270,6 +452,54 @@ def _copy_rows(rows: list) -> list:
     return [{**m, "metadata": dict(m.get("metadata") or {})} for m in rows]
 
 
+def _list_stale_rows():
+    """過期但還在「先給舊的」寬限內的上一份；寫入作廢過（rows 清空）或換過 Store 就沒有。"""
+    with _list_meta_lock:
+        rows = _list_cache["rows"]
+        if (rows is not None and _list_cache["store"] is STORE
+                and time.monotonic() - _list_cache["at"] < LIST_CACHE_S + LIST_STALE_S):
+            _list_cache["stale_hits"] += 1
+            return rows
+    return None
+
+
+def _list_fetch_store():
+    """真的撈一次並存進快取；呼叫端必須已持有 _list_fetch_lock。撈的途中有人寫入（版本號變了）就不存。"""
+    with _list_meta_lock:
+        gen = _list_cache["gen"]
+        _list_cache["fetches"] += 1
+        t0 = time.monotonic()  # 用開始撈的時刻當快取時間，撈得越久快取越早過期，不會多留
+    rows = _list_all_fetch()
+    with _list_meta_lock:
+        if _list_cache["gen"] == gen:  # 撈的途中沒有人寫入，才存
+            _list_cache.update(rows=rows, at=t0, store=STORE, completed=_list_cache["completed"] + 1)
+    return rows
+
+
+def _list_refresh_bg() -> None:
+    """背景重撈一次。已經有人在撈（拿不到鎖）就不再派；撈失敗只記數，舊的那份過了寬限自然失效、改回排隊撈。"""
+    if not _list_fetch_lock.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            with _list_meta_lock:
+                _list_cache["bg_refresh"] += 1
+            _list_fetch_store()
+        except Exception as e:  # noqa: BLE001 背景執行緒不能讓錯誤吞掉鎖
+            with _list_meta_lock:
+                _list_cache["bg_errors"] += 1
+            print(f"[list-cache] 背景重撈失敗：{type(e).__name__}", flush=True)
+        finally:
+            _list_fetch_lock.release()
+
+    try:
+        threading.Thread(target=run, name="rt-list-refresh", daemon=True).start()
+    except Exception:
+        _list_fetch_lock.release()
+        raise
+
+
 def _list_all() -> list:
     """兩層合併的全部記憶（收件匣、公告欄、認領、memory_get 等都讀這個，不用管東西在哪一層）。
     有快取（見上面說明）；有快取時回傳的是拷貝，呼叫端可以放心改；關快取時是儲存層給的原列。"""
@@ -282,7 +512,14 @@ def _list_all() -> list:
     rows = _list_cached_rows()
     if rows is not None:
         return _copy_rows(rows)
+    if LIST_STALE_S > 0:
+        rows = _list_stale_rows()
+        if rows is not None:  # 過期先給舊的，背景派一個人去撈
+            _list_refresh_bg()
+            return _copy_rows(rows)
+    _lock_t0 = time.perf_counter()
     with _list_fetch_lock:  # single-flight：同時只有一個人真的去撈，其他人等這一次的結果
+        _diag.elapsed("list_lock_wait_ms", _lock_t0)
         rows = _list_cached_rows()  # 等鎖的這段時間別人可能剛撈好
         if rows is not None:
             return _copy_rows(rows)
@@ -292,14 +529,7 @@ def _list_all() -> list:
             if rows is not None and _list_cache["store"] is STORE and _list_cache["completed"] != completed:
                 _list_cache["hits"] += 1
                 return _copy_rows(rows)
-        with _list_meta_lock:
-            gen = _list_cache["gen"]
-            _list_cache["fetches"] += 1
-            t0 = time.monotonic()  # 用開始撈的時刻當快取時間，撈得越久快取越早過期，不會多留
-        rows = _list_all_fetch()
-        with _list_meta_lock:
-            if _list_cache["gen"] == gen:  # 撈的途中沒有人寫入，才存
-                _list_cache.update(rows=rows, at=t0, store=STORE, completed=_list_cache["completed"] + 1)
+        rows = _list_fetch_store()
     return _copy_rows(rows)
 
 
@@ -308,30 +538,43 @@ def _list_cache_stats() -> dict:
     with _list_meta_lock:
         h, f = _list_cache["hits"], _list_cache["fetches"]
         age = round(time.monotonic() - _list_cache["at"], 1) if _list_cache["rows"] is not None else None
+        sh, bg, be = _list_cache["stale_hits"], _list_cache["bg_refresh"], _list_cache["bg_errors"]
+        pn, pf = _list_cache.get("patches", 0), _list_cache.get("patch_fallbacks", 0)
     return {"hits": h, "fetches": f, "hit_rate": round(h / (h + f), 3) if h + f else None, "ttl_s": LIST_CACHE_S,
-            "age_s": age, "store_list_calls": _store_list_calls["n"]}
+            "age_s": age, "store_list_calls": _store_list_calls["n"],
+            "stale_s": LIST_STALE_S, "stale_hits": sh, "bg_refresh": bg, "bg_errors": be,
+            "patch_on": LIST_PATCH, "patches": pn, "patch_fallbacks": pf}
 
 
 def _st_add(uid: str, agent_id, text: str, metadata: dict) -> dict:
     """STORE.add 再作廢 _list_all 快取（所有寫入都走這三個包裝，不直接呼叫 STORE.add／update／delete）。"""
     try:
-        return STORE.add(uid, agent_id, text, metadata)
-    finally:
-        _list_invalidate()
+        row = STORE.add(uid, agent_id, text, metadata)
+    except BaseException:
+        _list_invalidate()  # 寫入出錯時不知道到底寫進去沒有：整份作廢
+        raise
+    _list_patch((row or {}).get("id"), uid=uid)
+    return row
 
 
 def _st_update(memory_id: str, text: str, metadata: dict) -> None:
     try:
-        return STORE.update(memory_id, text, metadata)
-    finally:
+        res = STORE.update(memory_id, text, metadata)
+    except BaseException:
         _list_invalidate()
+        raise
+    _list_patch(memory_id)
+    return res
 
 
 def _st_delete(memory_id: str) -> None:
     try:
-        return STORE.delete(memory_id)
-    finally:
+        res = STORE.delete(memory_id)
+    except BaseException:
         _list_invalidate()
+        raise
+    _list_patch(memory_id, removed=True)
+    return res
 
 
 def _match(m: dict, **want) -> bool:
@@ -465,12 +708,31 @@ def _priority(md: dict) -> int:
     return int(v) if v in ("1", "2", "3", "4", "5") else 0
 
 
-@mcp.tool()
+def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) -> dict:
+    """按完整 ID 直接讀儲存層；結果未知時不重寫、不猜 ID、不帶出他筆內容。"""
+    out = {"verified": False, "id": memory_id or None,
+           "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    if not memory_id:
+        return dict(out, reason="missing_id", retry_write=False)
+    try:
+        row = STORE.get(memory_id)
+    except Exception:
+        return dict(out, reason="lookup_failed", retry_write=False)
+    if row is None:
+        return dict(out, reason="not_found", retry_write=False)
+    if not isinstance(row, dict) or not isinstance(row.get("metadata"), dict):
+        return dict(out, reason="invalid_record", retry_write=False)
+    if (row.get("id") != memory_id or row.get("memory") != text
+            or row.get("user_id") != _uid_for(metadata["type"])
+            or any(row["metadata"].get(k) != v for k, v in metadata.items())
+            or (agent_id is not None and row.get("agent_id") != agent_id)):
+        return dict(out, reason="mismatch", retry_write=False)
+    return dict(out, verified=True, record=_fmt(row))
+
+
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def project_status(project: str) -> dict:
-    """查某專案目前的進度（status）。開工前先呼叫。pingpong=true 表示使用者在白板打開了這個專案的「乒乓」。
-    blocked_on_user=true 表示專案卡在等使用者（「現在」那行或第一個沒勾的小目標在等使用者決定、批准、回答），
-    blocked_why 是那一句；乒乓遇到這種專案不碰，報告寫「卡在你的回答」。
-    priority 是使用者在白板設的優先序（1 最優先…4；0＝沒設）；5＝暫停，paused=true，這時 pingpong 一律回 false（乒乓跳過）。"""
+    """查某專案目前的進度卡。開工前先呼叫；回傳含 version、pingpong、blocked_on_user、priority、paused。"""
     p = _proj(project)
     raw = [m for m in _list_all() if _match(m, project=p, type="status")]
     found = [_fmt(m) for m in raw]
@@ -497,22 +759,9 @@ def _check_done(stage: str, text: str):
                          "請改 stage=verifying，或先把小目標勾完再標 done")
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def project_set_status(project: str, summary: str, stage: str = "", base_version: str = "", session: str = "") -> dict:
-    """更新某專案唯一的 status（沒有就建立）。收工後呼叫。summary 寫結論與下一步，會整筆取代舊內容，仍有效的舊內容要保留進去。
-    summary 開頭請先寫這幾行白話（公告欄白板照這個顯示給使用者看，不寫技術細節；每行都可省略，但請盡量寫）：
-      名稱：給人看的中文名稱（例：弱點掃描）
-      主管：誰負責、誰拍板
-      做事：誰在做（例：Codex laptop）
-      現在：一句話講卡在哪、在等誰（例：Codex 發起，等 Claude 回覆）
-      - [x] 已完成的小目標（一行一個，照順序）
-      - [ ] 還沒完成的小目標
-    之後空一行，再寫技術細節與下一步。第幾天、更新幾次由伺服器自動算，不用寫。
-    已有 status 時必須帶 base_version（project_status 回傳的 version），表示你看過最新內容才改；
-    版本不符代表別人剛改過，會拒絕並回傳最新內容，請重讀後再改。stage 不填就沿用原本的階段。
-    標完成（stage=done，或不填而原本就是 done）時小目標要全部勾完；還有「- [ ]」會被拒絕，請改 verifying 或先勾完。
-    使用者在白板設的乒乓開關、優先序會原樣留著，不用帶。
-    Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串分）；回傳的 week_count 是你這個身分本週第幾筆寫入。"""
+    """更新某專案唯一的進度卡（沒有就建立），整筆取代舊內容。已有卡時必須帶 base_version；summary 開頭的白話格式看技能 use-roundtable。"""
     p = _proj(project)
     sess = _label(session)
     if stage and stage not in STAGES:
@@ -540,15 +789,14 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
             res = _add(text, md)
             out = {"created": True, "by": me, "version": _version(text), "result": res}
             mid = _first_id(res)
+        out["readback"] = _write_readback(mid, text, md, me if "created" in out else None)
     out["week_count"] = _wlog("update" if "updated" in out else "add", "status", p, mid, len(summary or ""), sess)
     return out
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_check(project: str = "", target: str = "") -> list:
-    """查有沒有 AI 正在動某專案或目標（claim）。動手前先呼叫；有別人的 claim 就停下來問使用者。
-    要動某台機器或服務時只帶 target（不帶 project），才看得到它掛在其他專案下的 claim。
-    stale=true 表示超過 24 小時沒更新，可能是忘了放掉，仍要先問使用者再接手。"""
+    """查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。"""
     p = _proj(project) if project.strip() else None
     t = _norm(target) if target.strip() else None
     out = []
@@ -561,19 +809,24 @@ def claim_check(project: str = "", target: str = "") -> list:
     return out
 
 
-@mcp.tool()
-def claim_create(project: str, target: str, summary: str) -> dict:
-    """開工標記：宣告你正在動某個目標。target 寫主機或服務名（例如 vm101、mem0-mcp），不要寫工作名稱。
-    同一個 target 只要有別的 AI 的有效 claim 就拒絕，不分專案；自己已有的 claim 會被更新（續期）。
-    別人的 claim 超過 24 小時沒更新視為過期，可接手，但回傳會附 warning，請告訴使用者。"""
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
+def claim_create(project: str, target: str, summary: str, session: str = "") -> dict:
+    """開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
+    Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。"""
     p, t = _proj(project), _clean(target, "target", 80).lower()
     me = current_agent.get()
+    sess = _label(session)
     text = "[進行中] " + _body(summary, "summary")
     md = {"project": p, "type": "claim", "target": t}
+    if sess:
+        md["session"] = sess
     with _write_lock:
         mine, stale = None, []
         for m in _claims(t):
             if m.get("agent_id") in _names(me):  # 舊名開的 claim 也算自己的
+                other_sess = (m.get("metadata") or {}).get("session") or ""
+                if sess and other_sess and other_sess != sess and _age_hours(m) <= CLAIM_TTL_HOURS:
+                    raise ValueError(f"你的身分另一串 {other_sess} 已在處理 {t}，請先問使用者")
                 mine = m
             elif _age_hours(m) <= CLAIM_TTL_HOURS:
                 other = (m.get("metadata") or {}).get("project")
@@ -593,22 +846,31 @@ def claim_create(project: str, target: str, summary: str) -> dict:
     return out
 
 
-@mcp.tool()
-def claim_release(project: str, target: str) -> dict:
-    """收工移除：只能移除你自己的 claim（同一個 target 不分專案都會放掉；同一個 AI 的其他對話開的也會一起放掉）。"""
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
+def claim_release(project: str, target: str, session: str = "") -> dict:
+    """收工移除自己的 claim（同 target 不分專案都會放掉）。帶 session 只放這一串開的（和沒記串名的舊 claim），
+    不動同身分其他串的；不帶 session 照舊全放。"""
     _proj(project)
     t = _clean(target, "target", 80)
+    sess = _label(session)
     with _write_lock:
         mine = [m for m in _claims(t) if m.get("agent_id") in _names(current_agent.get())]
+        kept = []
+        if sess:
+            kept = [m for m in mine if ((m.get("metadata") or {}).get("session") or sess) != sess]
+            mine = [m for m in mine if m not in kept]
         for m in mine:
             _st_delete(m["id"])
-    return {"released": len(mine)}
+    out = {"released": len(mine)}
+    if kept:
+        out["kept_other_sessions"] = sorted({(m.get("metadata") or {}).get("session") for m in kept})
+    return out
 
 
-@mcp.tool()
-def memory_add(type: str, project: str, content: str, session: str = "") -> dict:
-    """新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰。
-    Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串分）；回傳的 week_count 是你這個身分本週第幾筆寫入。"""
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
+def memory_add(type: str, project: str, content: str, session: str = "", operation_id: str = "") -> dict:
+    """新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
+    可帶 operation_id（每次有意新增產生一個 UUID，逾時或沒收到回覆就用同一個重送，只會存一筆、回原 ID）；省略則每次都是新的一筆。"""
     sess = _label(session)
     if type not in TYPES_ADD:
         raise ValueError(f"type 只能是 {TYPES_ADD}；進度請用 project_set_status，標記請用 claim_create")
@@ -616,11 +878,34 @@ def memory_add(type: str, project: str, content: str, session: str = "") -> dict
     body = _body(content, "content")
     if any(FOOT_RE.match(x.strip()) for x in body.split("\n")):
         raise ValueError("「YYYY-MM-DD 使用者補充：」只能由使用者在公告欄加，內文請換個寫法")
+    original = body
     if not re.match(r"\d{4}-\d{2}-\d{2}", body):  # 每一則開頭都要有時間戳（當地時間），已自帶日期的不重複加
         body = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M ") + body
     p = _proj(project)
-    res = _add(tag + body, {"project": p, "type": type})
-    return {"by": current_agent.get(), "result": res, "week_count": _wlog("add", type, p, _first_id(res), len(body), sess)}
+    metadata = {"project": p, "type": type}
+    me = current_agent.get()
+    if operation_id:
+        try:
+            key = uuid.UUID(operation_id)
+        except ValueError:
+            raise ValueError("operation_id 必須是 UUID") from None
+        # 指紋用加時間戳之前的內容，重送時才會一樣
+        fingerprint = hashlib.sha256(json.dumps([type, p, original, sess]).encode()).hexdigest()
+        try:
+            row, created = STORE.add_once(_uid_for(type), me, tag + body, metadata, key, fingerprint)
+        except BaseException:
+            _list_invalidate()
+            raise
+        _list_patch((row or {}).get("id"), uid=_uid_for(type))
+        res = _added(row)
+        if not created:
+            return {"by": me, "result": res, "week_count": None, "replayed": True}
+    else:
+        res = _add(tag + body, metadata)
+    mid = _first_id(res)
+    readback = _write_readback(mid, tag + body, metadata, me)
+    return {"by": me, "result": res, "readback": readback,
+            "week_count": _wlog("add", type, p, mid, len(body), sess)}
 
 
 def _group(name: str) -> str:
@@ -754,16 +1039,10 @@ def _waits(m: dict) -> list:
 
 
 def _is_todo(m: dict) -> bool:
-    """待辦＝要對方動手、還沒結案、對方還沒按已讀。寄給使用者的信 AI 不會讀，結案（使用者按「看過了」）前都算等使用者。
-    寄給好幾位的：還有任何一位沒按已讀（或其中有使用者）就算待辦。"""
+    """待辦＝要對方動手、寄件人還沒結案（也沒撤回）。已讀不是結案：全員已讀也留在待辦，追到寄件人結案才離開
+    。目前沒有「收件人回覆了就算有答案」的判斷，只有寄件人結案或撤回才離開。"""
     md = m.get("metadata") or {}
-    if md.get("type") != "message" or md.get("needs_action") != "yes" or _closed(m) or _is_test(m):
-        return False
-    parts = _tos(md.get("to"))
-    if len(parts) > 1:
-        readers = _readers(m)
-        return any(not _handled(x, readers) for x in parts)
-    return md.get("to") == "user" or not _readers(m)
+    return md.get("type") == "message" and md.get("needs_action") == "yes" and not _closed(m) and not _is_test(m)
 
 
 def _created(m: dict):
@@ -942,6 +1221,42 @@ def _atts(m: dict) -> list:
     return [x for x in ((m.get("metadata") or {}).get("attachments") or "").split(",") if x]
 
 
+# 留言讀取權限：RT_MSG_ACL=on 時，留言只有寄件人（同身分任一串）、
+# 收件人（含 all、群組、舊名、寄給本身分某一串）和使用者（公告欄）讀得到；讀不到的一律回「找不到」，不透露存在。
+# 預設 off＝跟改版前一樣（大家都讀得到），方便灰度與秒退：拿掉環境變數重啟就回舊行為。
+def _msg_acl_on() -> bool:
+    return (os.environ.get("RT_MSG_ACL") or "off").strip().lower() == "on"
+
+
+def _can_read_msg(m: dict, who: str) -> bool:
+    md = m.get("metadata") or {}
+    if md.get("type") != "message" or who == "user":
+        return True
+    me = _canon(_sub(who or "")[0])
+    if not me:
+        return False
+    if _canon(_sub(md.get("from") or m.get("agent_id") or "")[0]) == me:
+        return True
+    return _for_me(md.get("to") or "", me)
+
+
+def _msg_hidden(m: dict) -> bool:
+    """目前這個 MCP 身分讀不到這則留言（權限開著才會是 True）。"""
+    return _msg_acl_on() and not _can_read_msg(m, current_agent.get())
+
+
+def _guard_msg(message_id: str) -> None:
+    """MCP 工具動留言前先查：讀不到的跟不存在一樣回「找不到原留言」。公告欄（使用者）不走這裡。"""
+    if not _msg_acl_on():
+        return
+    try:
+        m = _find_message(message_id)
+    except ValueError:
+        return  # 交給原本的流程回原本的錯誤
+    if _msg_hidden(m):
+        raise ValueError("找不到原留言")
+
+
 def _find_message(message_id: str, items=None) -> dict:
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", message_id or ""):
         raise ValueError("留言編號格式不對")
@@ -981,6 +1296,7 @@ def _vote(actor: str, message_id: str, vote: int) -> dict:
 @mcp.tool()
 def message_vote(message_id: str, vote: int) -> dict:
     """為留言按讚(1)、倒讚(-1)或撤回(0)。每個 MCP 身分每則只留一票；不能替別人投票。表決不是使用者批准。"""
+    _guard_msg(message_id)
     return _vote(current_agent.get(), message_id, vote)
 
 
@@ -1013,6 +1329,43 @@ def _opinions(m: dict, items: list, active: set | None = None) -> dict | None:
     return out
 
 
+def _route_guard(frm: str, fs: str, parts: list) -> tuple:
+    """寄信串名守門：不擋信。寄給 claude 身分的某串，串名不在路由表（或標了 archived）
+    就照寄並多抄一份給預設收件人；寫成 local_ 編號前綴而路由表有登記就換成串名。路由表讀不到就完全不動。回 (新收件清單, 說明清單)。"""
+    routes = _routes()
+    if not routes:
+        return parts, []
+    me_claude = _canon("claude")
+    labels = {v.get("label") for v in routes.values() if v.get("label") and not v.get("archived")}
+    by_id = {k: v.get("label") for k, v in routes.items() if k.startswith("local_") and v.get("label")}
+    # 預設收件人＝路由表裡 projects 含 * 的那一串（跟 session_lookup／to="auto" 同一個來源）；路由表沒標就沿用 navigator
+    nav_label = (_lookup.navigator(routes) if _lookup is not None else "") or "navigator"
+    nav = f"{me_claude}:{nav_label}"
+    out, notes, orphan = [], [], False
+    for t in parts:
+        base, lab = _sub(t)
+        if not lab or _canon(base) != me_claude:
+            out.append(t)
+            continue
+        if lab.startswith("local_"):
+            full = next((k for k in by_id if k.startswith(lab)), None)
+            if full:
+                notes.append(f"{lab} 是 App 編號，已換成串名 {by_id[full]}")
+                lab = by_id[full]
+                t = f"{base}:{lab}"
+                if fs and _canon(t) == f"{_canon(frm)}:{fs}":
+                    raise ValueError(f"不能寄給自己（{t}）")
+        if lab not in labels:
+            notes.append(f"{lab} 不在路由表（或已封存），已抄給預設收件人")
+            orphan = True
+        if _canon(t) not in {_canon(x) for x in out}:
+            out.append(t)
+    sender_is_nav = _canon(frm) == me_claude and fs == nav_label
+    if orphan and not sender_is_nav and _canon(nav) not in {_canon(x) for x in out}:
+        out.append(nav)
+    return out, notes
+
+
 def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
            attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
            due_hours: float = 0, escalate_to: str = "", extra: dict | None = None) -> dict:
@@ -1039,16 +1392,25 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
             parts.append(t)
     if len(parts) > TO_MAX:
         raise ValueError(f"一則最多寄給 {TO_MAX} 位")
+    parts, rerouted = _route_guard(frm, fs, parts)  # 守門放在 TO_MAX 檢查之後，加預設收件人可多一位
     t = ",".join(parts)
     subj = _body(subject, "subject")
     if len(subj) > 80:
         raise ValueError("subject 太長（上限 80 字），細節請放 body 或 ref 檔案")
-    b = _body(body, "body") if (body or "").strip() else ""
+    try:
+        b = _body(body, "body") if (body or "").strip() else ""
+    except ValueError as exc:
+        if len((body or "").strip()) > 1000 and _parse_report(body, frm, fs) is not None:
+            raise ValueError(str(exc) + "；請把全文放 ref") from None
+        raise
     text = f"[訊息] {frm}{':' + fs if fs else ''}→{t}｜{subj}" + (f"｜{b}" if b else "")
     md = {"type": "message", "to": t, "from": frm, "subject": subj, "body": b,
           "needs_action": "yes" if needs_action else "no", "read_by": "",
           "project": _proj(project) if (project or "").strip() else "general", "ref": (ref or "").strip()[:200],
           "attachments": ",".join(atts)}
+    report = _parse_report(b, frm, fs)
+    if report is not None:
+        md["report_fields"] = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
     if fs:
         md["from_session"] = fs
     if atts:
@@ -1078,7 +1440,10 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
         if chain:
             md["escalate_to"] = ",".join(chain)
         text += f"｜期限 {_due_label(due_at)}（逾期沒回會標記並照升級鏈通知）"
-    return _added(_st_add(OPS_UID, frm, text, md))
+    out = _added(_st_add(OPS_UID, frm, text, md))
+    if rerouted:
+        out["rerouted"] = rerouted
+    return out
 
 
 def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
@@ -1100,7 +1465,7 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
                 "note": f"用「{q[:60]}」找不到負責的串或專案，改寄 {fb}"}
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
                   session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "") -> dict:
@@ -1129,7 +1494,10 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     if (to or "").strip().lower() == "auto":
         to, auto = _auto_to(me, session, project, subject)
     old = [x.strip() for x in (closes or "").split(",") if x.strip()][:10]
+    if (reply_to or "").strip():
+        _guard_msg(reply_to.strip())
     for mid in old:  # 先檢查再寄，避免寄出去了才發現不能結
+        _guard_msg(mid)
         om = _find_message(mid)
         if _canon(_sub((om.get("metadata") or {}).get("from"))[0]) != _canon(me):
             raise ValueError(f"closes 只能結你自己寄的留言，{mid} 不是")
@@ -1139,6 +1507,9 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
                 ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
+    report = _parse_report(_body(body, "body") if (body or "").strip() else "", me, _label(session))
+    if report is not None:
+        out["report"] = report
     if auto:
         out["auto"] = auto
     if old:
@@ -1155,6 +1526,7 @@ def message_close(message_id: str, reason: str, session: str = "", undo: bool = 
     undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看得出是哪一串結的。寄錯要作廢請用 message_recall。"""
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
+    _guard_msg(message_id)
     return _close(who, message_id, reason, undo=undo)
 
 
@@ -1167,6 +1539,7 @@ def message_recall(message_id: str, reason: str, session: str = "", undo: bool =
     已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回。Claude 的對話串請帶 session=串名。"""
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
+    _guard_msg(message_id)
     return _recall(who, message_id, reason, undo=undo)
 
 
@@ -1174,6 +1547,7 @@ def message_recall(message_id: str, reason: str, session: str = "", undo: bool =
 def message_ask_opinion(message_id: str) -> dict:
     """把你自己已經送出的一則留言改成「徵求意見」（每位收件者都要回覆）。只有原發問者能改。"""
     me = current_agent.get()
+    _guard_msg(message_id)
     with _write_lock:
         items = _list_all()
         m = _find_message(message_id, items)
@@ -1483,22 +1857,18 @@ def _escalate_loop() -> None:
             print(f"[逾期升級] 這輪失敗：{e}", flush=True)
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def inbox(include_read: bool = False, session: str = "", projects: str = "") -> list:
-    """看寫給你（或全體）的留言，預設只列未讀。每次開工先呼叫；處理完用 message_ack 標記已讀。
-    留言若是回覆別則（reply_to 有值），reply_to_info 會附上原留言的主旨、內文與附件編號；
-    使用者常把截圖附在被引用的原留言上，附件用 attachment_get 看。
-    Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分隔；hook 提示會告訴你該帶什麼），
-    就只會看到「直接寄給本串（claude-laptop:串名，舊寫法 claude:串名 也算）」、「回覆本串留言」與「寄給 claude/all
-    且專案在訂閱內」的信，已讀也只算本串的；ACK 時記得一樣帶 session。不帶參數＝舊行為（整個身分共用一個收件匣）。
-    改名前用舊名（claude）寄的信、標的已讀，都算同一個身分的。
-    寄件人已結案（closed 有值：已完成、被取代）的信預設不列，include_read=true 才列。
-    寄件人撤回（closed.kind=recall，作廢）的信：沒讀過的不列；你之前讀過的會再列一次，表示那封作廢、照它做的請停手，
-    看完 message_ack 就不再列。超過 14 天的舊留言會自動封存、不再列出（memory_search 帶 archived=true 找）。"""
+    """看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。"""
     me = _canon(current_agent.get())
     label = _label(session)
     tag = f"{me}:{label}" if label else ""
-    want = _proj_filter(projects) if (label or (projects or "").strip()) else (lambda proj: True)
+    # 用「串名＋訂閱專案」分信的只有 RT_SESSION_SUB_IDS 裡的身分（預設 Claude）。其他身分帶 session 卻沒給 projects 時，
+    # 以前會把寫給整個身分的直寄和廣播全部濾掉、靜默回空（2026-11-26 審查）；現在照全收。
+    # 要退回舊行為：把那個身分加進 RT_SESSION_SUB_IDS。
+    sub_ids = {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
+    scoped = (bool(label) and me in sub_ids) or bool((projects or "").strip())
+    want = _proj_filter(projects) if scoped else (lambda proj: True)
     out = []
     items = _list_all()
     by_id = {m.get("id"): m for m in items}
@@ -1551,6 +1921,10 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
             continue
         info = None
         parent = parent_of(md.get("reply_to"))
+        if parent is not None and _msg_acl_on() and not _can_read_msg(parent, me)                 and not _can_read_msg(parent, md.get("from") or ""):
+            # 原信我讀不到、回覆的人也讀不到：只給編號。回覆的人自己是原信當事人時照舊附上（像轉寄，由他決定）
+            info = {"id": parent.get("id"), "hidden": True}
+            parent = None
         if parent is not None:
             pm = parent.get("metadata") or {}
             info = {"id": parent.get("id"), "from": pm.get("from"), "to": pm.get("to"), "subject": pm.get("subject"),
@@ -1564,6 +1938,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     "created": m.get("created_at"), "read": read, "reply_to": md.get("reply_to") or "",
                     "reply_to_info": info, "ask_opinion": bool(op), "you_owe_opinion": owe,
                     "opinion": op})
+        report = _report_from_metadata(md)
+        if report is not None:
+            out[-1]["report"] = report
         if closed:  # 只在結案時多這一欄，沒結案的輸出跟改版前一樣
             out[-1]["closed"] = closed
         if md.get("due_at"):  # 有期限的信才多這兩欄
@@ -1573,10 +1950,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     return out
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_ack(message_id: str, session: str = "") -> dict:
-    """把一則寫給你（或全體）的留言標記為已讀。Claude 的對話串請帶 session=串名，只標本串已讀、不影響別串；
-    不帶 session 是舊行為（整個身分一起標已讀，會讓其他串也看不到）。"""
+    """把一則留言標為已讀。Claude 串要帶 session=串名，只標本串。"""
     me = _canon(current_agent.get())
     label = _label(session)
     who = f"{me}:{label}" if label else me
@@ -1586,6 +1962,8 @@ def message_ack(message_id: str, session: str = "") -> dict:
                 continue
             md = dict(m.get("metadata") or {})
             if md.get("type") != "message" or not _for_me(md.get("to") or "", me):
+                if _msg_acl_on() and md.get("type") == "message" and not _can_read_msg(m, me):
+                    raise ValueError("找不到這則留言")  # 權限開著：不透露別人留言存在
                 raise ValueError("這不是寫給你的留言")
             subs = [_sub(x)[1] for x in _tos(md.get("to")) if _for_me(x, me)]
             if label and label not in subs and "" not in subs:
@@ -2116,6 +2494,15 @@ def persona_get(name: str, kind: str = "soul") -> dict:
     if not parts:
         names = sorted({(m.get("metadata") or {}).get("persona") for m in items} - {None})
         raise ValueError(f"找不到 {n} 的 {k}；有的人格：{names}")
+    # 2026-11-21 審查第 6 條：同一人格同一種類若同時有幾版（寫到一半失敗留下的），只取「段數齊全」的同一個 sha256 那一版
+    groups: dict = {}
+    for m in parts:
+        groups.setdefault((m.get("metadata") or {}).get("sha256"), []).append(m)
+    if len(groups) > 1:
+        full = [g for g in groups.values()
+                if len(g) == int((g[0].get("metadata") or {}).get("parts") or 0)]
+        if full:
+            parts = max(full, key=lambda g: max(str(x.get("created_at") or "") for x in g))
     parts.sort(key=lambda m: int((m.get("metadata") or {}).get("part") or 0))
     md = parts[0].get("metadata") or {}
     return {"persona": n, "kind": k, "source": md.get("source"), "text": "\n\n".join(m.get("memory") or "" for m in parts)}
@@ -2191,10 +2578,18 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
         if old and "\n\n".join(m.get("memory") or "" for m in old) == canon:
             return {"persona": n, "kind": k, "changed": False, "parts": len(old), "sha256": sha}
         src_final = src or ((old[0].get("metadata") or {}).get("source") or "") if old else src
-        for i, ch in enumerate(chunks, 1):
-            _st_add(PERSONA_UID, f"hermes-{n}", ch,
-                      {"type": "persona", "persona": n, "kind": k, "part": i, "parts": len(chunks),
-                       "source": src_final, "sha256": sha, "written_by": me})
+        try:
+            for i, ch in enumerate(chunks, 1):
+                _st_add(PERSONA_UID, f"hermes-{n}", ch,
+                          {"type": "persona", "persona": n, "kind": k, "part": i, "parts": len(chunks),
+                           "source": src_final, "sha256": sha, "written_by": me})
+        except Exception:
+            # 2026-11-21 審查第 6 條：分段寫到一半失敗，把這次已寫的段撤掉（舊的保留），不讓新舊混在庫裡
+            with contextlib.suppress(Exception):
+                for m in _persona_parts(listing(), n, k):
+                    if (m.get("metadata") or {}).get("sha256") == sha:
+                        _st_delete(m["id"])
+            raise
         now = listing()
         fresh = [m for m in _persona_parts(now, n, k) if (m.get("metadata") or {}).get("sha256") == sha]
         if "\n\n".join(m.get("memory") or "" for m in fresh) != canon or len(fresh) != len(chunks):
@@ -2272,20 +2667,26 @@ def _kw_scores(terms: list, docs: list) -> dict:
 RERANK_ENABLED = os.environ.get("MEM0_RERANK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 RERANK_URL = os.environ.get("MEM0_RERANK_URL", "http://rerank:8300").rstrip("/")
 RERANK_MODEL = os.environ.get("MEM0_RERANK_MODEL", "bge-reranker-v2-m3")  # llama-server 只掛一個模型時不看這欄
-RERANK_TOPN = int(os.environ.get("MEM0_RERANK_TOPN", "20"))
+RERANK_TOPN = int(os.environ.get("MEM0_RERANK_TOPN", "15"))  # 2026-11-30 由 20 改 15：200 題實測第 1 名、前 5 名命中都沒掉，排序耗時 p50 628→470、p95 892→656 ms
 RERANK_TIMEOUT = float(os.environ.get("MEM0_RERANK_TIMEOUT", "4"))
 RERANK_DOC_CHARS = 1500  # 每則送多少字；模型上限 512 字詞，中文約一字一詞，再長也看不到
 
 
+_rerank_http = ClientPool()
+_rerank_http_close = _rerank_http.close
+
+
+@_diag.timed("rerank_ms")
 def _rerank(query: str, order: list, texts: dict) -> list:
     """order 是照混合排序的候選 id，texts 是 id → 全文。回傳重排後的 id 順序；任何失敗都原樣回傳 order。"""
     head = order[:max(0, RERANK_TOPN)]
     if len(head) < 2:
         return order
     try:
-        r = httpx.post(RERANK_URL + "/v1/rerank", timeout=RERANK_TIMEOUT,
-                       json={"model": RERANK_MODEL, "query": query, "top_n": len(head),
-                             "documents": [(texts.get(i) or "")[:RERANK_DOC_CHARS] for i in head]})
+        with _rerank_http.client() as _http:
+            r = _http.post(RERANK_URL + "/v1/rerank", timeout=RERANK_TIMEOUT,
+                           json={"model": RERANK_MODEL, "query": query, "top_n": len(head),
+                                 "documents": [(texts.get(i) or "")[:RERANK_DOC_CHARS] for i in head]})
         r.raise_for_status()
         res = r.json()["results"]
         score = {}
@@ -2297,7 +2698,8 @@ def _rerank(query: str, order: list, texts: dict) -> list:
         if not score:
             raise ValueError("回傳沒有任何結果")
     except Exception as e:
-        print(f"[搜尋排序] 退回混合排序：{type(e).__name__}: {str(e)[:160]}", flush=True)
+        _diag.flag("rerank_fallback", _diag.error_code(e))
+        print(f"[搜尋排序] 退回混合排序：{_diag.error_code(e)}", flush=True)
         return order
     # 有分數的照分數排（同分維持原順序）；萬一有幾則沒拿到分數，接在有分數的後面照原順序
     ranked = sorted(score, key=lambda k: -score[k]) + [k for k in range(len(head)) if k not in score]
@@ -2340,16 +2742,11 @@ def _brief(m: dict, terms: list) -> dict:
             "date": str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or "")}
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
+@_diag.direct_search
 def memory_search(query: str, project: str = "", type: str = "", agent: str = "", limit: int = 10,
                   full: bool = False, archived: bool = False, messages: bool = False) -> list:
-    """搜尋共用記憶：比意思，也一字不差比對問句裡的英數詞（設備名、IP、VM 編號、網址、代號），
-    只打「192.0.2.5」「VM101」也搜得到。預設回 10 則（最多 20）。
-    預設只搜決策、筆記、進度卡，不含留言和認領；要連留言一起搜帶 messages=true（決策、狀態排前面，留言排後面），
-    只搜留言帶 type=message，只搜認領帶 type=claim。
-    可用 project、type（status/claim/decision/note/message）、agent 縮小範圍；不確定放在哪個 project 就先不帶。
-    每則只回精簡版（開頭約 100 字，chars＝全文字數）；要全文（含 version）用 memory_get(id)、帶 full=true，
-    或問句只打記憶編號（前 8 碼以上）。超過 14 天的留言會自動封存、平常搜不到；找舊留言帶 archived=true。"""
+    """搜尋共用記憶（比意思，也比對 IP、VM 編號等英數詞）。預設只搜決策、筆記、進度卡，留言要帶 messages=true；可用 project、type 縮小範圍。"""
     q = _clean(query, "query", 500)
     key = q.strip().lower()
     if re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", key):  # 只打編號：直接回那則全文（還沒拿到 memory_get 的舊連線也能用）
@@ -2370,16 +2767,19 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
     else:  # 預設只搜原則記憶層，答案不會被大量留言擠掉
         uids = [USER_ID, OPS_UID] if messages else [USER_ID]
     pool = []
-    for uid in uids:
-        pool += STORE.search(uid, q, filters, SEARCH_POOL)
+    with _diag.stage("recall_ms"):
+        for uid in uids:
+            pool += STORE.search(uid, q, filters, SEARCH_POOL)
     cand = {m.get("id"): (m.get("score") or 0.0, m) for m in pool}
     floor = min((s for s, _ in cand.values()), default=0.0)  # 這次撈到最不相關那則的相似度
     kw = {}
     terms = _kw_terms(q)
     if terms:
         try:
-            kw = _kw_scores(terms, [d for uid in uids for d in _kw_corpus(uid)])
-        except Exception:  # 列整區失敗（例如超過上限）就只用向量結果，搜尋本身不能壞
+            with _diag.stage("keyword_ms"):
+                kw = _kw_scores(terms, [d for uid in uids for d in _kw_corpus(uid)])
+        except Exception as e:  # 列整區失敗仍照舊退回向量搜尋，另記不含內文的原因碼
+            _diag.flag("keyword_fallback", _diag.error_code(e))
             kw = {}
         extra = sorted(((k, i, m) for i, (k, m) in kw.items()
                         if i not in cand and k >= KW_MIN and _in_scope(m, filters)), key=lambda x: -x[0])
@@ -2399,6 +2799,8 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         m = _unarchived(cand[i][1]) if archived else cand[i][1]
         if m.get("id") in seen:  # 封存搬到一半重來過，同一則可能有兩份副本
             continue
+        if _msg_hidden(m):  # 讀不到的留言不列，也不佔名額
+            continue
         seen.add(m.get("id"))
         row = _fmt(m) if full else _brief(m, terms)
         row["score"] = round(final(i), 4)
@@ -2417,7 +2819,7 @@ def memory_list(project: str = "", type: str = "", limit: int = LIST_PAGE, offse
     找特定的事請用 memory_search，比較省。超過 14 天的留言已自動封存，不會列出。"""
     p = _proj(project) if project.strip() else None
     t = type.strip() or None
-    rows = [m for m in _list_all() if _match(m, project=p, type=t)]
+    rows = [m for m in _list_all() if _match(m, project=p, type=t) and not _msg_hidden(m)]
     rows.sort(key=lambda m: str(m.get("updated_at") or m.get("created_at") or ""), reverse=True)
     n, o = max(1, min(limit, 200)), max(0, offset)
     page = rows[o:o + n]
@@ -2426,9 +2828,70 @@ def memory_list(project: str = "", type: str = "", limit: int = LIST_PAGE, offse
 
 
 @mcp.tool()
+def message_readers(ids: str) -> list:
+    """唯讀查信：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人讀了沒、有沒有結案。
+    只讀不寫：不標已讀、不結案、不改信；不回內文。已讀名單沒有存時間，所以不回已讀時間。"""
+    want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
+    if not want:
+        raise ValueError("ids 至少給一個留言編號")
+    if len(want) > 10:
+        raise ValueError("一次最多 10 個")
+    bad = [x for x in want if not re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", x)]
+    if bad:
+        raise ValueError(f"留言編號格式不對：{'、'.join(bad)}（至少前 8 碼）")
+    items = _list_all()
+    out = []
+    for w in want:
+        hits = [m for m in items if (m.get("id") or "").lower().startswith(w)
+                and (m.get("metadata") or {}).get("type") == "message"]
+        if _msg_acl_on():
+            hits = [m for m in hits if not _msg_hidden(m)]  # 讀不到的留言當作不存在
+        if len(hits) > 1:
+            out.append({"id": w, "error": f"前幾碼對到 {len(hits)} 則留言，請多給幾碼"})
+            continue
+        m, archived = (hits[0] if hits else None), ""
+        if m is None:
+            try:
+                a = _archived_copy(w)
+            except ValueError as e:
+                out.append({"id": w, "error": str(e)})
+                continue
+            if a is not None:
+                m = _unarchived(a)
+                if (m.get("metadata") or {}).get("type") != "message" or _msg_hidden(m):
+                    m = None
+                else:
+                    archived = str((a.get("metadata") or {}).get("archived_at") or "")[:10]
+        if m is None:
+            out.append({"id": w, "error": "找不到這則留言：可能編號打錯、不是留言，或你沒權限看"})
+            continue
+        md = m.get("metadata") or {}
+        readers = [_canon(r) for r in _readers(m)]
+        recips, matched = [], set()
+        for to in _tos(md.get("to")):
+            if _sub(to)[0] == "user":
+                recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄"})
+                continue
+            by = [r for r in readers if _handled(to, [r])]
+            matched.update(by)
+            recips.append({"to": to, "read": bool(by), "read_by": by})
+        row = {"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
+               "to": md.get("to"), "subject": md.get("subject"), "project": md.get("project"),
+               "created": m.get("created_at"), "needs_action": md.get("needs_action") == "yes",
+               "recipients": recips, "read_by": readers, "read_time": "沒存（已讀名單只記名字）",
+               "closed": _closed(m)}
+        extra = [r for r in readers if r not in matched]
+        if extra:
+            row["other_readers"] = extra  # 按了已讀、但不在收件人裡的（例如舊名或寄件人自己）
+        if archived:
+            row["archived"] = archived
+        out.append(row)
+    return out
+
+
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_get(ids: str) -> list:
-    """讀記憶全文（含 version：memory_update／memory_delete 要帶）。ids 是 memory_search／memory_list 回傳的 id，
-    一次最多 10 個、逗號隔開；只給前 8 碼也可以。已封存的舊留言用原編號照樣拿得到（多一欄 archived＝封存日）。"""
+    """讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。"""
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
         raise ValueError("ids 至少給一個記憶編號")
@@ -2441,6 +2904,8 @@ def memory_get(ids: str) -> list:
     out = []
     for w in want:
         hits = [m for m in items if (m.get("id") or "").lower().startswith(w)]
+        if _msg_acl_on():
+            hits = [m for m in hits if not _msg_hidden(m)]  # 讀不到的留言當作不存在（也不算進「對到幾筆」）
         if len(hits) > 1:
             out.append({"id": w, "error": f"前幾碼對到 {len(hits)} 筆，請多給幾碼"})
             continue
@@ -2452,7 +2917,7 @@ def memory_get(ids: str) -> list:
         except ValueError as e:
             out.append({"id": w, "error": str(e)})
             continue
-        if a is None:
+        if a is None or _msg_hidden(_unarchived(a)):
             out.append({"id": w, "error": "找不到：可能已刪除（memory_trash 查）或編號打錯"})
             continue
         row = _fmt(_unarchived(a))
@@ -2517,15 +2982,9 @@ def _archive(m: dict, kind: str, reason: str, me: str) -> str:
     raise ShownError("存進封存區後讀不回一樣的內容，已停止（原記憶沒有動）")
 
 
-@mcp.tool()
+@mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_update(memory_id: str, content: str, base_version: str, reason: str = "", session: str = "") -> dict:
-    """修改一筆 decision／note（例如把重複的幾筆歸納成一筆、更正過時的內容）。content 是整筆新內容，會取代舊內容
-    （開頭沒寫日期會自動補上當地時間）。必須帶 base_version（memory_get 回傳的 version），版本不符會拒絕。
-    改之前會把完整舊版存進封存區：用 memory_history 查舊版，要改回就把舊內容再 memory_update 回去。
-    改別人寫的記憶 reason 必填。任何身分都能改，全部留紀錄。status 用 project_set_status；claim、留言不能用這個改。
-    結尾一行行的「YYYY-MM-DD 使用者補充：…」是使用者在公告欄加的註腳，由伺服器保管：content 不用帶（帶了也會被拿掉），
-    改完會自動接回最後面，不佔 1000 字上限。
-    Claude 的對話串請帶 session=串名；回傳的 week_count 是你這個身分本週第幾筆寫入（內容沒變不算）。"""
+    """修改一筆 decision／note，content 是整筆新內容。必須帶 base_version（memory_get 回傳的 version）；改別人寫的要填 reason。"""
     me = current_agent.get()
     sess = _label(session)
     body = _body(_foot_strip(content), "content")  # 註腳行不收，下面用舊記錄的接回去
@@ -2617,11 +3076,20 @@ def memory_restore(trash_id: str, reason: str = "") -> dict:
             raise ShownError("封存內容和當時的指紋對不上，不還原；請告訴使用者")
         snap = _snap(a)
         md = dict(snap.get("metadata") or {})
-        if md.get("type") == "status" and any(_match(m, project=md.get("project"), type="status") for m in _list_all()):
+        rows = _list_all()
+        # 上一次寫入成功、後面讀回或標記失敗的重試：回收桶還沒標 restored_id，但活的那邊已經有這次還原出來的一筆。
+        # 找到剛好一筆而且內容一樣就不再新增、直接補標記；超過一筆停下來；沒有才新增。
+        exist = [m for m in rows if (m.get("metadata") or {}).get("restored_from") == trash_id]
+        if len(exist) > 1:
+            raise ShownError("這筆刪除紀錄已經有好幾筆還原出來的記憶，不再新增；請用 memory_list 核對並告訴使用者")
+        if exist and (exist[0].get("memory") or "") != (snap.get("memory") or ""):
+            raise ShownError("已有一筆還原出來的記憶但內容和封存不一致，不再新增；請用 memory_list 核對並告訴使用者")
+        if not exist and md.get("type") == "status" and any(_match(m, project=md.get("project"), type="status") for m in rows):
             raise ValueError("這個專案已經有新的 status，不能直接還原舊的；請把需要的內容用 project_set_status 併進去")
         md.update({"restored_from": trash_id, "orig_id": snap.get("id") or "", "orig_created": snap.get("created_at") or "",
                    "restored_by": me})
-        _st_add(_uid_for(md.get("type")), snap.get("agent_id") or me, snap.get("memory") or "", md)
+        if not exist:
+            _st_add(_uid_for(md.get("type")), snap.get("agent_id") or me, snap.get("memory") or "", md)
         back = [m for m in _list_all() if (m.get("metadata") or {}).get("restored_from") == trash_id]
         if len(back) != 1 or (back[0].get("memory") or "") != (snap.get("memory") or ""):
             raise ShownError("還原後讀回不一致，請用 memory_list 核對並告訴使用者")
@@ -3124,7 +3592,10 @@ def _feed(limit: int, multi: bool = False) -> dict:
                 todo_by[w] = todo_by.get(w, 0) + 1
     active = _active(items)
     out = []
-    for m in msgs[-max(10, min(limit, 500)):]:
+    n = max(10, min(limit, 500))
+    # 已讀不是結案：比最近 n 則更舊、但還沒結案的待辦也一起送，排在最前面（照時間舊到新），
+    # 不然「還沒完成」只篩得到最近 n 則，更舊的待辦會被說成「沒有待辦」。
+    for m in [m for m in msgs[:-n] if _is_todo(m)] + msgs[-n:]:
         out.append(_message_feed(m, items, active))
     claims = []
     for m in items:
@@ -3841,8 +4312,9 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
             f'<span class="ty">{TYPE_LABEL[t]}</span><span class="who w-{_who(who)}">{esc(display_who if modern else who)}</span>'
             f'<span class="tag">{esc(proj)}</span>{extra}<span class="when" title="{html.escape(_tw(ts))}">{html.escape(_rel(ts))}</span></div>'
             f'<div class="mt">{body_html}</div>{content_close}</article>')
+    display_counts = dict.fromkeys(TYPE_ORDER, "未知") if shell else counts
     chips = "".join(
-        f'<button type="button" class="tchip t-{t} on" data-t="{t}">{TYPE_LABEL[t]} <b>{counts[t]}</b></button>' for t in TYPE_ORDER)
+        f'<button type="button" class="tchip t-{t} on" data-t="{t}">{TYPE_LABEL[t]} <b>{display_counts[t]}</b></button>' for t in TYPE_ORDER)
     ag = "".join(f"<option>{esc(a)}</option>" for a in sorted(agents))
     pj = "".join(f"<option>{esc(p)}</option>" for p in sorted(projects))
     if data_only:
@@ -4044,7 +4516,8 @@ def _review_list() -> list:
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
         out.append({"id": rid, "title": data.get("title") or rid, "created": data.get("created") or "",
-                    "open": n, "dry_run": bool(data.get("dry_run"))})
+                    "open": n, "dry_run": bool(data.get("dry_run")),
+                    "stats": data.get("stats") if isinstance(data.get("stats"), dict) else None})  # 記憶整理帶的紅燈訊號，記憶分頁照 stats.red 亮
     out.sort(key=lambda x: x["created"], reverse=True)
     return out
 
@@ -4391,6 +4864,78 @@ def _import_record(rid: str, tab: dict, group: dict, item: dict, body: str, own_
     return rec
 
 
+def _review_history(mid):
+    """Return an ordered native history with distinct event IDs, or None if we cannot verify it."""
+    try:
+        rows = STORE.history(mid)
+        if not isinstance(rows, list):
+            return None
+        ids = []
+        for row in rows:
+            event_id = row.get("id")
+            if (type(event_id) not in (int, str) or not str(event_id)
+                    or row.get("memory_id") != mid):
+                return None
+            if row.get("event") == "UPDATE" and not all(isinstance(row.get(k), str) for k in ("old_memory", "new_memory")):
+                return None
+            ids.append(str(event_id))
+        if len(set(ids)) != len(ids):
+            return None
+        return rows
+    except Exception:
+        return None
+
+
+def _review_history_anchor(before, step):
+    """A single matching event added across the review write identifies the boundary even if its text recurs."""
+    if before is None:
+        return None
+    after = _review_history(step["id"])
+    if after is None or len(after) != len(before) + 1:
+        return None
+    if any(old["id"] != new["id"] for old, new in zip(before, after)):
+        return None
+    last = after[-1]
+    if (last.get("event") != "UPDATE" or last.get("old_memory") != step["old"]["text"]
+            or _version(last.get("new_memory")) != step["version"]):
+        return None
+    return {"id": str(last["id"]), "position": len(before)}
+
+
+def _review_revert_warning(step):
+    mid = step["id"]
+    instruction = f"請把記憶編號 {mid} 交給有權限的維護人，從儲存端原生修改紀錄核對並取回版本。"
+    unknown = f"{mid[:8]} 已執行退回，但無法確認途中內文有沒有被改過（狀態不明）。"
+    history = _review_history(mid)
+    if history is None:
+        return unknown + "原生修改紀錄讀不到或缺少事件編號。" + instruction
+    anchor = step.get("history_anchor") or {}
+    index = anchor.get("position") if isinstance(anchor, dict) else None
+    if type(index) is not int or not 0 <= index < len(history):
+        return unknown + "缺少這次審核寫入的事件編號。" + instruction
+    first = history[index]
+    if (str(first["id"]) != anchor.get("id") or first.get("event") != "UPDATE"
+            or first.get("old_memory") != step["old"]["text"] or _version(first.get("new_memory")) != step["version"]):
+        return unknown + "審核寫入的事件與修改紀錄對不上。" + instruction
+    later = history[index + 1:]
+    previous = first.get("new_memory")
+    for row in later:
+        if row.get("event") != "UPDATE" or row.get("old_memory") != previous:
+            return unknown + "修改紀錄不連續。" + instruction
+        previous = row.get("new_memory")
+    if not later or previous != step["old"]["text"]:
+        return unknown + "修改紀錄沒有對上最後的退回。" + instruction
+    if len(later) > 1:
+        if any(row.get("new_memory") == step["old"]["text"] for row in later[:-1]):
+            return unknown + "多筆寫入都改回相同原文，無法辨認哪一筆是本次退回。" + instruction
+        if any(row.get("old_memory") != row.get("new_memory") for row in later[:-1]):
+            return f"{mid[:8]} 退回途中內文被別人改過，對方的版本可能被蓋掉，沒有全部退回。" + instruction
+        return unknown + "修改紀錄還有內文相同的寫入，無法辨認是誰動了內文。" + instruction
+    if step.get("write_unconfirmed"):
+        return unknown + "審核寫入當時沒有收到成功回覆。" + instruction
+    return ""
+
+
 def _review_revert(steps: list) -> list:
     """把做過的步驟倒著退回；回傳沒退成的原因（空的就是全部退回了）。"""
     errs = []
@@ -4401,7 +4946,36 @@ def _review_revert(steps: list) -> list:
                     m = _find_memory(s["id"])
                     if _version(m.get("memory")) != s["version"]:
                         raise ValueError(f"{s['id'][:8]} 之後又被改過，沒有改回")
-                    _st_update(s["id"], s["old"]["text"], s["old"]["metadata"])
+                    old_md, cur_md = dict(s["old"]["metadata"] or {}), dict(m.get("metadata") or {})
+                    if (m.get("memory") or "") == s["old"]["text"] and cur_md == old_md:
+                        continue  # 這一步內容沒變、沒真的改寫，不用退
+                    ours = ("updated_by", "revision")  # memory_update 自己動的只有這兩欄
+                    late = sorted(k for k in set(old_md) | set(cur_md)
+                                  if k not in ours and cur_md.get(k) != old_md.get(k))
+                    if late or cur_md.get("revision") != int(old_md.get("revision") or 1) + 1:
+                        raise ValueError(f"{s['id'][:8]} 改完之後欄位又被改過（{'、'.join(late) or 'revision'}），沒有改回")
+                    gone = [k for k in ours if k not in old_md]
+                    if getattr(STORE, "name", "") == "mem0":
+                        # Mem0 改寫是合併舊欄位：只送這一步動過的兩欄，其他欄位不送，
+                        # 比對完到寫進去之間別人改的標籤就不會被蓋回舊值。
+                        # 拿不掉鍵，原本沒有的寫空值，讀起來等於沒有。
+                        new_md = {k: old_md.get(k) for k in ours}
+                    else:  # 其他後端整筆覆寫，要送完整欄位
+                        new_md = dict(old_md)
+                    _st_update(s["id"], s["old"]["text"], new_md)
+                    back = _find_memory(s["id"]).get("metadata") or {}
+                    left = [k for k in gone if k in back]
+                    if left:
+                        errs.append(f"{s['id'][:8]} 已改回原文，但 {'、'.join(left)} 原本沒有這欄，"
+                                    "Mem0 拿不掉欄位，留成空值（程式讀起來等於沒有）")
+                    later = sorted(k for k in set(old_md) | set(back)
+                                   if k not in ours and back.get(k) != old_md.get(k))
+                    if later:
+                        errs.append(f"{s['id'][:8]} 已改回原文，但退回途中 {'、'.join(later)} 被別人改了，"
+                                    "保留對方的新值，沒有全部退回")
+                    warning = _review_revert_warning(s)
+                    if warning:
+                        errs.append(warning)
             elif s["op"] == "delete":
                 memory_restore(s["trash_id"], "記憶審核：使用者按了復原")
             elif s["op"] == "add" and s.get("id"):
@@ -4451,24 +5025,71 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
         plan.append((op, mid, ver, extra))
         if op.get("op") == "delete" and merged:
             carry += extra
+    def landed_delete(mid, reason):
+        """memory_delete 丟了錯：探查寫入是不是已經落地。落地了回封存紀錄的步驟；沒落地回 None；探查不了就說待處理。"""
+        try:
+            if any(x.get("id") == mid for x in _list_all()):
+                return None  # 原記憶還在，沒刪成
+            t = [a for a in _archive_list() if (a.get("metadata") or {}).get("type") == "memory_trash"
+                 and (a.get("metadata") or {}).get("memory_id") == mid and not (a.get("metadata") or {}).get("restored_id")
+                 and (a.get("metadata") or {}).get("reason") == _clean(reason, "reason", 300)]  # 只認這一步自己刪的，別人刪的不退
+        except Exception:
+            t = None
+        if not t:
+            raise ValueError(f"{mid[:8]} 狀態不明，待人工核對（刪除那一步出錯，沒法確認有沒有刪成、回收桶也找不到）")
+        t.sort(key=lambda a: (a.get("metadata") or {}).get("at") or "")
+        return {"op": "delete", "id": mid, "trash_id": t[-1]["id"]}
+
+    def landed_update(mid, cur, ver, content):
+        """memory_update 丟了錯：重讀那筆，版本變了、而且內容是這次要寫的，就當已落地，補一個可退回的步驟。"""
+        try:
+            text = _find_memory(mid).get("memory") or ""
+            body = _body(_foot_strip(content), "content")
+            if _version(text) == ver or text == (cur.get("memory") or "") or not _foot_split(text)[0].endswith(body):
+                return None
+            return {"op": "update", "id": mid, "version": _version(text),
+                    "old": {"text": cur.get("memory"), "metadata": cur.get("metadata")}}
+        except Exception:
+            raise ValueError(f"{mid[:8]} 狀態不明，待人工核對（改寫那一步出錯，沒法確認有沒有改成）") from None
+
+    def do_delete(mid, reason, ver):
+        try:
+            return memory_delete(mid, reason, ver)
+        except Exception:
+            step = landed_delete(mid, reason)
+            if step:
+                done.append(step)
+            raise
+
     done = []
     try:
         for op, mid, ver, extra in plan:
             kind = op.get("op")
             if kind == "delete" and merged:
-                r = memory_delete(mid, f"{why}：已併入 {merged[:8]}", ver)
+                r = do_delete(mid, f"{why}：已併入 {merged[:8]}", ver)
                 done.append({"op": "delete", "id": mid, "trash_id": r["trash_id"]})
             elif kind == "update":
                 cur = _find_memory(mid)
+                before = _review_history(mid)
                 carried = _feet_carry.set(tuple(carry))  # 這筆自己的註腳 memory_update 會自動接回
                 try:
                     r = memory_update(mid, op.get("content") or "", ver, why)
+                except Exception:
+                    step = landed_update(mid, cur, ver, op.get("content") or "")
+                    if step:
+                        step["write_unconfirmed"] = True
+                        step["history_anchor"] = _review_history_anchor(before, step)
+                        done.append(step)
+                    raise
                 finally:
                     _feet_carry.reset(carried)
-                done.append({"op": "update", "id": mid, "version": r["version"],
-                             "old": {"text": cur.get("memory"), "metadata": cur.get("metadata")}})
+                step = {"op": "update", "id": mid, "version": r["version"],
+                        "old": {"text": cur.get("memory"), "metadata": cur.get("metadata")}}
+                if r.get("changed"):
+                    step["history_anchor"] = _review_history_anchor(before, step)
+                done.append(step)
             elif kind == "delete":
-                r = memory_delete(mid, why, ver)
+                r = do_delete(mid, why, ver)
                 done.append({"op": "delete", "id": mid, "trash_id": r["trash_id"]})
             elif kind == "add":
                 r = memory_add(op.get("type") or "note", op.get("project") or "general", op.get("content") or "")
@@ -4674,6 +5295,19 @@ async def _basic_ok(request):
         return False
 
 
+LOGIN_BODY_MAX = 8192
+
+
+def _parse_login_form(body: bytes):
+    """登入表單本文解析：太大回 "toolarge"、不是合法 UTF-8 回 None，否則回字典（2026-11-21 審查第 5 條）。"""
+    if len(body) > LOGIN_BODY_MAX:
+        return "toolarge"
+    try:
+        return {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8")).items()}
+    except UnicodeDecodeError:
+        return None
+
+
 def _login_page(msg: str = "") -> str:
     return f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄登入</title><style>
@@ -4788,10 +5422,11 @@ async def board_app(scope, receive, send):
         page = _preview_login_page(signed_in=await _cheap_call(_cookie_ok, request))
         return await HTMLResponse(page, headers={"Cache-Control": "no-store"})(scope, receive, send)
     if request.method == "POST" and path == "/board/preview/login":
-        body = await request.body()
-        if len(body) > 8192:
+        form = _parse_login_form(await request.body())
+        if form == "toolarge":
             return await Response("too large", status_code=413)(scope, receive, send)
-        form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8")).items()}
+        if form is None:
+            return await Response("bad request", status_code=400)(scope, receive, send)
         login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""))
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
@@ -4810,7 +5445,11 @@ async def board_app(scope, receive, send):
     if request.method == "POST" and path == "/board/login":
         if request.headers.get("origin") and not _same_origin(request, secure):
             return await Response("bad origin", status_code=403)(scope, receive, send)  # 別站代送的登入表單（登入 CSRF）
-        form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
+        form = _parse_login_form(await request.body())
+        if form == "toolarge":
+            return await Response("too large", status_code=413)(scope, receive, send)
+        if form is None:
+            return await Response("bad request", status_code=400)(scope, receive, send)
         login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""))
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
@@ -4840,10 +5479,11 @@ async def board_app(scope, receive, send):
     if request.method == "POST" and path == "/board/preview/password":
         if not _board_auth.available():
             return await Response("credential storage not configured", status_code=409)(scope, receive, send)
-        body = await request.body()
-        if len(body) > 8192:
+        form = _parse_login_form(await request.body())
+        if form == "toolarge":
             return await Response("too large", status_code=413)(scope, receive, send)
-        form = {k:v[0] for k,v in urllib.parse.parse_qs(body.decode("utf-8")).items()}
+        if form is None:
+            return await Response("bad request", status_code=400)(scope, receive, send)
         try:
             await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
         except ValueError as exc:
@@ -5008,7 +5648,7 @@ async def board_app(scope, receive, send):
             try:
                 result = await run_in_threadpool(_as_user, _project_priority, str(form.get("project") or ""), form.get("priority"))
             except LookupError as e:
-                if type(e) is not LookupError:
+                if type(e) is not LookupError:  # KeyError 等子類原文不給看，交給最外層回固定一句
                     raise
                 return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
@@ -5090,7 +5730,7 @@ async def board_app(scope, receive, send):
     except Exception as e:
         if _shown(e):  # 輸入不對、找不到、讀回不一致：後端自己寫的白話訊息，照給
             msg = str(e)
-        else:  # 沒預期的錯誤可能帶連線字串、路徑、內部欄位，不給網頁看
+        else:  # 沒預期的錯誤可能帶連線字串、路徑、內部欄位，不給網頁看；完整錯誤寫進伺服器紀錄
             print(f"[board] {request.method} {path} 出錯：{type(e).__name__}: {e}", flush=True)
             msg = "出錯了，請看伺服器紀錄"
         if wants_json or request.method == "POST":
@@ -5178,13 +5818,14 @@ async def _store_ping():
                 _health_waiters[future].discard((loop, waiting))
 
 
-SECURITY_HEADERS = (
+SECURITY_HEADERS = (  # 2026-12-10 從公開版 v2.2.0 搬來；線上之前完全沒有這幾個標頭
     (b"x-content-type-options", b"nosniff"),          # 附件、錯誤訊息不會被瀏覽器猜成 HTML
-    (b"x-frame-options", b"SAMEORIGIN"),              # 只准自己的頁面用框架嵌入（預覽比對要用），別站不行（防點擊劫持）
+    (b"x-frame-options", b"SAMEORIGIN"),              # 只准自己的頁面用框架嵌入（切頁外殼、預覽比對要用），別站不行（防點擊劫持）
     (b"content-security-policy", b"frame-ancestors 'self'; object-src 'none'"),
     (b"referrer-policy", b"same-origin"),
 )
-# 網頁另外限定只跑「這次回應發的通行碼」的腳本和本站的腳本檔：就算有人塞進一段 <script>，沒有通行碼也不會跑
+# 網頁另外限定只跑「這次回應發的通行碼」的腳本和本站的腳本檔：就算有人塞進一段 <script>，沒有通行碼也不會跑。
+# 公開版的頁面沒有行內事件屬性（登出表單改用腳本），所以不放行任何行內事件
 _HTML_CSP = "script-src 'nonce-{n}' 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
 _SCRIPT_TAG = re.compile(rb"<script(?=[\s>])", re.I)
 _HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不加通行碼（照常送出，只帶一般的安全標頭）
@@ -5242,7 +5883,7 @@ class AuthMiddleware:
             return await self.app(scope, receive, send)
         if scope["type"] != "http":  # 例如 websocket：一律拒絕，不讓它繞過權杖檢查
             return await send({"type": "websocket.close", "code": 1008})
-        send = _with_security_headers(send)
+        send = _with_security_headers(send)  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
         if scope["path"] == "/board/api/review/upload":  # 記憶整理人上傳審核清單：用 MCP 權杖，不是公告欄登入
             auth = dict(scope["headers"]).get(b"authorization", b"").decode()
             agent = _agent_for(auth)

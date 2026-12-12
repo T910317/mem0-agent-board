@@ -99,9 +99,16 @@ monitor._queue.append(("call", T - 985, "relay", "inbox", 5.0, 1, "", 1))
 monitor._queue.append(("call", T - 980, "codex-b", "memory_add", 300.0, 0, "ValueError", 0))
 for i in range(9):  # 湊滿 9 種工具，檢查前 8 名＋其他
     monitor._queue.append(("call", T - 970, "codex-b", f"tool{i}", 1.0 + i, 1, "", 0))
-monitor._queue.append(("mcp_err", T - 975, 500))
+check("協定錯誤標記和一般 400 不同", monitor.PROTO_STATUS != 400)
+# 三個 5 分鐘桶：一般 400 兩筆、協定錯誤一筆、500 一筆，互換分類或漏掉 500 都不能過。
+MCP_ERRORS = [(T - 2175, 500), (T - 1574, monitor.PROTO_STATUS),
+              (T - 975, 400), (T - 974, 400)]
+for ts, status in MCP_ERRORS:
+    monitor._queue.append(("mcp_err", ts, status))
 col.flush_queue()
 check("工具呼叫寫進 calls_raw", col.db().execute("SELECT count(*) FROM calls_raw").fetchone()[0] == 15)
+check("原始錯誤列：500 一筆、協定一筆、一般 400 兩筆，時間和分類完全一致",
+      col.db().execute("SELECT ts, status FROM mcp_err_raw ORDER BY ts").fetchall() == MCP_ERRORS)
 
 # history.db
 n = col.ingest_history()
@@ -320,17 +327,24 @@ col.aggregate(T)
 aggs = [r[0] for r in col.db().execute("SELECT ts FROM agg_5m ORDER BY ts").fetchall()]
 check("彙總從啟動那一桶開始、到收完的最後一桶", aggs and aggs[0] == B(T - 3000) and aggs[-1] == max(b for b in range(aggs[0], int(T), 300) if b + 360 <= T))
 blob = json.loads(col.db().execute("SELECT data FROM agg_5m WHERE ts = ?", (B(T - 1000),)).fetchone()[0])
-check("桶裡人用 14、輪詢 1、工具錯 1、/mcp 錯 1", blob["calls"] == {"human": 14, "poll": 1} and blob["errors"]["tool"] == 1 and blob["errors"]["mcp"] == 1)
+check("桶裡人用 14、輪詢 1、工具錯 1、/mcp 錯 2", blob["calls"] == {"human": 14, "poll": 1} and blob["errors"]["tool"] == 1 and blob["errors"]["mcp"] == 2)
+error_buckets = [(ts, json.loads(data)["errors"]) for ts, data in
+                 col.db().execute("SELECT ts, data FROM agg_5m ORDER BY ts").fetchall()]
+check("5 分鐘桶：逐桶核對 500、一般 400、協定錯誤的位置及筆數",
+      [(ts, e["mcp"], e["mcp_proto"]) for ts, e in error_buckets] ==
+      [(ts, sum(B(at) == ts and status != monitor.PROTO_STATUS for at, status in MCP_ERRORS),
+        sum(B(at) == ts and status == monitor.PROTO_STATUS for at, status in MCP_ERRORS)) for ts in aggs])
 check("桶裡搜尋耗時 p50=110", blob["search_ms"]["p50"] == 110.0 and blob["tool_ms"]["n"] == 15)
 check("桶裡 EMB：成功 8、主節點 7、錯 1", blob["emb"]["calls"] == 8 and blob["emb"]["primary"] == 7 and blob["errors"]["emb"] == 1)
 
 # ── series：格式要跟 SPEC 一模一樣 ────────────────────────────────
+# 2026-12-10 監控加了 mcp_proto（協定版本被退的另算，不進連線錯誤數；根據 47101f5 底版 monitor.py 的 PROTO_STATUS）：SPEC 的 errors_24h／series.errors 多這一鍵。
 SPEC = {
     "generated": "", "range": "", "step_sec": 0,
     "summary": {"writes_24h": {"add": 0, "update": 0, "delete": 0}, "calls_24h": {"total": 0, "human": 0, "poll": 0},
                 "tool_ms_24h": {"p50": 0, "p95": 0}, "search_ms_24h": {"p50": 0, "p95": 0},
                 "emb_24h": {"calls": 0, "p50_ms": 0, "p95_ms": 0, "primary": "", "primary_share": 0, "fallback": 0},
-                "errors_24h": {"mcp": 0, "tool": 0, "emb": 0}, "totals": {"roundtable": 0, "roundtable-ops": 0},
+                "errors_24h": {"mcp": 0, "tool": 0, "emb": 0, "mcp_proto": 0}, "totals": {"roundtable": 0, "roundtable-ops": 0},
                 "inbox": {"unread": 0, "needs_action": 0, "claims": 0, "stale_claims": 0},
                 "eval": {"date": "", "hit1": 0, "hit5": 0, "p50_ms": 0, "scored": 0},
                 "eval_spot": {k: {"at": "", "hit1": 0, "hit5": 0, "scored": 0, "today_planned": 0, "today_done": 0, "today_skipped": 0}
@@ -338,7 +352,7 @@ SPEC = {
     "nodes": [{"key": "", "label": "", "up": True, "ms": 0, "since": "", "state": "", "last_seen": "", "slow_ms": 0, "rps": 0, "req_1m": 0}],
     "series": {"t": [], "writes": {"add": [], "update": [], "delete": []}, "calls": {"human": [], "poll": []},
                "calls_by_tool": {}, "calls_by_agent": {}, "tool_ms": {"p50": [], "p95": []}, "search_ms": {"p50": [], "p95": []},
-               "emb": {"calls": [], "p50_ms": [], "p95_ms": [], "primary_share": []}, "errors": {"mcp": [], "tool": [], "emb": []},
+               "emb": {"calls": [], "p50_ms": [], "p95_ms": [], "primary_share": []}, "errors": {"mcp": [], "tool": [], "emb": [], "mcp_proto": []},
                "totals": {}, "node_ms": {}},
     "eval_daily": {"t": [], "hit1": [], "hit5": [], "p50_ms": [], "scored": []},
     "eval_spot": {"t": [], "kind": [], "hit1": [], "hit5": [], "p50_ms": [], "scored": [], "load_calls": [], "load_emb": []},
@@ -375,6 +389,18 @@ def shape_ok(spec, got, path=()):
     return ""
 
 
+# 原始列保留 8 天；兩類錯誤各放在 23、25 小時前，摘要只納入前者。
+col.db().execute("INSERT INTO mcp_err_raw (ts, status) VALUES (?, ?)", (T - 2 * 86400, 500))
+col.db().executemany("INSERT INTO mcp_err_raw (ts, status) VALUES (?, ?)",
+                     [(T - hours * 3600, status) for hours in (23, 25) for status in (500, monitor.PROTO_STATUS)])
+# 長區間從 agg_5m 讀 ts、data；直接放兩天前一桶，兩類錯誤分別為 2、3。
+HISTORY_AT = B(T - 2 * 86400)
+history = {"calls": {"human": 0, "poll": 0}, "by_tool": {}, "by_agent": {},
+           "tool_ms": {"p50": None, "p95": None, "n": 0}, "search_ms": {"p50": None, "p95": None, "n": 0},
+           "emb": {"calls": 0, "primary": 0, "p50_ms": None, "p95_ms": None},
+           "errors": {"mcp": 2, "tool": 0, "emb": 0, "mcp_proto": 3}, "node": {}}
+col.db().execute("INSERT INTO agg_5m (ts, data) VALUES (?, ?)", (HISTORY_AT, json.dumps(history)))
+col.db().commit()
 s = col.series("24h")
 why = shape_ok(SPEC, s)
 check("24h 的 JSON 結構和 SPEC 一樣" + (f"（{why}）" if why else ""), why == "")
@@ -389,13 +415,39 @@ check("調用：人用 14、輪詢 1", S_["calls"]["human"][i] == 14 and S_["cal
 check("寫入：ADD 2、UPDATE 1、DELETE 1", S_["writes"]["add"][i] == 2 and S_["writes"]["update"][i] == 1 and S_["writes"]["delete"][i] == 1)
 check("搜尋耗時 p50 110、p95 120", S_["search_ms"]["p50"][i] == 110.0 and S_["search_ms"]["p95"][i] == 120.0)
 check("EMB：8 次成功、主節點接住比例 7/8", S_["emb"]["calls"][i] == 8 and S_["emb"]["primary_share"][i] == round(7 / 8, 3))
-check("錯誤：mcp 1、tool 1、emb 1", S_["errors"]["mcp"][i] == 1 and S_["errors"]["tool"][i] == 1 and S_["errors"]["emb"][i] == 1)
+check("錯誤：同桶 mcp 2、tool 1、emb 1", S_["errors"]["mcp"][i] == 2 and S_["errors"]["tool"][i] == 1 and S_["errors"]["emb"][i] == 1)
+
+
+def check_error_positions(rng, data):
+    # 用固定 T、啟動時間與原始資料算期待值，不從回傳時間軸或實際彙總反推。
+    step = {"24h": 300, "7d": 3600, "30d": 86400}[rng]
+    offset = 8 * 3600 if rng == "30d" else 0
+    bucket = lambda ts: int((ts + offset) // step) * step - offset
+    end = bucket(T - 60 if rng == "24h" else T) + step
+    timeline = list(range(end - {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}[rng], end, step))
+    populated = {bucket(ts) for ts in range(B(T - 3000), B(T - 360) + 300, 300)}
+    populated.add(bucket(HISTORY_AT))
+    check(f"{rng} 時間軸：固定 T 和區間邊界逐點比對", data["series"]["t"] == timeline)
+    expected = {}
+    for kind, proto in (("mcp", False), ("mcp_proto", True)):
+        expected[kind] = [(sum(bucket(at) == ts and (status == monitor.PROTO_STATUS) == proto
+                              for at, status in MCP_ERRORS)
+                           + ({"mcp": 2, "mcp_proto": 3}[kind] if ts == bucket(HISTORY_AT) else 0)) if ts in populated else None
+                          for ts in timeline]
+    check(f"{rng} 錯誤數列：逐格核對 500、一般 400、協定錯誤的位置及筆數",
+          all(data["series"]["errors"][kind] == values for kind, values in expected.items()))
+
+
+check_error_positions("24h", s)
 check("按工具：前 8 名＋其他", len(S_["calls_by_tool"]) == 9 and "其他" in S_["calls_by_tool"] and S_["calls_by_tool"]["memory_search"][i] == 3
       and sum(v[i] for v in S_["calls_by_tool"].values()) == 15)
 check("按 agent：三個", set(S_["calls_by_agent"]) == {"claude-a", "relay", "codex-b"} and S_["calls_by_agent"]["codex-b"][i] == 10)
 check("記憶總數快照進 series", S_["totals"]["roundtable"][i] == 3813 and S_["totals"]["roundtable"][0] is None)
 check("節點耗時進 node_ms", S_["node_ms"]["emb-gw"][i] == 12.0)
 sm = s["summary"]
+check("摘要 errors_24h：mcp 4、協定 2，納入 23 小時前、排除 25 小時前，計數都是整數",
+      sm["errors_24h"] == {"mcp": 4, "tool": 1, "emb": 1, "mcp_proto": 2}
+      and all(type(v) is int for v in sm["errors_24h"].values()))
 check("摘要：24 小時調用 15（人用 14、輪詢 1）", sm["calls_24h"] == {"total": 15, "human": 14, "poll": 1})
 check("摘要：寫入 add 3、update 1、delete 1", sm["writes_24h"] == {"add": 3, "update": 1, "delete": 1})
 check("摘要：EMB 主節點從 emb.conf 來、備援接住 1 次", sm["emb_24h"]["primary"] == PRIMARY and sm["emb_24h"]["fallback"] == 1 and sm["emb_24h"]["calls"] == 8)
@@ -413,11 +465,15 @@ check("7d：168 個點、step 3600、人用 14 併進同一小時", len(s7["seri
 s30 = col.series("30d")
 check("30d：30 個點、step 86400、今天那一格有資料", len(s30["series"]["t"]) == 30 and s30["step_sec"] == 86400
       and s30["series"]["calls"]["human"][-1] == 14 and shape_ok(SPEC, s30) == "")
+for rng, data in (("7d", s7), ("30d", s30)):
+    check_error_positions(rng, data)
+    check(f"{rng} 摘要：24 小時 mcp 4、協定 2，不隨顯示區間改變",
+          data["summary"]["errors_24h"] == {"mcp": 4, "tool": 1, "emb": 1, "mcp_proto": 2})
 check("看不懂的 range 當 24h", col.series("x")["range"] == "24h")
 
 # 每日彙總與清理
 col.rollup_daily(T + 86400)
-check("每日彙總寫進 agg_1d", col.db().execute("SELECT count(*) FROM agg_1d").fetchone()[0] == 1)
+check("每日彙總寫進 agg_1d（今天與兩天前各一筆）", col.db().execute("SELECT count(*) FROM agg_1d").fetchone()[0] == 2)
 col.db().execute("INSERT INTO calls_raw VALUES (?, 'x', 'y', 1, 1, '', 0)", (T - 9 * 86400,))
 col.cleanup(T)
 check("8 天前的原始列清掉、新的留著", col.db().execute("SELECT count(*) FROM calls_raw WHERE ts < ?", (T - 8 * 86400,)).fetchone()[0] == 0
@@ -466,6 +522,7 @@ monitor._queue.clear()
 
 
 class FakeTM:
+    _tools = {"memory_search": 1, "bad": 1}  # 主機版 monitor.call_tool 會查 _tools
     async def call_tool(self, name, arguments, context=None, convert_result=False):
         if name == "bad":
             raise KeyError("沒有這個工具")
@@ -516,6 +573,78 @@ async def drive_asgi():
 out = asyncio.run(drive_asgi())
 check("ASGI 包裝：來源 IP 進 contextvar、/mcp 回 500 記一筆、/board 不記、回應原樣送出",
       seen["ip"] == "192.0.2.9" and [x[0] for x in monitor._queue] == ["mcp_err"] and monitor._queue[0][2] == 500 and len(out) == 4)
+
+# /mcp 回 400：記一筆，另寫一行原因（分類、來源、版本、UA），不帶請求內容
+monitor._queue.clear()
+_logged = []
+_orig_log = monitor.log_mcp_400
+
+
+def logged400(scope, body):
+    line = _orig_log(scope, body)
+    _logged.append(line)
+    return line
+
+
+body400 = b'{"jsonrpc":"2.0","error":{"message":"Bad Request: Unsupported protocol version: 2099-01-01. Supported"}}'
+headers400 = [(b"mcp-protocol-version", b"2099-01-01"), (b"user-agent", b"agent-gw/1")]
+
+
+async def inner400(scope, receive, send):
+    await send({"type": "http.response.start", "status": 400, "headers": []})
+    await send({"type": "http.response.body", "body": body400})
+
+
+async def drive400():
+    out = []
+    w = monitor.wrap_asgi(inner400)
+    await w({"type": "http", "path": "/mcp", "client": ("192.0.2.1", 5),
+             "headers": headers400},
+            None, lambda m: out.append(m) or asyncio.sleep(0))
+    return out
+
+
+monitor.log_mcp_400 = logged400
+try:
+    out400 = asyncio.run(drive400())
+finally:
+    monitor.log_mcp_400 = _orig_log
+# 協定版本被退的 400 現在記成 PROTO_STATUS。
+check("ASGI 包裝：400 記一筆並寫原因行，回應原樣送出（協定版本被退記成 PROTO_STATUS）",
+      [x[2] for x in monitor._queue] == [monitor.PROTO_STATUS]
+      and out400 == [{"type": "http.response.start", "status": 400, "headers": []}, {"type": "http.response.body", "body": body400}]
+      and len(_logged) == 1
+      and "協定版本不支援" in _logged[0] and "192.0.2.1" in _logged[0] and "2099-01-01" in _logged[0] and "agent-gw/1" in _logged[0])
+# 其他原因的 400 照舊記 400（算連線錯誤）
+monitor._queue.clear()
+_logged.clear()
+async def inner400b(scope, receive, send):
+    await send({"type": "http.response.start", "status": 400, "headers": []})
+    await send({"type": "http.response.body", "body": b"Parse error: x"})
+
+
+async def drive400b():
+    out = []
+    # 和協定案例帶相同標頭，只換回應內容，才能抓到誤按標頭分類的程式。
+    await monitor.wrap_asgi(inner400b)({"type": "http", "path": "/mcp", "client": ("192.0.2.1", 5), "headers": headers400},
+                                     None, lambda m: out.append(m) or asyncio.sleep(0))
+    return out
+
+
+monitor.log_mcp_400 = logged400
+try:
+    out400b = asyncio.run(drive400b())
+finally:
+    monitor.log_mcp_400 = _orig_log
+check("ASGI 包裝：有版本標頭的其他 400 仍記 400，原因與回應完整保留",
+      [x[2] for x in monitor._queue] == [400]
+      and out400b == [{"type": "http.response.start", "status": 400, "headers": []}, {"type": "http.response.body", "body": b"Parse error: x"}]
+      and len(_logged) == 1 and "JSON 解析失敗" in _logged[0] and "192.0.2.1" in _logged[0]
+      and "2099-01-01" in _logged[0] and "agent-gw/1" in _logged[0])
+check("400 分類：解析失敗、格式不符、其他；驗證錯誤不帶參數值",
+      monitor.classify_400(b"Parse error: x") == "JSON 解析失敗"
+      and monitor.classify_400(b"Validation error: secret=abc") == "訊息格式不符"
+      and monitor.classify_400(b"???") == "其他")
 
 # ── server.py 的掛鉤：頁面與 API 路由、四頁一起採用／回滾、舊備份照樣能讀 ────────────────
 
@@ -647,6 +776,16 @@ except ValueError:
     check("考題搜尋：區不對就拒絕", True)
 kw = S._mon_eval_setup()
 check("考題開跑前拿到現存 id 集合、身分改成 monitor-eval", kw["existing_ids"] == {"1", "2", "3", "4", "5"} and S.current_agent.get() == "monitor-eval")
+
+# 2026-11-21 審查第 8 條：tick 某一步寫到一半出錯，這一步的半套寫入要 rollback，不被下一步的 commit 帶進去
+def _half_write():
+    rc.db().execute("INSERT OR REPLACE INTO state VALUES (?, ?)", ("half_write_probe", "x"))
+    raise RuntimeError("故意半套")
+_orig_cnt = rc.count_rps
+rc.count_rps = _half_write
+rc.tick()
+rc.count_rps = _orig_cnt
+check("tick 某步半套寫入沒被 commit 進去", rc._state("half_write_probe") is None)
 
 print("全部通過" if not FAILS else "有 %d 項失敗" % len(FAILS))
 sys.exit(1 if FAILS else 0)

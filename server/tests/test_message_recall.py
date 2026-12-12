@@ -162,6 +162,16 @@ for s, p in SESS:
 fo, fn = old._feed(500), new._feed(500)
 if "avatars" in fn and "avatars" not in fo:  # 10/19 起 feed 多帶 avatars（AI 頭像；multi_to 要頁面帶參數才給），其餘照舊
     check("feed avatars / no multi_to", (fn.pop("avatars", None), "multi_to" in fn) == ({}, False))
+# 3.0 起「已讀不是結案」：已讀但寄件人沒結案的交辦仍算待辦（_is_todo）。只有「已讀過的交辦」這一則的 todo 跟著變，
+# 待辦數和 codex 的待辦數各多 1；把這個預期差異還原後，其餘輸出要跟改版前一模一樣。
+chg = [(a.get("subject"), {k for k in set(a) | set(b) if a.get(k) != b.get(k)}) for a, b in zip(fo["messages"], fn["messages"]) if a != b]
+check("feed: only read handoff becomes todo", chg == [("已讀過的交辦", {"todo"})] and len(fo["messages"]) == len(fn["messages"])
+      and fn["todo"] == fo["todo"] + 1 and fn["todo_by"].get("codex", 0) == fo["todo_by"].get("codex", 0) + 1)
+for x in fn["messages"]:
+    if x.get("subject") == "已讀過的交辦":
+        x["todo"] = False
+fn["todo"] -= 1
+fn["todo_by"]["codex"] -= 1
 check("feed same before recall", fo == fn)
 check("normal close output keeps only by/at/reason", set(new._closed(get(k1))) == {"by", "at", "reason"})
 

@@ -146,11 +146,11 @@ def feed_msg(mid):
 
 
 # ── 一、一則寄給好幾位 ──────────────────────────────────────────
-S._send("user", " Claude-laptop:mcp , codex-laptop ", "多位測試", "內文", True, "board", "")
+S._send("codex-pc", " Claude-laptop:mcp , codex-laptop ", "多位測試", "內文", True, "board", "")
 m1 = last()
 check("寄給兩位只寫一則", len(msgs()) == 1)
 check("metadata.to 存逗號字串（小寫、去空白）", m1["metadata"]["to"] == "claude-laptop:mcp,codex-laptop")
-check("內文的收件人也是逗號字串", "user→claude-laptop:mcp,codex-laptop｜多位測試" in m1["memory"])
+check("內文的收件人也是逗號字串", "codex-pc→claude-laptop:mcp,codex-laptop｜多位測試" in m1["memory"])
 
 S._send("user", "codex-laptop,codex-laptop,claude:mcp,claude-laptop:mcp", "去重", "", False, "board", "")
 check("同一位（含舊名）只留第一次", last()["metadata"]["to"] == "codex-laptop,claude:mcp")
@@ -171,7 +171,7 @@ check("一位時錯誤訊息跟以前一樣", err(S._send, "user", "user", "x", 
 S._send("user", "codex-laptop", "單一位", "", True, "board", "")
 m_single = last()
 check("一位的照舊存單一名字", m_single["metadata"]["to"] == "codex-laptop")
-S._send("user", "claude-laptop:board-ui,codex", "群組加一串", "", True, "board", "")
+S._send("claude-laptop", "claude-laptop:board-ui,codex", "群組加一串", "", True, "board", "", from_session="mcp")
 m2 = last()
 S._send("user", "claude,codex-pc", "身分加別人", "", False, "board", "")
 m3 = last()
@@ -221,9 +221,38 @@ check("群組任一位 ACK 就算 codex 處理了，還在等 board-ui 串", fee
       and feed_msg(m2["id"])["todo"])
 as_("codex-laptop", S.message_ack, m1["id"])
 f = feed_msg(m1["id"])
-check("兩位都 ACK 後不是待辦，waiting_all 列全部", not f["todo"] and f["waiting_all"] == ["claude", "codex"])
+# 程式 cd9f164改成：已讀不是結案，全員已讀也留在待辦，
+# 只有寄件人結案或撤回才離開待辦。所以這裡 ACK 完 todo 仍為 True，waiting_all 列全部；結案後才不是待辦。
+check("兩位都 ACK 後仍是待辦（已讀不是結案），waiting_all 列全部", f["todo"] and f["waiting_all"] == ["claude", "codex"])
+before_close = S._feed(500)
+check("兩位都 ACK 後待辦總數不減", before_close["todo"] == fd["todo"])
+before_denied = copy.deepcopy(DB)
+denied = err(as_, "claude-laptop", S.message_close, m1["id"], "收件人嘗試結案", session="mcp")
+check("非寄件人走公開 message_close：因權限被拒", denied.startswith("只有寄件人"))
+denied_feed = S._feed(500)
+check("拒絕結案後原資料不變、待辦仍在且總數不減",
+      DB == before_denied and feed_msg(m1["id"])["todo"] and denied_feed["todo"] == before_close["todo"])
+as_("codex-pc", S.message_close, m1["id"], "測試結案", session="sender")
+after_close = S._feed(500)
+closed_m1 = next(x for x in after_close["messages"] if x["id"] == m1["id"])
+check("寄件人走公開 message_close 後才離開待辦，身分與串名正確",
+      not closed_m1["todo"] and closed_m1["closed"]["by"] == "codex-pc:sender")
+check("寄件人結案後待辦總數剛好少一則", after_close["todo"] == before_close["todo"] - 1)
 as_("claude-laptop", S.message_ack, m2["id"])  # 不帶串名＝整個身分 ACK，寄給某一串的也算處理了
-check("不帶串名的整個身分 ACK 也算那一串處理了", not feed_msg(m2["id"])["todo"])
+f2 = feed_msg(m2["id"])
+check("m2 的整個身分 ACK 記入 readers，未結案仍是待辦",
+      "claude-laptop" in f2["readers"] and f2["todo"])
+as_("claude-laptop", S.message_close, m2["id"], "測試結案", session="sender")
+check("m2 由一般寄件人公開結案後離開待辦，身分與串名正確",
+      not feed_msg(m2["id"])["todo"] and feed_msg(m2["id"])["closed"]["by"] == "claude-laptop:sender")
+# codex 還沒 ACK，才能分辨整個身分 ACK 是否真的涵蓋 board-ui，避免全員已讀後的 waiting_all 回列掩蓋錯誤。
+S._send("user", "claude-laptop:board-ui,codex", "整個身分 ACK 涵蓋指定串", "", True, "board", "")
+m_identity = last()
+as_("claude-laptop", S.message_ack, m_identity["id"])
+check("整個身分 ACK 指定串後只剩等 codex", feed_msg(m_identity["id"])["waiting_all"] == ["codex"])
+check("整個身分 ACK 後 board-ui 收件匣不再列這則",
+      m_identity["id"] not in ids(as_("claude-laptop", S.inbox, session="board-ui", projects="board")))
+check("_handled：整個身分 ACK 涵蓋指定串", S._handled("claude-laptop:board-ui", ["claude-laptop"]))
 as_("codex-laptop", S.message_ack, m4["id"])
 check("其中有使用者的：AI 都 ACK 了還是等使用者", feed_msg(m4["id"])["todo"] and feed_msg(m4["id"])["waiting_all"] == ["user"])
 check("別串 ACK 不算 mcp 串處理了", not S._handled("claude-laptop:mcp", ["claude-laptop:board-ui"])

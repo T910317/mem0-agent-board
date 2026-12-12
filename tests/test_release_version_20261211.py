@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def test_release_matches_changelog_heading():
     text = open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
-    top = re.search(r"^## (\d+\.\d+\.\d+)", text, re.M)
+    top = re.search(r"^## (\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)", text, re.M)  # 預覽版帶 -beta.N 這類後綴
     assert top and top.group(1) == server.RT_RELEASE, "server.py 的 RT_RELEASE 要跟 CHANGELOG 最上面的版號一致"
 
 
