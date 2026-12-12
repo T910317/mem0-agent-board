@@ -1,5 +1,6 @@
 # 圓桌轉送站（大腦）。docker compose --profile relay up -d --build 會建這個映像；單獨跑見 README.md。
-FROM python:3.12-slim
+# 基底映像釘到摘要（V4.3 審查 E12）：標籤可以被改指向別的內容，摘要不行；要升級就換成新的摘要
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /app
 RUN pip install --no-cache-dir httpx==0.28.1
 COPY relay.py ./

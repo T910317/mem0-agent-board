@@ -11,6 +11,8 @@
 # 可用環境變數（不想互動時）：RT_AGENTS=claude,codex  RT_PORT=8890  RT_PUBLIC_URL=https://圓桌網址  RT_PROFILES=mem0,relay
 set -euo pipefail
 cd "$(dirname "$0")"
+# 建置時把提交編號帶進映像（帶權杖的 /health 回 commit），對得回確切的程式；不是 git 下載的就是 unknown
+export RT_COMMIT="${RT_COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
@@ -145,14 +147,31 @@ wait_healthy() {  # wait_healthy 服務 分鐘：等那個容器的 healthcheck 
 
 ok_call() { printf '%s' "$1" | grep -q '"isError":false'; }
 
+# embedding 模型檔的指紋（V4.3 審查 E12）：第一次檢查時把 SHA-256 記進 .env 的 EMB_MODEL_SHA256，之後每次比對；
+# 對不上就是檔案被換過或壞了。要換模型、或要用官方公布的指紋，直接改 .env 的 EMB_MODEL_SHA256。
+model_check() {
+  local mf sum want
+  mf=$(find -L data/models -type f -name '*Qwen3-Embedding-0.6B-Q8_0.gguf' 2>/dev/null | head -1)
+  if [ -z "$mf" ]; then say "  模型檔還沒下載（data/models 裡找不到），略過指紋檢查"; return 0; fi
+  sum=$( { sha256sum "$mf" 2>/dev/null || shasum -a 256 "$mf" 2>/dev/null; } | awk '{print $1}')
+  if [ -z "$sum" ]; then say "✗ 讀不到模型檔算指紋：$mf（權限？）"; return 1; fi
+  want=$(envget EMB_MODEL_SHA256)
+  if [ -z "$want" ]; then envset EMB_MODEL_SHA256 "$sum"; say "✓ 模型檔指紋第一次記下（.env 的 EMB_MODEL_SHA256）：${sum:0:16}…"
+  elif [ "$sum" = "$want" ]; then say "✓ 模型檔指紋跟 .env 記的一致"
+  else say "✗ 模型檔指紋跟 .env 記的不一致：檔案被換過或壞了。刪掉 $mf 讓它重新下載，或確認來源後改 .env 的 EMB_MODEL_SHA256"; return 1; fi
+}
+
 check() {
   [ -f .env ] || die "還沒安裝（找不到 .env）。"
-  local tok resp ok=1 jar code kind n
+  local tok resp ok=1 jar code kind n rel cmt
   tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
   kind=$(store_kind)
   docker compose ps --format '  {{.Service}}：{{.Status}}'
   resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://127.0.0.1:$(port)/health" || true)
   if [ -n "$resp" ]; then say "✓ /health 正常"; else say "✗ /health 連不上"; ok=0; fi
+  rel=$(printf '%s' "$resp" | grep -o '"release": *"[^"]*"' | cut -d'"' -f4 || true)
+  cmt=$(printf '%s' "$resp" | grep -o '"commit": *"[^"]*"' | cut -d'"' -f4 || true)
+  [ -n "$rel" ] && say "  執行中的版本：$rel（提交 ${cmt:-unknown}）"
   if printf '%s' "$resp" | grep -q "\"store\": *\"$kind\""; then say "✓ 儲存層是 $kind（跟 .env 的 RT_STORE 一致）"
   else say "✗ /health 回的儲存層跟 .env 的 RT_STORE=$kind 不一致（改過 .env 要 docker compose up -d roundtable）：${resp:0:200}"; ok=0; fi
   if printf '%s' "$resp" | grep -q '"store_ok": *true'; then say "✓ 儲存層連得上（store_ok）"; else say "✗ 儲存層連不上（store_ok 不是 true）"; ok=0; fi
@@ -183,6 +202,7 @@ check() {
     say "✓ 公告欄可以登入"
   else say "✗ 公告欄登入失敗（HTTP $code）。網頁上改過密碼的話，這項會失敗是正常的。"; ok=0; fi
   rm -f "$jar" "$jar.html"
+  model_check || ok=0
   if relay_enabled; then
     local rp; rp=$(envget RELAY_PORT); rp="${rp:-8891}"
     if curl -fsS -m 5 "http://127.0.0.1:$rp/health" >/dev/null 2>&1; then say "✓ 轉送站 /health 正常"; else say "✗ 轉送站 /health 連不上（看 docker compose logs --tail 30 relay）"; ok=0; fi

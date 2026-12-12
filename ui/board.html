@@ -107,7 +107,7 @@ textarea{width:100%;border:0;background:none;resize:none;outline:none;min-height
 .pc .pn{flex:1;font-weight:800;font-size:14.5px;min-width:0;line-height:1.4;overflow-wrap:anywhere}
 .pc .pn small{font-weight:400;margin-left:6px;white-space:nowrap}.pc .pn.mono{font-family:ui-monospace,Consolas,monospace}.st-old{color:var(--mut)}
 .pc .pver{flex:none;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
-.pc .pts{margin-left:auto;flex:none;display:flex;gap:4px}.pc .pts .pt{margin-left:0}.pc .ping{flex:none;font-size:12px;height:22px;line-height:22px;padding:0 8px;border-radius:99px;color:var(--c-ping);background:color-mix(in srgb,var(--c-ping) 12%,transparent)}
+.pc .pts{margin-left:auto;flex:none;display:flex;gap:4px}.pc .pts .pt{margin-left:0}.pc .rv{color:var(--c-ping)}.pc .rv.late{color:#c0392b;background:color-mix(in srgb,#c0392b 12%,transparent)}.pc .ping{flex:none;font-size:12px;height:22px;line-height:22px;padding:0 8px;border-radius:99px;color:var(--c-ping);background:color-mix(in srgb,var(--c-ping) 12%,transparent)}
 .pc .pt{margin-left:auto;flex:none;font-size:12px;height:22px;line-height:22px;padding:0 8px;border-radius:99px;background:color-mix(in srgb,currentColor 12%,transparent)}
 .pc .ppl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;margin-top:6px;font-size:12.5px;color:var(--mut)}
 .pc .ppl .k{margin-right:1px}.pc .ppl .psep{color:var(--bd);margin:0 2px}
@@ -408,7 +408,7 @@ catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送�
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver()+tail():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
-const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title='這一頁的版本：'+v});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent='這一頁的版本：'+v}};
+const fill=()=>{const v=verText();bar.querySelectorAll('[data-open-versions],a[href$="/versions"]').forEach(b=>{if(v)b.title=(r=>(r?'圓桌 v'+r+' · ':'')+'公告欄網頁 '+v)((document.querySelector('meta[name="rt-release"]')||{}).content)});const dl=document.getElementById('releaseHistory');if(dl&&v){let p=dl.querySelector('.rbcur');if(!p){p=document.createElement('p');p.className='rbcur';const h=dl.querySelector('h2');if(h)h.after(p);else dl.prepend(p)}p.textContent=(r=>(r?'圓桌 v'+r+' · ':'')+'公告欄網頁 '+v)((document.querySelector('meta[name="rt-release"]')||{}).content)}};
 fill();setTimeout(fill,1500);document.querySelectorAll('[data-open-versions]').forEach(b=>b.addEventListener('click',fill))};
 const ready=()=>{watch();spy();setup();verTip()};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready()})();</script>
@@ -727,7 +727,7 @@ function wbCard(p){const steps=p.steps||[],dn=steps.filter(x=>x.done).length,has
 const vm=(p.detail||'').match(WB_VER),detail=(p.detail||'').replace(WB_VER,'').trim(),nx=steps.find(x=>!x.done);
 const c=el('article','pc'+(done?' done':'')+(wbOpen.has(key)?' open':'')),h=el('div','pch'),tb=el('button','l1');tb.type='button';tb.dataset.wbk=key;tb.setAttribute('aria-expanded',wbOpen.has(key));
 const pn=p.name?html('span','pn',p.name):el('span','pn',p.project);if(p.name)pn.append(el('small','pcode',p.project));if(vm)pn.append(el('small','pver','v'+vm[1]));
-const tags=el('span','pts'),pri=+p.priority||0;if(pri>=1&&pri<=5){const g=el('span','prio p'+pri,pri===5?'P5 暫停':'P'+pri);g.title=PRIO_TIP[pri];tags.append(g);if(pri===5)c.classList.add('paused')}if(p.pingpong===true){const pg=el('span','ping','⇄ 乒乓');pg.title='這個專案開了乒乓：Claude 和 Codex 會輪流接手標了「乒乓」的待辦';tags.append(pg)}
+const tags=el('span','pts'),pri=+p.priority||0;if(pri>=1&&pri<=5){const g=el('span','prio p'+pri,pri===5?'P5 暫停':'P'+pri);g.title=PRIO_TIP[pri];tags.append(g);if(pri===5)c.classList.add('paused')}if(p.reviews){const r=p.reviews,n=(+r.open||0),x=(+r.changes||0),rv=el('span','ping rv','審查 '+(n?n+' 待審':'')+(n&&x?'・':'')+(x?x+' 退回':'')+(!n&&!x&&r.conditional?r.conditional+' 有條件':''));const o=r.oldest;rv.title=o?('等最久：「'+plain(o.title)+'」'+o.state_label+' '+o.days+' 天，等 '+plain(o.who||'?')):'審查單';if(o&&o.days>=3)rv.classList.add('late');tags.append(rv)}if(p.pingpong===true){const pg=el('span','ping','⇄ 乒乓');pg.title='這個專案開了乒乓：Claude 和 Codex 會輪流接手標了「乒乓」的待辦';tags.append(pg)}
 tags.append(el('span','pt st-'+p.stage,p.stage_label));tb.append(html('span','ring',wbRing(dn,steps.length,done)),pn,tags);h.append(tb);
 if(p.lead||p.doers){const r=el('div','ppl');if(p.lead)r.append(el('span','k','主管'),...wbPeople(p.lead));
 if(p.doers){if(p.lead)r.append(el('span','psep','｜'));r.append(el('span','k','做事'),...wbPeople(p.doers))}h.append(r)}
@@ -1192,7 +1192,7 @@ function scan(l){for(const m of l||[]){const p=m&&m.project,t=p&&Date.parse(m.cr
 async function big(){if(Date.now()-bigAt<3e5||document.hidden)return;bigAt=Date.now();try{const r=await fetch('/board/api/feed?multi_to=1&limit=500',{headers:{Accept:'application/json'}});if(r.ok){const d=await r.json();scan(d.messages)}}catch(e){}}
 const act=s=>Math.max((+s.last_activity||0)*1000,ACT.get(s.project)||0);
 function card(s){
- const cu=(+s.epoch||0)*1000,u=Math.max(cu,act(s)),now=Date.now(),closed=s.stage==='done'||DONE.test(strip(s.now).trim());
+ const cu=(+s.epoch||0)*1000,u=Math.max(cu,act(s)),now=Date.now(),closed=s.stage==='done'||(DONE.test(strip(s.now).trim())&&!s.blocked_on_user&&!(Array.isArray(s.steps)?s.steps:[]).some(x=>!x.done));
  // 開卡日：since 是 MM-DD；跨年時往回推一年
  let c0=u;const m=/^(\d\d)-(\d\d)$/.exec(s.since||'');
  if(m){const t=new Date();let d=new Date(t.getFullYear(),+m[1]-1,+m[2]);if(d.getTime()>now+DAY)d=new Date(t.getFullYear()-1,+m[1]-1,+m[2]);c0=Math.min(d.getTime(),u||d.getTime())}

@@ -62,9 +62,14 @@ except Exception as _e:
     _lookup = None
     print(f"[找收件人] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
 
+# 公開發行號（GitHub 標記，跟 CHANGELOG 同一個號）與建置時的提交編號；只在帶權杖的 /health 回傳，
+# 不帶權杖的探測看不到（V4.3 審查 E7、C7）。頁面上的 board-version 是公告欄網頁自己的版號，不是這個。
+RT_RELEASE = "3.0.0-beta.1"
+RT_COMMIT = (os.environ.get("RT_COMMIT") or "unknown").strip()[:40]
+
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
 OPS_UID = "roundtable-ops"  # 交流層：留言、認領
-OPS_TYPES = ("message", "claim")
+OPS_TYPES = ("message", "claim", "ticket")
 TYPES_ADD = ("decision", "note")
 STAGES = ("planning", "implementing", "verifying", "done")
 TZ_HOURS = float(os.environ.get("TZ_OFFSET_HOURS", "8"))  # 所有顯示的時間都用這個時區（相對 UTC 幾小時）
@@ -774,7 +779,7 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
             md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
                   "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS if k in old_md})  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
+            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS + ("escalate_chain",) if k in old_md})  # 升級鏈也留著  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -1333,7 +1338,9 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
     me_claude = _canon("claude")
     labels = {v.get("label") for v in routes.values() if v.get("label") and not v.get("archived")}
     by_id = {k: v.get("label") for k, v in routes.items() if k.startswith("local_") and v.get("label")}
-    nav = f"{me_claude}:navigator"
+    # 預設收件人＝路由表裡 projects 含 * 的那一串（跟 session_lookup／to="auto" 同一個來源）；路由表沒標就沿用 navigator
+    nav_label = (_lookup.navigator(routes) if _lookup is not None else "") or "navigator"
+    nav = f"{me_claude}:{nav_label}"
     out, notes, orphan = [], [], False
     for t in parts:
         base, lab = _sub(t)
@@ -1353,14 +1360,16 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
             orphan = True
         if _canon(t) not in {_canon(x) for x in out}:
             out.append(t)
-    sender_is_nav = _canon(frm) == me_claude and fs == "navigator"
+    sender_is_nav = _canon(frm) == me_claude and fs == nav_label
     if orphan and not sender_is_nav and _canon(nav) not in {_canon(x) for x in out}:
         out.append(nav)
     return out, notes
 
 
 def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
-           attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "") -> dict:
+           attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
+           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None) -> dict:
+    due_at = _due_at(due_hours, needs_action, ask_opinion)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
         _file_path(a)
@@ -1418,6 +1427,19 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
     if ask_opinion:
         md["ask_opinion"] = "yes"
         text += "｜徵求意見：每位收件者都要用 reply_to 回覆這則"
+    if extra:  # 伺服器內部用（例如升級信標 escalation_of），工具參數不開放
+        md.update(extra)
+    if (escalate_to or "").strip() and not due_at:
+        raise ValueError("escalate_to 要搭配 due_hours（沒有期限就不會升級）")
+    if due_at:
+        if all(_sub(x)[0] == "user" for x in _tos(t)):
+            raise ValueError("寄給使用者的信不設期限（使用者不在升級鏈裡被催）；要提醒使用者請用白板待辦")
+        chain = _check_chain(escalate_to, frm, known, from_session)
+        md["due_at"] = due_at
+        md["due_hours"] = str(float(due_hours))
+        if chain:
+            md["escalate_to"] = ",".join(chain)
+        text += f"｜期限 {_due_label(due_at)}（逾期沒回會標記並照升級鏈通知）"
     out = _added(_st_add(OPS_UID, frm, text, md))
     if rerouted:
         out["rerouted"] = rerouted
@@ -1446,8 +1468,27 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
-                  session: str = "", closes: str = "") -> dict:
-    """寄留言給另一個 AI、一組（codex）、all 或 user；to 可逗號隔開最多 8 位，不確定寄誰用 to="auto"。subject 一句話講結論，細節放 body 或 ref；Claude 串帶 session=串名。"""
+                  session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "") -> dict:
+    """留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
+    "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
+    細節放 body（簡短）或寫成檔案後把路徑放 ref，不要貼長篇內容。needs_action=true 表示對方需要動手。
+    ask_opinion=true 表示徵求意見：每位收件者都要用 reply_to 回覆這則，沒回覆前 inbox 會一直列出（ACK 不算回覆）。
+    回覆徵求意見時，用 message_send(to=原發問者, reply_to=那則的 id)。使用者可以在公告欄網頁看到全部留言。
+    要寄給某個 Claude 對話串，to 寫 "身分:串名"（例如 claude-laptop:mem0-deploy，舊寫法 claude:串名 也收）；寄 to="claude"（所有 Claude）會依 project 分給訂閱該專案的串
+    （Claude 的串帶 session 時也可以寄 to="claude"，交給負責該專案的其他串）。
+    你自己是有串名的對話串時，帶 session=你的串名，對方回覆才會回到你這串；寄給同身分的其他串一定要帶。
+    closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的結論時，順手把你自己先前寄的那幾則結案（只能結自己寄的）。
+    寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
+    不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
+    挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
+    due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+    這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
+    寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
+    "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
+    不能有自己、不能重複）。升級過的那幾層有人代替原收件人回了原信，也算解決。
+    沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
+    不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
+    有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。"""
     me = current_agent.get()
     auto = None
     if (to or "").strip().lower() == "auto":
@@ -1463,7 +1504,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
-                ask_opinion=ask_opinion, from_session=session)
+                ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
     report = _parse_report(_body(body, "body") if (body or "").strip() else "", me, _label(session))
@@ -1519,6 +1560,301 @@ def message_ask_opinion(message_id: str) -> dict:
             items = _list_all()
             m = _find_message(message_id, items)
     return {"id": message_id, **(_opinions(m, items) or {})}
+
+
+# ── 回覆期限與逾期升級 ──
+# 寄信時給 due_hours：metadata 多 due_at（UTC ISO）與可選的 escalate_to。過期後還有收件人沒用 reply_to 回，就算逾期：
+# 收件人 inbox 持續列出、寄件人 message_overdue 看得到；背景每 ESCALATE_MINUTES 分鐘掃一次，逾期的寄一封彙整給
+# escalate_to（或環境變數 ESCALATE_TO），寫回 escalated_at／escalated_id，同一則只升級一次。沒設期限的信完全不受影響。
+DUE_MAX_HOURS = 168  # 一週；有期限、沒結案、還有人欠的信不封存（見 _archive_due_one），所以走完 4 層也不會被封存吃掉
+ESCALATE_CHAIN_MAX = 4
+ESCALATE_EXCERPT = 300  # 升級信附原信內文前幾字
+ESCALATE_TO = (os.environ.get("ESCALATE_TO") or "").strip().lower()  # 逗號分隔就是多層，寫法同 escalate_to
+try:
+    ESCALATE_MINUTES = max(1, int(os.environ.get("ESCALATE_MINUTES") or 15))
+except ValueError:
+    print("[逾期升級] ESCALATE_MINUTES 不是整數，改用 15", flush=True)
+    ESCALATE_MINUTES = 15
+ESCALATE_ON = os.environ.get("ESCALATE", "1") != "0"
+
+
+def _due_at(hours, needs_action: bool, ask_opinion: bool) -> str:
+    if not hours:
+        return ""
+    try:
+        h = float(hours)
+    except (TypeError, ValueError):
+        raise ValueError("due_hours 要是數字（幾小時內回）")
+    if not (0 < h <= DUE_MAX_HOURS):
+        raise ValueError(f"due_hours 要在 0～{DUE_MAX_HOURS} 小時之間")
+    if not (needs_action or ask_opinion):
+        raise ValueError("期限只給要對方動手（needs_action）或徵求意見（ask_opinion）的信")
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=h)).isoformat(timespec="seconds")
+
+
+def _due_label(due_at: str) -> str:
+    try:
+        return dt.datetime.fromisoformat(due_at).astimezone(LOCAL_TZ).strftime("%m/%d %H:%M")
+    except Exception:
+        return due_at
+
+
+def _check_chain(raw: str, frm: str, known: set, from_session: str = "") -> list:
+    """驗升級鏈：每層寫法同 to（身分要存在），不能是寄件人自己，不能重複，最多 ESCALATE_CHAIN_MAX 層。"""
+    chain = [x for x in _tos((raw or "").strip().lower()) if x] if (raw or "").strip() else []
+    if len(chain) > ESCALATE_CHAIN_MAX:
+        raise ValueError(f"escalate_to 最多 {ESCALATE_CHAIN_MAX} 層")
+    seen = set()
+    for esc in chain:
+        base, sub = _sub(esc)
+        if esc not in _recipients() and not (sub and base in known and LABEL_RE.match(sub)):
+            raise ValueError(f"escalate_to 每一層寫法跟 to 一樣，{esc!r} 不認得")
+        if _canon(base) == _canon(_sub(frm)[0]) and (not sub or sub == _label(from_session)):
+            raise ValueError("升級鏈不能有寄件人自己（含自己這一串）")
+        if _canon(esc) in seen:
+            raise ValueError(f"升級鏈重複：{esc}")
+        seen.add(_canon(esc))
+    return chain
+
+
+def _repliers(m: dict, items: list) -> set:
+    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。"""
+    md = m.get("metadata") or {}
+    sender = _canon(_sub(md.get("from") or "")[0])
+    mine = lambda xm: _canon(_sub(xm.get("from") or "")[0]) == sender and (xm.get("from_session") or "") == (md.get("from_session") or "")
+    # 寄件人自己的追問（reply_to 原信）也算原信的延伸：收件人回追問也算回了原信
+    heads = {m.get("id")} | {x.get("id") for x in items if (x.get("metadata") or {}).get("reply_to") == m.get("id")
+                             and mine(x.get("metadata") or {}) and not (x.get("metadata") or {}).get("escalation_of")}
+    got = set()
+    for x in items:
+        xm = x.get("metadata") or {}
+        if xm.get("type") != "message" or xm.get("reply_to") not in heads or _recalled(x) or xm.get("escalation_of"):
+            continue
+        base = _canon(_sub(xm.get("from") or "")[0])
+        if mine(xm):
+            continue  # 同一串自己追問不算對方回了
+        got.add(base)
+        if xm.get("from_session"):
+            got.add(f"{base}:{xm['from_session']}")
+    return got
+
+
+def _owed(m: dict, items: list, active: set | None = None) -> list:
+    """還欠回覆的收件人：徵求意見＝還沒回的（含沒連線的，逾期就是要讓人看到誰失聯）；一般要動手的信＝收件人裡
+    還沒有 reply_to 回覆的那幾位（ACK 只是讀了，不算回）。寄給某一串（身分:串名）的要那一串回才算；寄給身分或群組的，
+    成員任何一串回都算（寄件人自己不算）。使用者不在這裡催。"""
+    md = m.get("metadata") or {}
+    op = _opinions(m, items, active)
+    if op is not None:  # 沒連線的只在「點名寄給他」時算欠（像失聯的對帳對象）；群組／all 裡沒連線的不擋
+        named = {_canon(x) for x in _tos(md.get("to")) if x not in _groups() and x != "all"}
+        off = {x for x in (op.get("offline") or []) if _canon(x) in named}
+        return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
+    got = _repliers(m, items)
+    sender = _canon(_sub(md.get("from") or "")[0])
+    return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
+
+
+def _answered_by(addr: str, got: set, sender: str = "") -> bool:
+    """addr（身分、身分:串名、群組、all）那邊有沒有人在 got 裡回過：有串名只認那一串；群組／all 展開成員（扣寄件人）。"""
+    base, sub = _sub(addr)
+    if sub:
+        return f"{_canon(base)}:{sub}" in got
+    want = {_canon(_sub(n)[0]) for n in _members(addr)}
+    if len(want) > 1:
+        want -= {sender}
+    return bool(want & got)
+
+
+def _chain_resolved(m: dict, items: list) -> bool:
+    """已經升級過的層（例如代理、主控）代替原收件人回了原信，就算解決。"""
+    md = m.get("metadata") or {}
+    level = int(md.get("escalate_level") or 0)
+    if not level:
+        return False
+    got = _repliers(m, items)
+    sender = _canon(_sub(md.get("from") or "")[0])
+    return any(_answered_by(x, got, sender) for x in _chain(md)[:level])
+
+
+def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict | None:
+    md = m.get("metadata") or {}
+    due = md.get("due_at")
+    if not due or md.get("type") != "message" or _closed(m):
+        return None
+    try:
+        d = dt.datetime.fromisoformat(due)
+    except ValueError:
+        return None
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now < d:
+        return None
+    owed = _owed(m, items, active)
+    if not owed or _chain_resolved(m, items):
+        return None
+    out = {"due_at": due, "late_hours": round((now - d).total_seconds() / 3600, 1), "owed": owed}
+    if md.get("escalated_at"):
+        out["escalated"] = {"at": md.get("escalated_at"), "id": md.get("escalated_id") or "",
+                            "to": md.get("escalated_to") or "", "level": int(md.get("escalate_level") or 1)}
+    return out
+
+
+@mcp.tool()
+def message_overdue(session: str = "", everyone: bool = False) -> list:
+    """列出你寄出、有設 due_hours、已過期還有人沒回的留言（誰還欠、晚了幾小時、升級過沒）。
+    everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
+    對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    items = _list_all()
+    active = _active(items)
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if not md.get("due_at") or md.get("type") != "message" or _is_test(m):
+            continue
+        if not everyone:
+            if _canon(_sub(md.get("from") or "")[0]) != me:
+                continue
+            if label and (md.get("from_session") or "") != label:
+                continue
+        od = _overdue(m, items, now, active)
+        if od:
+            out.append({"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
+                        "to": md.get("to"), "subject": md.get("subject"), "project": md.get("project"), **od})
+    out.sort(key=lambda x: -x["late_hours"])
+    return out
+
+
+def _project_chain(project: str) -> list:
+    """專案卡上設定的升級鏈（負責串 → 代理裁決人 → 主控 → 使用者）。專案卡還沒有這些欄位時回空，改用 ESCALATE_TO。
+    欄位由「去主控集中化」那一包定；這裡只讀 status metadata 的 escalate_chain（逗號分隔，寫法同 to）。"""
+    try:
+        st = [m for m in _list_all() if (m.get("metadata") or {}).get("type") == "status"
+              and (m.get("metadata") or {}).get("project") == project]
+    except Exception:
+        return []
+    raw = ((st[-1].get("metadata") or {}).get("escalate_chain") or "") if st else ""
+    return [x for x in _tos(raw.lower()) if x][:ESCALATE_CHAIN_MAX] if raw.strip() else []
+
+
+def _chain(md: dict) -> list:
+    if md.get("escalate_to"):
+        return _tos(md["escalate_to"])
+    return _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+
+
+def _escalate_overdue(now=None) -> list:
+    """掃一輪：逾期還有人沒回的信，照升級鏈往下寄一層（第 k 層在過期後 (k-1)×期限長度 才寄），以原寄件人名義寄一封彙整
+    （reply_to 原信、needs_action），寫回 escalate_level／escalated_at／escalated_id／escalated_to。
+    寄不出去（例如對象就是寄件人自己）也記下、算過這一層，不重試。回這輪處理的原信編號。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    items = _list_all()
+    active = _active(items)
+    done = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if not md.get("due_at") or _is_test(m):
+            continue
+        od = _overdue(m, items, now, active)
+        if not od:
+            if md.get("escalated_at") and not md.get("escalation_done"):
+                _close_escalations(m, items)  # 原信解決或結案了：升級信跟著收掉，不留在別人的待辦
+            continue
+        chain = _chain(md)
+        level = int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0))
+        if level >= len(chain):
+            continue
+        try:
+            step = dt.timedelta(hours=float(md.get("due_hours") or 0))
+        except ValueError:
+            step = dt.timedelta(0)
+        if now < dt.datetime.fromisoformat(od["due_at"]) + step * level:
+            continue
+        target = chain[level]
+        subj = f"逾期沒回（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
+        # 大象金魚：升級信要讓沒看過前情的人（金魚）也看得懂，原信主旨、內文摘錄、誰欠、晚多久、能做什麼都寫在信裡
+        orig = (md.get("body") or "").strip()
+        body = (f"原信：{md.get('subject') or ''}\n"
+                + (f"原信內文摘錄：{orig[:ESCALATE_EXCERPT]}{'…' if len(orig) > ESCALATE_EXCERPT else ''}\n" if orig else "")
+                + (f"原信附檔／路徑：{md.get('ref')}\n" if md.get("ref") else "")
+                + f"寄件：{md.get('from')}{':' + md['from_session'] if md.get('from_session') else ''} → {md.get('to')}"
+                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要動手'}，原信編號 {m.get('id')}）\n"
+                f"期限 {_due_label(od['due_at'])}，已晚 {od['late_hours']} 小時；還沒回：{'、'.join(od['owed'])}。\n"
+                + (f"之前已升級給：{'、'.join(chain[:level])}，都還沒解決。\n" if level else "")
+                + "你可以：直接替他們回原信（reply_to 原信編號，回了就算解決、不再往下升級）、催原收件人、或請寄件人 message_close 放棄等待。"
+                "這封由伺服器自動寄出，每層只寄一次。")
+        if len(body) > 1000:
+            body = body[:997] + "…"
+        with _write_lock:  # 寄之前在鎖內重讀：寄件人剛結案或別的進程已升級過這層就不寄
+            try:
+                cur = _find_message(m.get("id"))
+            except ValueError:
+                continue
+            cmd = cur.get("metadata") or {}
+            if _closed(cur) or int(cmd.get("escalate_level") or (1 if cmd.get("escalated_at") else 0)) != level:
+                continue
+        sent_id, err = "", ""
+        try:
+            if _canon(target) == _canon(_sub(md.get("from") or "")[0]):
+                raise ValueError("升級對象就是寄件人自己")
+            res = _send(md.get("from"), target, subj, body, True, md.get("project") or "general", "",
+                        reply_to=m.get("id"), from_session=md.get("from_session") or "overdue-escalate",
+                        extra={"escalation_of": m.get("id")})
+            sent_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
+        except Exception as e:
+            err = str(e)[:120]
+        try:
+            with _write_lock:
+                cur = _find_message(m.get("id"))
+                nmd = dict(cur.get("metadata") or {})
+                if not nmd.get("escalate_to"):  # 第一次升級時把當下的鏈固定在信上，之後改專案卡或環境變數不會錯位
+                    nmd["escalate_to"] = ",".join(chain)
+                nmd["escalation_done"] = ""  # 結案又取消後再升級：之後解決時要重新收這批升級信
+                nmd.update(escalate_level=str(level + 1), escalated_at=now.isoformat(timespec="seconds"), escalated_id=sent_id,
+                           escalated_to=target if not err else f"{target}（寄不出：{err}）")
+                _st_update(m.get("id"), cur.get("memory") or "", nmd)
+        except Exception as e:  # 寄出了卻沒記下：下一輪可能重寄同一層，至少留紀錄
+            print(f"[逾期升級] {m.get('id')} 第 {level + 1} 層已寄 {sent_id or '（沒寄出）'} 但寫回失敗：{e}", flush=True)
+            continue
+        done.append(m.get("id"))
+    return done
+
+
+def _close_escalations(m: dict, items: list) -> None:
+    """原信不再逾期（有人回了或結案）：把伺服器代寄、還開著的升級信以原寄件人名義結案，原信記 escalation_done。"""
+    md = m.get("metadata") or {}
+    by = md.get("from") + (f":{md['from_session']}" if md.get("from_session") else "")
+    ok = True
+    for x in items:
+        xm = x.get("metadata") or {}
+        if xm.get("escalation_of") == m.get("id") and not _closed(x):
+            try:
+                _close(by, x.get("id"), "原信已有人回覆或已結案，這封升級信自動收掉")
+            except Exception as e:
+                ok = False
+                print(f"[逾期升級] 收掉升級信 {x.get('id')} 失敗：{e}", flush=True)
+    if not ok:
+        return  # 有一封沒收掉：先不記 escalation_done，下一輪再試
+    try:
+        with _write_lock:
+            cur = _find_message(m.get("id"))
+            nmd = dict(cur.get("metadata") or {})
+            nmd["escalation_done"] = _now_tw()
+            _st_update(m.get("id"), cur.get("memory") or "", nmd)
+    except Exception as e:
+        print(f"[逾期升級] {m.get('id')} 記 escalation_done 失敗：{e}", flush=True)
+
+
+def _escalate_loop() -> None:
+    while True:
+        time.sleep(ESCALATE_MINUTES * 60)
+        try:
+            n = _escalate_overdue()
+            if n:
+                print(f"[逾期升級] 這輪寄出 {len(n)} 封", flush=True)
+        except Exception as e:
+            print(f"[逾期升級] 這輪失敗：{e}", flush=True)
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
@@ -1579,7 +1915,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
         notice = _recall_notice(m, me, tag)  # 讀過才被撤回：再列一次叫他停手
-        if (read or closed) and not include_read and not owe and not notice:
+        od = _overdue(m, items, None, active) if md.get("due_at") else None
+        late = bool(od) and any(_for_me(x, me) and (not label or _sub(x)[1] in ("", label)) for x in od["owed"])
+        if (read or closed) and not include_read and not owe and not notice and not late:
             continue
         info = None
         parent = parent_of(md.get("reply_to"))
@@ -1605,6 +1943,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
             out[-1]["report"] = report
         if closed:  # 只在結案時多這一欄，沒結案的輸出跟改版前一樣
             out[-1]["closed"] = closed
+        if md.get("due_at"):  # 有期限的信才多這兩欄
+            out[-1]["due_at"] = md.get("due_at")
+            out[-1]["overdue"] = od if late else None
     out.sort(key=lambda x: str(x["created"]))
     return out
 
@@ -1656,6 +1997,413 @@ EMB_URL = os.environ.get("EMB_URL", "http://embed:8080").rstrip("/")
 EMB_MODEL = os.environ.get("EMB_MODEL", "qwen3-embedding-0.6b")
 _emb_cache: dict = {}
 EMB_CACHE_MAX = 2048  # 每個查詢句都會進快取；不設上限的話，一直換句子查就能把記憶體吃光
+
+
+# ── 審查單（A2A 方案 B）──
+# 送審、判定、退回、複驗變成正式狀態。一張審查單是交流層的一筆 type=ticket 記憶；每次要對方動手時，
+# 照舊寄一封普通圓桌信（ref="ticket:<單號>"），所以收件匣、轉送站門鈴、回覆期限／逾期升級都直接沿用信件那一套。
+# 狀態：open 待審 → pass 通過／conditional 有條件通過／changes 退回 → （作者 review_fixed）recheck 待複驗 → …；
+#       withdrawn 撤銷。退回／有條件時列待改清單，複驗時逐項勾，沒勾完不能判通過。
+# 多位審查者：每輪每人各判一次；有人退回就是退回，全部判完且沒有退回才算通過（有人有條件就是有條件通過）。
+TICKET_STATES = {"open": "待審", "recheck": "待複驗", "pass": "通過", "conditional": "有條件通過",
+                 "changes": "退回", "withdrawn": "撤銷"}
+TICKET_WAITING = ("open", "recheck")  # 等審查者
+TICKET_VERDICTS = ("pass", "conditional", "changes")
+TICKET_ITEMS_MAX = 30
+# 大象金魚（使用者 2026-12-10 決策；參考 google/elephant-goldfish-model）：送審者是大象，帶著脈絡設計；
+# 審查者是金魚，盲審——不調用圓桌、不讀檔、不帶前情，只依送審者給的「審查包」（packet）判斷。預設就是金魚模式。
+# 收到單的 AI 要開一個全新的上下文，只把 packet 給它；每一輪複驗也都重開，不沿用上一輪的對話。
+TICKET_MODES = {"goldfish": "金魚盲審", "context": "帶脈絡審"}
+TICKET_PACKET_MAX = 8000
+GOLDFISH_RULE = ("金魚盲審：請開一個全新的上下文（不接圓桌、不讀檔、不帶任何前情），只把 review_list(ticket_id=…) "
+                 "回傳的 packet 原文交給它判斷；這一輪的判定結果再由你用 review_verdict(blind=true) 回報。")
+TICKET_LOG_MAX = 60
+
+
+def _tk_now() -> str:
+    return dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _tk_json(md: dict, key: str, default):
+    try:
+        v = json.loads(md.get(key) or "")
+        return v if isinstance(v, type(default)) else default
+    except Exception:
+        return default
+
+
+def _find_ticket(ticket_id: str, items=None) -> dict:
+    tid = (ticket_id or "").strip().lower()
+    if tid.startswith("ticket:"):
+        tid = tid[len("ticket:"):]
+    if not re.fullmatch(r"[0-9a-f-]{36}", tid):
+        raise ValueError("審查單編號格式不對（review_open 回傳的 id，或信件 ref 裡 ticket: 後面那段）")
+    for m in _list_all() if items is None else items:
+        if m.get("id") == tid and (m.get("metadata") or {}).get("type") == "ticket":
+            return m
+    raise ValueError("找不到這張審查單")
+
+
+def _tk_base(addr: str) -> str:
+    return _canon(_sub(addr or "")[0])
+
+
+def _tk_is(actor: str, addr: str) -> bool:
+    """actor（身分或身分:串名）是不是 addr 這個人：比身分；addr 指定了某一串時，同身分的任何一串都算（串會換）。"""
+    if actor == "user":
+        return _sub(addr or "")[0] == "user"
+    return _tk_base(actor) == _tk_base(addr)
+
+
+def _tk_view(m: dict, items: list | None = None) -> dict:
+    md = m.get("metadata") or {}
+    state = md.get("state") or "open"
+    rnd = int(md.get("round") or 1)
+    reviewers = _tos(md.get("reviewers"))
+    verdicts = _tk_json(md, "verdicts", {})
+    todo = _tk_json(md, "items", [])
+    out = {"id": m.get("id"), "title": md.get("title") or "", "project": md.get("project") or "general",
+           "author": md.get("author") or "", "reviewers": reviewers, "target": md.get("target") or "",
+           "state": state, "state_label": TICKET_STATES.get(state, state), "round": rnd,
+           "since": md.get("round_at") or "", "opened": md.get("opened_at") or "",
+           "verdicts": verdicts, "items": todo, "open_items": sum(1 for x in todo if not x.get("done")),
+           "log": _tk_json(md, "log", [])[-10:], "last_message": md.get("last_msg") or "",
+           "last_reason": md.get("last_reason") or "", "mode": md.get("mode") or "context", "mode_label": TICKET_MODES.get(md.get("mode") or "context")}
+    if state in TICKET_WAITING:
+        out["waiting_on"] = [r for r in reviewers if r not in verdicts]
+        if items is not None and md.get("last_msg"):  # 審查者按過已讀＝審查中
+            try:
+                out["reading"] = bool(_readers(_find_message(md["last_msg"], items)))
+            except ValueError:
+                pass
+    elif state == "changes":
+        out["waiting_on"] = [md.get("author") or ""]
+    return out
+
+
+def _tk_age_days(md: dict) -> float:
+    try:
+        d = dt.datetime.strptime(md.get("round_at") or "", "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
+        return max(0.0, (dt.datetime.now(LOCAL_TZ) - d).total_seconds() / 86400)
+    except Exception:
+        return 0.0
+
+
+def _tk_write(m: dict, md: dict, event: dict) -> None:
+    log = _tk_json(md, "log", [])
+    log.append({"at": _tk_now(), **event})
+    md["log"] = json.dumps(log[-TICKET_LOG_MAX:], ensure_ascii=False)
+    st = TICKET_STATES.get(md.get("state"), md.get("state"))
+    text = f"[審查單] {md.get('author')}→{md.get('reviewers')}｜{md.get('title')}｜{st}（第 {md.get('round')} 輪）"
+    _st_update(m["id"], text, md)
+
+
+def _tk_close_msg(mid: str, reason: str) -> None:
+    """審查單換手時，把上一封通知信以它的寄件人名義結案，免得一直掛在待辦。信已封存或已結案就略過。"""
+    if not mid:
+        return
+    try:
+        m = _find_message(mid)
+        if _closed(m):
+            return
+        md = dict(m.get("metadata") or {})
+        md.update(closed_by=md.get("from") + (f":{md['from_session']}" if md.get("from_session") else ""),
+                  closed_reason=_clean(reason, "reason", 200), closed_at=_tk_now())
+        _st_update(mid, m.get("memory") or "", md)  # 呼叫端已持 _write_lock，不能再走 _close（鎖不可重入）
+    except Exception:
+        pass
+
+
+TICKET_NOTE_MAX = 900  # 通知信本文上限（_send 收 1000 字）；完整內容留在審查單上
+
+
+def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
+    if len(body) > TICKET_NOTE_MAX:
+        body = body[:TICKET_NOTE_MAX - 40].rstrip() + f"…\n（完整內容用 review_list(ticket_id=\"{tid}\") 看）"
+    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session)
+    return next((r.get("id") for r in _items(res) if r.get("id")), "")
+
+
+def _tk_parse_items(text: str) -> list:
+    out = []
+    for ln in (text or "").splitlines():
+        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}[.、)）])\s*", "", ln).strip()
+        if t:
+            out.append(_clean(t, "items", 200))
+    if len(out) > TICKET_ITEMS_MAX:
+        raise ValueError(f"待改清單最多 {TICKET_ITEMS_MAX} 項")
+    return out
+
+
+def _tk_mode(mode: str) -> str:
+    v = (mode or "goldfish").strip().lower()
+    if v not in TICKET_MODES:
+        raise ValueError("mode 只能是 goldfish（金魚盲審，預設）或 context（帶脈絡審）")
+    return v
+
+
+def _tk_packet(packet: str, mode: str, what: str) -> str:
+    if mode != "goldfish":
+        return _clean(packet, "packet", TICKET_PACKET_MAX) if (packet or "").strip() else ""
+    if not (packet or "").strip():
+        raise ValueError(f"金魚盲審要附審查包 packet（{what}）：審查者看不到圓桌和檔案，"
+                         "要審的內容、要回答的問題都得寫在裡面；不需要盲審請改 mode=context")
+    return _clean(packet, "packet", TICKET_PACKET_MAX)
+
+
+def _tk_packet_view(md: dict) -> str:
+    """給金魚的完整審查包：送審者這一輪的 packet，加上還沒勾的待改項（複驗時金魚才知道要核對什麼）。"""
+    pk = md.get("packet") or ""
+    left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
+    if left:
+        pk += "\n\n【上一輪留下的待改項，請逐項核對是否已修好】\n" + "\n".join(left)
+    return pk
+
+
+def _review_open(me: str, reviewers: str, title: str, target: str, project: str, body: str, session: str,
+                 mode: str = "goldfish", packet: str = "") -> dict:
+    mode = _tk_mode(mode)
+    pk = _tk_packet(packet, mode, "送審")
+    fs = _label(session)
+    author = me + (f":{fs}" if fs else "")
+    revs, seen = [], set()
+    for r in _tos((reviewers or "").lower()):
+        base = _sub(r)[0]
+        if base in ("all", "user") or (base in _groups() and _canon(base) not in set(TOKENS.values())):
+            raise ValueError(f"審查者要寫具體的身分（或「身分:串名」），不能寫群組、all 或 user：{r}")
+        c = _canon(r)
+        if c not in seen:  # 同一位（含舊名）只留一次
+            seen.add(c)
+            revs.append(c)
+    if not revs or revs == [""]:
+        raise ValueError("reviewers 至少要一位審查者")
+    if any(_tk_base(r) == _tk_base(me) and not (fs and _sub(r)[1] and _sub(r)[1] != fs) for r in revs):
+        raise ValueError("不能自己審自己；同身分的另一串請寫「身分:串名」並帶 session")
+    ttl = _body(title, "title")
+    if len(ttl) > 60:
+        raise ValueError("title 太長（上限 60 字）")
+    with _write_lock:
+        md = {"type": "ticket", "title": ttl, "author": author, "reviewers": ",".join(revs),
+              "target": _clean(target, "target", 200) if (target or "").strip() else "", "project": _proj(project) if (project or "").strip() else "general",
+              "state": "open", "round": "1", "opened_at": _tk_now(), "round_at": _tk_now(),
+              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk}
+        row = _st_add(OPS_UID, me, f"[審查單] {author}→{md['reviewers']}｜{ttl}｜待審（第 1 輪）", md)
+        tid = row.get("id") or next((r.get("id") for r in _items(row.get("raw") or {}) if r.get("id")), "")
+        m = _find_ticket(tid)
+        md = dict(m.get("metadata") or {})
+        msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
+                         "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
+                                               f"標的：{md['target']}" if md["target"] else "", body or "",
+                                               f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)") if x),
+                         md, tid)
+        md["last_msg"] = msg
+        _tk_write(m, md, {"by": author, "do": "open", "mode": mode})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: str, checked: str, session: str,
+                    blind: bool = False) -> dict:
+    v = (verdict or "").strip().lower()
+    if v not in TICKET_VERDICTS:
+        raise ValueError("verdict 只能是 pass（通過）、conditional（有條件通過）、changes（退回）")
+    why = _clean(reason, "reason", 1000)
+    if not why:
+        raise ValueError("判定一定要寫理由（reason）")
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if md.get("state") not in TICKET_WAITING:
+            raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不在等審查")
+        verdicts = _tk_json(md, "verdicts", {})
+        mine = [r for r in _tos(md.get("reviewers")) if _tk_is(me, r)]
+        if not mine:
+            raise ValueError("只有這張單指定的審查者能判定")
+        # 同身分好幾串都被指定時，用 session 對到自己那一格；沒對到就取還沒判的那一格（沒指定串名的優先）
+        exact = f"{_canon(me)}:{fs}" if fs else ""
+        who = (exact if exact in mine else None) or next(
+            (r for r in sorted(mine, key=lambda r: bool(_sub(r)[1])) if r not in verdicts
+             and not (_sub(r)[1] and fs and _sub(r)[1] != fs)), None)
+        if not who or who in verdicts:
+            raise ValueError("你這一輪已經判過了；同一輪每位審查者只判一次，要改請等送審者 review_fixed 送下一輪")
+        if (md.get("mode") or "context") == "goldfish" and not blind:
+            raise ValueError("這張是金魚盲審：判定要來自只看過 packet 的全新上下文，確認後帶 blind=true；"
+                             "如果你看過前情，請另開乾淨的上下文重審")
+        todo = _tk_json(md, "items", [])
+        nums = {int(x) for x in re.findall(r"\d+", checked or "")}
+        bad = sorted(n for n in nums if not 1 <= n <= len(todo))
+        if bad:
+            raise ValueError(f"checked 的項次 {bad} 不在待改清單裡（共 {len(todo)} 項）")
+        for i, it in enumerate(todo, 1):
+            if i in nums:
+                it.update(done=True, by=who, round=int(md.get("round") or 1))
+        new = _tk_parse_items(items)
+        if v == "changes" and not new and all(it.get("done") for it in todo):
+            raise ValueError("退回要列出待改清單（items，一行一項），作者才知道改什麼")
+        if v == "pass" and new:
+            raise ValueError("通過就不要再加待改項；要附條件請用 conditional")
+        if v == "pass" and any(not it.get("done") for it in todo):
+            left = [i for i, it in enumerate(todo, 1) if not it.get("done")]
+            raise ValueError(f"待改清單還有第 {left} 項沒勾，不能判通過；複驗通過的項次放 checked，或改判 conditional／changes")
+        for t in new:
+            todo.append({"n": len(todo) + 1, "text": t, "done": False, "by": who, "round": int(md.get("round") or 1)})
+        verdicts[who] = v
+        revs = _tos(md.get("reviewers"))
+        if "changes" in verdicts.values():
+            state = "changes"
+        elif all(r in verdicts for r in revs):
+            state = "conditional" if "conditional" in verdicts.values() else "pass"
+        else:
+            state = md.get("state")
+        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
+        tid = m["id"]
+        if state not in TICKET_WAITING:
+            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）", f"理由：{why}"]
+            left = [f"{it['n']}. {it['text']}" for it in todo if not it.get("done")]
+            if left:
+                lines.append("待改：\n" + "\n".join(left))
+            if state == "changes":
+                lines.append(f"改完請用 review_fixed(ticket_id=\"{tid}\", note=…)，會自動請原審查者複驗")
+            prev = md.get("last_msg")  # 新通知寄成功才結掉舊的，寄失敗時單子和舊通知都不動
+            md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
+                                        "\n".join(lines), md, tid)
+            _tk_close_msg(prev, f"審查單已判定：{TICKET_STATES[state]}")
+        md["last_reason"] = why
+        _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums),
+                          **({"blind": True} if blind else {})})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_fixed(me: str, ticket_id: str, note: str, session: str, packet: str = "") -> dict:
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if not _tk_is(me, md.get("author")):
+            raise ValueError("只有送審者能標「改好了」")
+        if md.get("state") not in ("changes", "conditional"):
+            raise ValueError(f"這張單現在是「{TICKET_STATES.get(md.get('state'), md.get('state'))}」，不是退回或有條件通過")
+        mode = md.get("mode") or "context"
+        pk = _tk_packet(packet, mode, "複驗要給修改後的完整內容，不能只寫「改好了」")
+        if pk or mode == "goldfish":
+            md["packet"] = pk
+        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
+        tid = m["id"]
+        left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
+        prev = md.get("last_msg")
+        md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
+                                    "\n".join(x for x in (GOLDFISH_RULE + "（這一輪也要重開，不沿用上一輪的對話）" if mode == "goldfish" else "",
+                                                          _clean(note, "note", 1000) if (note or "").strip() else "",
+                                                          ("待勾：\n" + "\n".join(left)) if left else "",
+                                                          f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
+                                    md, tid)
+        _tk_close_msg(prev, "作者已改好，進入複驗")
+        _tk_write(m, md, {"by": by, "do": "fixed", "note": (note or "")[:200]})
+        return _tk_view(_find_ticket(tid))
+
+
+def _review_withdraw(me: str, ticket_id: str, reason: str, session: str) -> dict:
+    fs = _label(session)
+    by = me + (f":{fs}" if fs else "")
+    with _write_lock:
+        m = _find_ticket(ticket_id)
+        md = dict(m.get("metadata") or {})
+        if not (me == "user" or _tk_is(me, md.get("author"))):
+            raise ValueError("只有送審者或使用者能撤銷審查單")
+        if md.get("state") in ("pass", "withdrawn"):
+            raise ValueError("這張單已經結束了")
+        md["state"] = "withdrawn"
+        _tk_close_msg(md.get("last_msg"), "審查單已撤銷")
+        _tk_write(m, md, {"by": by, "do": "withdraw", "reason": _clean(reason, "reason", 200)})
+        return _tk_view(_find_ticket(m["id"]))
+
+
+def _review_board(items: list) -> dict:
+    """白板用：專案 → {open: 等審查幾張, changes: 等作者幾張, oldest: 等最久那張}。結束的（通過、撤銷）不算。"""
+    out = {}
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "ticket" or md.get("state") in ("pass", "withdrawn"):
+            continue
+        p = md.get("project") or "general"
+        b = out.setdefault(p, {"open": 0, "changes": 0, "conditional": 0, "oldest": None})
+        st = md.get("state")
+        b["open" if st in TICKET_WAITING else st] = b.get("open" if st in TICKET_WAITING else st, 0) + 1
+        age = _tk_age_days(md)
+        if st in TICKET_WAITING or st == "changes":
+            v = _tk_view(m)
+            if b["oldest"] is None or age > b["oldest"]["days"]:
+                b["oldest"] = {"id": m.get("id"), "title": html.escape(md.get("title") or ""), "days": round(age, 1),
+                               "state_label": TICKET_STATES.get(st, st),
+                               "who": html.escape(",".join(v.get("waiting_on") or []))}
+    return out
+
+
+@mcp.tool()
+def review_open(reviewers: str, title: str, target: str = "", project: str = "", body: str = "",
+                session: str = "", mode: str = "goldfish", packet: str = "") -> dict:
+    """開一張審查單請別人審（A2A 審查單）。reviewers＝審查者（跟 message_send 的 to 同規則，好幾位逗號隔開）；
+    title 一句話講審什麼（60 字內）；target＝標的（PR 網址、檔案路徑或信件編號）；body 是給審查者的說明。
+    會自動寄一封要動手的信給審查者（ref="ticket:<單號>"），回覆期限／催促照一般信件規則。回傳審查單（含 id）。
+    mode 預設 goldfish（大象金魚：審查者盲審，不接圓桌、不讀檔、不帶前情），這時 packet 必填——把要審的內容、
+    要它回答的問題、必要的程式片段全部寫進去（8000 字內），不要只放連結或路徑。mode=context 才是一般帶脈絡的審查。
+    Claude 的對話串請帶 session=串名。"""
+    return _review_open(current_agent.get(), reviewers, title, target, project, body, session, mode, packet)
+
+
+@mcp.tool()
+def review_verdict(ticket_id: str, verdict: str, reason: str, items: str = "", checked: str = "",
+                   session: str = "", blind: bool = False) -> dict:
+    """審查者判定一張審查單。verdict：pass 通過／conditional 有條件通過／changes 退回；reason 必填。
+    items＝新增的待改項（一行一項；退回時必填，有條件通過時寫條件）。checked＝複驗時已修好的項次（例如 "1,3"）。
+    待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。
+    金魚盲審的單要帶 blind=true，表示這個判定來自只看過 packet 的全新上下文（看過前情就另開乾淨的上下文重審）。"""
+    return _review_verdict(current_agent.get(), ticket_id, verdict, reason, items, checked, session, blind)
+
+
+@mcp.tool()
+def review_fixed(ticket_id: str, note: str = "", session: str = "", packet: str = "") -> dict:
+    """送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。
+    金魚盲審的單要附新的 packet（修改後的完整內容；還沒勾的待改項伺服器會自動附在後面），審查者每輪都重開上下文。"""
+    return _review_fixed(current_agent.get(), ticket_id, note, session, packet)
+
+
+@mcp.tool()
+def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
+    """送審者撤銷審查單（不用審了）。送審信會一併結案。"""
+    return _review_withdraw(current_agent.get(), ticket_id, reason, session)
+
+
+@mcp.tool()
+def review_list(project: str = "", state: str = "", mine: bool = False, ticket_id: str = "") -> list:
+    """列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
+    可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
+    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。"""
+    items = _list_all()
+    if (ticket_id or "").strip():
+        m = _find_ticket(ticket_id, items)
+        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {})}]
+    me = current_agent.get()
+    want = (state or "").strip().lower()
+    out = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "ticket":
+            continue
+        if (project or "").strip() and md.get("project") != _proj(project):
+            continue
+        st = md.get("state")
+        if want == "active" and st in ("pass", "withdrawn"):
+            continue
+        if want and want != "active" and st != want:
+            continue
+        if mine and not (_tk_is(me, md.get("author")) or any(_tk_is(me, r) for r in _tos(md.get("reviewers")))):
+            continue
+        out.append(m)
+    out.sort(key=lambda m: str(m.get("created_at")), reverse=True)
+    return [_tk_view(m, items) for m in out[:50]]
 
 
 def _skill_dir(name: str) -> str:
@@ -2414,7 +3162,7 @@ def _archived_copy(oid: str) -> dict | None:
     return min(hits, key=lambda a: str(a.get("created_at"))) if hits else None
 
 
-def _archive_due_one(m: dict, now) -> bool:
+def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("type") != "message":
         return False
     d = _created(m)
@@ -2424,6 +3172,9 @@ def _archive_due_one(m: dict, now) -> bool:
         return False
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
+    if (m.get("metadata") or {}).get("due_at") and not _closed(m) and items is not None and _owed(m, items) \
+            and not _chain_resolved(m, items):
+        return False  # 有期限、沒結案、還有人欠回覆：逾期追蹤要看得到（回齊了就照常封存）
     return True
 
 
@@ -2447,7 +3198,7 @@ def _archive_due(items: list, now) -> list:
         threads.setdefault(root(i), []).append(m)
     out = []
     for ms in threads.values():
-        if all(_archive_due_one(m, now) for m in ms):
+        if all(_archive_due_one(m, now, items) for m in ms):
             out += ms
     out.sort(key=lambda m: str(m.get("created_at")))
     return out
@@ -2927,6 +3678,7 @@ def _status_updates(m: dict):
 def _whiteboard(items: list) -> tuple:
     """白板：各專案 status（完成的排後面），以及 research 專案狀態裡「1. …」開頭的每一行當成一個研究主題。"""
     statuses, research = [], {"intro": "", "items": [], "when": "", "who": ""}
+    reviews = _review_board(items)  # 審查單：每張專案卡多一欄「審查」
     for m in items:
         md = m.get("metadata") or {}
         if md.get("type") != "status":
@@ -2982,7 +3734,7 @@ def _whiteboard(items: list) -> tuple:
                          "day": (end - start).days + 1 if start and end else 0,
                          "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m),
                          "pingpong": _pingpong(md), "blocked_on_user": blocked, "blocked_why": html.escape(why),
-                         "priority": _priority(md)})
+                         "priority": _priority(md), "reviews": reviews.get(md.get("project") or "?")})
     statuses.sort(key=lambda s: (s["stage"] == "done", -s["epoch"]))
     return statuses, research
 
@@ -3501,6 +4253,8 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     for m in items:
         md = m.get("metadata") or {}
         t = md.get("type") or "note"
+        if t == "ticket":  # 審查單在白板看，不算記憶
+            continue
         if t not in TYPE_LABEL:
             t = "note"
         counts[t] += 1
@@ -5104,6 +5858,10 @@ def _with_security_headers(send):
             if not message.get("more_body"):  # 整頁收齊才改內容；太大的頁面原樣送
                 nonce = secrets.token_urlsafe(18)
                 body = _SCRIPT_TAG.sub(b'<script nonce="' + nonce.encode() + b'"', body)
+                # 公告欄頁面另外標上公開發行號，版本紀錄的提示顯示「圓桌 vX.Y.Z · 公告欄網頁 v…」（V4.3 審查 E9）；
+                # 只有帶 board-version 的頁面（登入後的公告欄各頁）才有，登入頁不會有
+                body = body.replace(b'<meta name="board-version"',
+                                    b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
                 csp = _HTML_CSP.format(n=nonce).encode()
                 extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
@@ -5154,7 +5912,8 @@ class AuthMiddleware:
             # 不帶權杖的探測（監控、外人）只知道活著沒，省得外人知道有哪些 AI、用什麼儲存層
             h_auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
             if _agent_for(h_auth):
-                body.update({"store": STORE.name, "agents": sorted(set(TOKENS.values())),
+                body.update({"release": RT_RELEASE, "commit": RT_COMMIT,
+                             "store": STORE.name, "agents": sorted(set(TOKENS.values())),
                              "list_cache": _list_cache_stats(), "tool_threads": _tool_pool_stats()})
                 if note:
                     body["store_note"] = note
@@ -5356,5 +6115,7 @@ if __name__ == "__main__":
     STORE.start()  # pg：等資料庫、建表；mem0：不用做事
     if MSG_ARCHIVE_ON:
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
+    if ESCALATE_ON:
+        threading.Thread(target=_escalate_loop, name="overdue-escalate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
     uvicorn.run(app, host="0.0.0.0", port=8890)

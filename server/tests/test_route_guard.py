@@ -152,6 +152,14 @@ try:
 except ValueError:
     check("寄給自己仍擋", True)
 
+# 預設收件人不叫 navigator：照路由表裡 projects 含 * 的那一串（PR 10 審查）
+set_routes({"local_00000001-0000-0000": {"label": "demo-hub", "projects": ["*"]},
+            "local_00000002-0000-0000": {"label": "demo-thread-a"}})
+res, to, _ = send("claude-laptop:demo-thread-c")
+check("預設串改名：抄給 projects 含 * 的那一串", to == "claude-laptop:demo-thread-c,claude-laptop:demo-hub" and "navigator" not in to)
+res, to, _ = send("claude-laptop:demo-thread-c", frm="claude-laptop", fs="demo-hub")
+check("預設串改名後自己寄：不加自己", to == "claude-laptop:demo-thread-c")
+
 set_routes({})
 res, to, _ = send("claude-laptop:demo-thread-c")
 check("路由表是空的：完全不動", to == "claude-laptop:demo-thread-c" and "rerouted" not in res)
