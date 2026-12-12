@@ -1209,7 +1209,7 @@ function ticks(W,label){let h='';for(let x=W.s;x<W.e;x+=DAY){const d=new Date(x)
 function bar(cls,a,b,W){if(b<W.s||a>W.e)return '';return '<div class="bar '+cls+(a<W.s?' cut':'')+'" style="left:'+pos(a,W)+';width:calc('+pos(b,W)+' - '+pos(a,W)+')"></div>'}
 // 小目標分線：開頭寫【線名】的歸到那條線，都沒寫就是一條；每條線第一個沒做完的標「→ 正在做」
 function stepsHtml(steps){
- const names=[],by={};
+ const names=[],by=Object.create(null);  // 線名是使用者寫的（可能是 constructor、__proto__），不能用一般物件
  steps.forEach(x=>{const m=LANE.exec(x.t||''),n=m?m[1]:'';if(!(n in by)){by[n]=[];names.push(n)}by[n].push({t:m?x.t.slice(m[0].length):x.t,done:x.done})});
  const multi=names.some(n=>n);
  return names.map(n=>{const l=by[n];let cur=false;
