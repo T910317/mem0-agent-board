@@ -1416,8 +1416,10 @@ return '<svg class="gauge" viewBox="0 0 120 80" role="img" aria-label="平均提
 +'<g class="gth" transform="rotate('+(us.cur.radar_avg_threshold*1.8)+' 60 60)"><title>門檻 '+us.cur.radar_avg_threshold+'%</title><line x1="4" y1="60" x2="21" y2="60"/></g>'
 +'<line x1="60" y1="60" x2="'+(60+36*Math.cos(t)).toFixed(1)+'" y2="'+(60-36*Math.sin(t)).toFixed(1)+'" stroke="var(--tx)" stroke-width="2.5" stroke-linecap="round"/><circle cx="60" cy="60" r="4" fill="var(--tx)"/>'
 +'<text x="9" y="74" font-size="9" fill="var(--mut)">0</text><text x="111" y="74" font-size="9" fill="var(--mut)" text-anchor="end">100</text><text x="60" y="78" text-anchor="middle" font-size="16" font-weight="700" fill="var(--tx)">'+Math.round(v)+'%</text></svg>'}
-function radarCard(p){const r=RD(p);if(r&&r.v2&&r.stale)return '<div class="rd0">提早重置預測：<b class="wait">資料超過 1 小時沒更新，先不算</b></div>';if(!r||!Array.isArray(r.sources)||!r.sources.length)return '<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
-const {ok,avg}=radarAvg(r);if(avg==null)return '<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
+// 官方已預告但預測站沒有數字：照樣把預告和建議秀出來（radarOf 會把它當 100%，額度建議會變，要讓人看到原因）
+const NOTICE_ONLY=r=>'<div class="rd0">提早重置預測：<b style="color:'+SC.r+'">⚑ 官方已預告</b></div>'+RV2X(r)+'<div class="ky" style="color:'+SC.r+'">⚑ 建議把 Codex 用到剩 '+RADAR.target+'%</div>';
+function radarCard(p){const r=RD(p);if(r&&r.v2&&r.stale)return '<div class="rd0">提早重置預測：<b class="wait">資料超過 1 小時沒更新，先不算</b></div>';if(!r||!Array.isArray(r.sources)||!r.sources.length)return r&&r.notice?NOTICE_ONLY(r):'<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
+const {ok,avg}=radarAvg(r);if(avg==null)return r.notice?NOTICE_ONLY(r):'<div class="rd0">提早重置預測：<b class="wait">讀不到</b></div>';
 const k=zone3(avg,RADAR_Z,true),w=r.notice?'⚑ 官方已預告':k==='g'?'✓ 機率低':k==='y'?'▲ 有可能':'⚑ 很可能';
 return '<div class="rdr2"><div class="hh">官方 24 小時內提早重置的機率</div>'+gauge(avg)+'<div class="gw" style="color:'+SC[k]+'">'+w+'・'+(r.v2?'站方預測':ok.length+' 站平均')+'</div><div class="hbars">'
 +ok.map(x=>{const kk=zone3(x.prob24,RADAR_Z,true),u=/^https?:\/\//i.test(x.url||'')?x.url:'';return '<div class="hbar" title="'+esc(x.name||x.url)+'：'+Math.round(x.prob24)+'%">'+(u?'<a class="n" href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(RNM(x,p))+'</a>':'<span class="n">'+esc(RNM(x,p))+'</span>')+'<span class="tr"><span class="fl" style="width:'+Math.max(0,Math.min(100,x.prob24))+'%;background:'+SC[kk]+'"></span></span><span class="v">'+Math.round(x.prob24)+'%</span></div>'}).join('')

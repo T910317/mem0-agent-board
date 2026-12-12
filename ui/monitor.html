@@ -790,12 +790,12 @@ x:'<div class="big">'+(ps==null?'—':PCT(ps))+'</div><div class="mbBar" title="
 l:'<span class="lt">門檻 </span>接住 ≥ <b>'+PCT(LIM.primary_share_min)+'</b><br>樣本 <b>'+N(e.calls||0)+'</b> 次<br>主節點'+stx(pr)+(pr&&pr.ms!=null?' '+N(pr.ms)+' ms':'')+'・備援'+stx(bk)+(bk&&bk.ms!=null?' '+N(bk.ms)+' ms':''),
 s:'<span class="st">'+(fcls==='ok'?'✓ 正常':fcls==='warn'?'! 備援不在線':fcls==='bad'?'⚑ '+(pst==='down'?'主節點離線':'接住不夠'):'? 沒資料')+'</span>',tip:fcls==='bad'?(pst==='down'?'向量主節點離線':'主節點只接住 '+PCT(ps)):fcls==='warn'?'向量備援'+stx(bk):''});
 // 其他服務：上面沒列到的節點
-const used=new Set(['rerank','emb-primary','emb-backup']),rest=ns.filter(n=>!used.has(n.key)),dn=rest.filter(n=>nodeState(n)==='down'),sl=rest.filter(n=>nodeState(n)==='slow'),off=rest.filter(n=>nodeState(n)==='off'),up=rest.filter(n=>nodeState(n)==='up');
-const ocls=!rest.length?'unk':dn.length?'bad':sl.length?'warn':'ok',nmL=a=>a.map(n=>n.key==='laya'?'Laya':esc(host(n.label||n.key).name)).join('、');
+const used=new Set(['rerank','emb-primary','emb-backup']),rest=ns.filter(n=>!used.has(n.key)),dn=rest.filter(n=>nodeState(n)==='down'),sl=rest.filter(n=>nodeState(n)==='slow'),off=rest.filter(n=>nodeState(n)==='off'),up=rest.filter(n=>nodeState(n)==='up'),unk=rest.filter(n=>nodeState(n)==='unknown');
+const ocls=!rest.length?'unk':dn.length?'bad':sl.length?'warn':unk.length?'unk':'ok',nmL=a=>a.map(n=>n.key==='laya'?'Laya':esc(host(n.label||n.key).name)).join('、');
 rows.push({cls:ocls,name:'其他服務',code:'',what:'資料庫、記憶服務、Laya 等',
 x:'<div class="big">'+N(up.length)+'<small>/ '+N(rest.length-off.length)+' 在線</small></div><div class="p50">'+(off.length?N(off.length)+' 台關機':'各服務探測結果')+'</div>',
 l:'<span class="lt">門檻 </span>3 秒內有回應算在線',
-s:'<span class="st">'+(ocls==='ok'?'✓ 全部在線':ocls==='bad'?'⚑ '+N(dn.length)+' 個離線':ocls==='warn'?'! '+N(sl.length)+' 個變慢':'? 沒資料')+'</span>'+(dn.length||sl.length?'<small>'+nmL(dn.concat(sl))+'</small>':''),tip:dn.length?nmL(dn)+' 離線':sl.length?nmL(sl)+' 變慢':''});
+s:'<span class="st">'+(ocls==='ok'?'✓ 全部在線':ocls==='bad'?'⚑ '+N(dn.length)+' 個離線':ocls==='warn'?'! '+N(sl.length)+' 個變慢':unk.length?'? '+N(unk.length)+' 個沒回報':'? 沒資料')+'</span>'+(dn.length||sl.length||unk.length?'<small>'+nmL(dn.concat(sl,unk))+'</small>':''),tip:dn.length?nmL(dn)+' 離線':sl.length?nmL(sl)+' 變慢':unk.length?nmL(unk)+' 沒回報':''});
 const first=!box.dataset.done;box.innerHTML=rows.map((r,i)=>'<div class="mbR '+r.cls+(first?' in':'')+'"'+(first?' style="animation-delay:'+(i*30)+'ms"':'')+'><div class="mbN"><b>'+esc(r.name)+'</b><small>'+r.what+'</small></div><div class="mbX">'+r.x+'</div><div class="mbL">'+r.l+'</div><div class="mbS">'+r.s+'</div></div>').join('');
 box.dataset.done='1';setTimeout(()=>box.querySelectorAll('.mbBar i[data-w]').forEach(i=>{i.style.width=i.dataset.w}),30);
 // 一句話結論：先講超過門檻的、再講一時超線的；有向量和重排序的數字就直接說是不是那兩段
