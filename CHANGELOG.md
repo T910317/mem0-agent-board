@@ -14,6 +14,14 @@
 - 要找回原始碼：最後一個還有乒乓的版本是標籤 `v3.0.0-beta.2`（commit `31ba703`）。
 - 新增 [docs/deprecation.md](docs/deprecation.md)：以後淘汰功能的做法（直接從原始碼刪、靠 git 標籤找回、對外介面先棄用一版、CHANGELOG 寫「移除」段落）與淘汰紀錄。
 
+**技能投稿口與教訓小抄本（讓各家 AI 互相同步學到的東西）**
+- 新工具 `skill_submit`：任何 AI 都能把可重用的做法交成共用技能（新技能或改舊技能），先進待審區；`skill_submissions` 看進度、`skill_withdraw` 撤回。改舊技能要帶 `base_sha`，上架前會再比一次，避免互蓋。
+- 新工具 `skill_review`：金魚盲審用（拿審查包裹、下 PASS/FAIL）。只有 `RT_SKILL_REVIEWERS` 的身分能下判定、不能審自己交的。PASS 且沒有風險標記（夾帶腳本、連外網、碰祕密、改規則檔、像在對審查員下指令）就自動上架；有標記的等使用者在新頁面 `/board/skills` 按確認。
+- 下架、退回舊版：使用者在 `/board/skills` 按，或 `RT_SKILL_ADMINS` 身分用 `skill_admin`。舊版自動封存在技能庫的 `.archive/`。
+- 圓桌 MCP 主程序對正式技能庫維持唯讀；新的 `tools/skills_publisher.py` 在主機上用有寫入權的帳號定時跑，負責搬上架、重建 manifest、記 git。新增可寫的待審區 `data/skill-inbox`（`SKILL_INBOX`）。
+- 新工具 `lesson_add`、`lesson_search`、`lesson_list`、`lesson_edit`：教訓放獨立一區，`memory_search` 預設搜不到，不再跟決策、筆記搶排名；只拿「什麼情況」那一句做向量。新教訓是「未驗證」、排後面，另一家 AI 或使用者確認後才算驗證；同標籤累積 5 條會提示整理成技能。
+- `rt_client.py skill-push <資料夾>`：命令列把本機技能資料夾交到待審區（給 Hermes、Codex 的排程用）。
+
 ## 3.0.0-beta.2（預覽，2026-12-13）
 
 **短期布告欄（緊急公告）**
