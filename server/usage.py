@@ -492,6 +492,9 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
                 got["skipped"].append(pid or "?")
                 continue
             row = c.execute("SELECT info, ts, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+            if row and row[2] == TOKENS_SOURCE:  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
+                got["skipped"].append(pid + "（累加用的名字，請改用 usage_tokens_add）")
+                continue
             info = json.loads(row[0]) if row else {}
             # 輕量回報（只有 hook ping／近 15 分 token）：不動「多久前更新」的時間和來源
             light = ("hook" in p or "tok15" in p) and not p.get("windows") and not p.get("daily")
@@ -1005,6 +1008,8 @@ def view(now: float = None) -> dict:
 import unicodedata as _ud
 
 LOW_PCT = 15            # 剩不到這麼多 % 就警告
+STALE_RETIRED_H = 7 * 24  # 過期超過這麼多小時就當停用，不列進警訊
+TOKENS_PROVIDERS_MAX = 30  # tokens_add 最多開幾個名字（打錯字、迴圈出錯不會無限長）
 CC_NAME = "crosscheck"  # flags 表裡對帳紀錄那一列
 CC_KEEP = 7 * 86400     # 對帳紀錄留多久
 CC_MAX = 100            # 最多留幾筆（新的在後）
@@ -1112,6 +1117,8 @@ def _alerts(provs: list, checks: list) -> list:
             tag = f"{p['id']}/{w['key']}"
             lab = f"{name} {w['label']}".strip()
             if w["stale"]:
+                if (w["age_hours"] or 0) > STALE_RETIRED_H:
+                    continue  # 一週以上沒更新：多半是停用的，不再吵（usage_overview 裡照樣看得到 stale）
                 out.append({"key": "stale:" + tag, "text": f"{lab}：資料 {w['age_hours']:g} 小時沒更新，數字可能不準"})
                 continue
             if w["remaining"] is not None and w["remaining"] < LOW_PCT:
@@ -1120,13 +1127,16 @@ def _alerts(provs: list, checks: list) -> list:
             if w["runs_out_before_reset"]:
                 out.append({"key": "early:" + tag, "text": f"{lab}：照最近速度 {w['full_local']} 會用完，比重置（{w['resets_local']}）早"})
         bal = p.get("credits_balance")
-        if isinstance(bal, (int, float)) and bal <= 0:
+        if p.get("prepaid") and not p.get("unlimited") and isinstance(bal, (int, float)) and bal <= 0:
             out.append({"key": f"credits:{p['id']}", "text": f"{name}：預付餘額用完了（{bal:g}）"})
     seen = set()
     for r in reversed(checks):
-        if r["status"] != "mismatch" or (r["provider"], r["key"]) in seen:
+        pair = (r["provider"], r["key"])
+        if pair in seen:
             continue
-        seen.add((r["provider"], r["key"]))
+        seen.add(pair)  # 同一家同一窗只看最新一筆：後來對上了就不再警告
+        if r["status"] != "mismatch":
+            continue
         out.append({"key": f"cc:{r['provider']}/{r['key']}",
                     "text": f"對帳對不上：{r['agent'] or '某個 AI'} 看到 {r['provider']} {r['key']} 用了 {r['mine']:g}%，看板是 {r['board']:g}%"})
     return out
@@ -1156,6 +1166,9 @@ def overview(now: float = None) -> dict:
         cr = p.get("credits")
         if isinstance(cr, dict) and cr.get("balance") is not None:
             item["credits_balance"] = cr.get("balance")
+            # 只有「預付」的才會用完；月費方案的 credits 餘額平常就是 0，不能當警訊
+            item["prepaid"] = p["id"] == "grok" or "預付" in str(p.get("billing") or "")
+            item["unlimited"] = cr.get("unlimited") is True
         provs.append(item)
     with _lock:
         checks = _cc_view(_conn(), now)
@@ -1217,6 +1230,10 @@ def tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, requests
     with _lock:
         c = _conn()
         row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+        if not row and pid in set(ORDER) | set(MT_PROVS):
+            return {"error": f"{pid} 是保留給收集程式的名字；請換一個（例如 {pid[:18]}-exp）"}
+        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ?", (TOKENS_SOURCE,)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
+            return {"error": f"累加用的名字已經有 {TOKENS_PROVIDERS_MAX} 個了，請沿用既有的名字"}
         if row and row[1] != TOKENS_SOURCE:
             return {"error": f"{pid} 是收集程式整包回報的，不能再累加；請換一個名字（例如 {pid[:18]}-exp）"}
         info = json.loads(row[0]) if row else {"labels": {}}

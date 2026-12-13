@@ -16,6 +16,7 @@ xAI 的帳目「買點數是負數、花掉是正數」，所以 total 是負的
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -42,6 +43,8 @@ def balance_usd(key: str, team: str, timeout: float = 20) -> float:
     with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as r:
         data = json.loads(r.read(1 << 20).decode("utf-8", errors="replace"))
     cents = float(((data or {}).get("total") or {}).get("val"))
+    if not math.isfinite(cents):
+        raise ValueError("餘額不是有限數字")
     return round(-cents / 100, 2)
 
 

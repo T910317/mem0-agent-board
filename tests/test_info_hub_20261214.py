@@ -247,3 +247,54 @@ def test_grok_order_and_empty_credits_alert(db):
 def test_clients_send_no_digest_header():
     for f in ("client/rt_client.py", "relay/relay.py", "relay/goldfish.py"):
         assert '"X-RT-Digest": "0"' in (ROOT / f).read_text(encoding="utf-8"), f
+
+
+def test_goldfish_round1_fixes(db):
+    now = time.time()
+    # 1. 月費方案 credits 餘額 0 不算警訊
+    usage.put({"source": "pc", "providers": [{"id": "codex", "billing": "月費", "windows": [_win(5, now + H)],
+                                               "credits": {"balance": 0, "has_credits": False}}]}, "pc", now=now)
+    assert not any(k.startswith("credits:") for k in usage.overview(now=now)["alert_keys"])
+    # 2. 後來對上了，舊的「對不上」不再警告
+    usage.crosscheck("codex", "weekly", 50, "a", now=now + 10)
+    assert "cc:codex/weekly" in usage.overview(now=now + 11)["alert_keys"]
+    usage.crosscheck("codex", "weekly", 6, "b", now=now + 20)
+    assert "cc:codex/weekly" not in usage.overview(now=now + 21)["alert_keys"]
+    # 3. 累加名字有上限；4. 保留名字不能搶
+    for n in ("grok", "claude", "lmstudio", "local"):
+        assert "error" in usage.tokens_add(n, 1, 1, now=now)
+    for i in range(usage.TOKENS_PROVIDERS_MAX):
+        assert usage.tokens_add(f"exp-{i}", 1, 1, now=now)["ok"]
+    assert "error" in usage.tokens_add("exp-new", 1, 1, now=now)
+    assert usage.tokens_add("exp-0", 1, 1, now=now)["ok"]  # 既有的照收
+    # 4b. 整包快照不會蓋掉累加的每日 token
+    day = usage.tokens_add("exp-1", 0, 0, 0, 1, now=now)["day"]
+    got = usage.put({"source": "pc", "providers": [{"id": "exp-1", "daily": [{"day": day, "total": 1}]}]}, "pc", now=now)
+    assert any("exp-1" in s for s in got["skipped"])
+    assert usage.tokens_add("exp-1", 0, 0, 0, 1, now=now)["today"]["total"] == 2
+    # 5. 過期一週以上的不列進警訊
+    usage.put({"source": "pc", "providers": [{"id": "agy", "windows": [_win(5, now + 30 * 24 * H)]}]}, "pc", now=now - 10 * 24 * H)
+    assert not any(k.startswith("stale:agy") for k in usage.overview(now=now)["alert_keys"])
+
+
+def test_rt_tokens_rejects_non_dict():
+    assert rt_tokens.add_openai_usage("x", [1, 2]) is None
+    assert rt_tokens.add_openai_usage("x", {"foo": 1}) is None
+
+
+def test_grok_rejects_nan(monkeypatch):
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1): return b'{"total": {"val": "nan"}}'
+
+    class O:
+        def open(self, req, timeout=0): return R()
+
+    monkeypatch.setattr(collect_grok_usage.urllib.request, "build_opener", lambda *a: O())
+    with pytest.raises(ValueError):
+        collect_grok_usage.balance_usd("k", "t")
+
+
+def test_install_sh_skips_digest():
+    assert 'X-RT-Digest: 0' in (ROOT / "install.sh").read_text(encoding="utf-8")

@@ -29,9 +29,11 @@ import rt_client  # noqa: E402
 def from_openai_usage(obj) -> dict:
     """OpenAI 相容的 usage（或含 usage 的整個回應）→ input／output／cache_read。
     prompt_tokens 已經包含快取命中的部分，所以 input 要扣掉 cached_tokens，三個加起來才不會重算。"""
-    u = obj.get("usage", obj) if isinstance(obj, dict) else {}
-    if not isinstance(u, dict):
-        u = {}
+    if not isinstance(obj, dict):
+        raise ValueError("不是物件")
+    u = obj.get("usage", obj)
+    if not isinstance(u, dict) or not any(k in u for k in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")):
+        raise ValueError("找不到 token 欄位")
     prompt = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
     out = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
     det = u.get("prompt_tokens_details") or u.get("input_tokens_details") or {}

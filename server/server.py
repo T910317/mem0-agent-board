@@ -6938,7 +6938,10 @@ def _digest_overview_nowait():
         ov = _digest_cache["ov"] if age <= DIGEST_STALE_S else None
         if age > DIGEST_CACHE_S and not _digest_cache.get("busy"):
             _digest_cache["busy"] = True
-            threading.Thread(target=_digest_refresh, name="digest-refresh", daemon=True).start()
+            try:
+                threading.Thread(target=_digest_refresh, name="digest-refresh", daemon=True).start()
+            except RuntimeError:  # 開不了執行緒：下次再試，不要永遠卡在 busy
+                _digest_cache["busy"] = False
     return ov
 
 
