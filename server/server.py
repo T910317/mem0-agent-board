@@ -2659,7 +2659,7 @@ def persona_get(name: str, kind: str = "soul") -> dict:
     """取得某個人格的備份（PERSONA_NAMES 設定的名字，另有 default）。
     只有使用者明確說「扮演某某」「用某某人格」時才可以呼叫，平常做事一律不要呼叫。
     kind：soul＝說話方式與個性；notes＝該人格自己的筆記。"""
-    n, k = _clean(name, "name", 40).lower(), (kind or "soul").strip().lower()
+    n, k = _persona_name(name), (kind or "soul").strip().lower()
     if k not in ("soul", "notes"):
         raise ValueError("kind 只能是 soul 或 notes")
     items = _list_uid(PERSONA_UID)
@@ -2685,8 +2685,34 @@ def persona_get(name: str, kind: str = "soul") -> dict:
     return {"persona": n, "kind": k, "source": md.get("source"), "text": "\n\n".join(m.get("memory") or "" for m in parts)}
 
 
-PERSONA_WRITERS = {x.strip().lower() for x in os.environ.get("PERSONA_WRITERS", "").split(",") if x.strip()}  # 只有這些身分能寫人格區
-PERSONA_NAMES = {x.strip().lower() for x in os.environ.get("PERSONA_NAMES", "").split(",") if x.strip()}  # 可寫的人格名字；default 不自動同步
+def _persona_name(name: str) -> str:
+    return _clean((name or "").lower(), "name", 40)
+
+
+def _persona_config(env):
+    """所有設定一起驗證，避免只採用部分對照。錯誤訊息不列設定值。"""
+    raw = env.get("PERSONA_OWNERS", "").strip()
+    if not raw:
+        if env.get("PERSONA_WRITERS", "").strip():
+            print("[persona] 舊設定 PERSONA_WRITERS 尚未遷移，人格寫入已停用。請見 docs/persona-upgrade.md", flush=True)
+        return {}
+    try:
+        names = {_persona_name(n) for n in env.get("PERSONA_NAMES", "").split(",")}
+        owners = {}
+        for entry in raw.split(";"):
+            actor, sep, allowed = entry.partition(":")
+            actor = actor.strip().lower()
+            targets = {_persona_name(n) for n in allowed.split(",")}
+            if not sep or not actor or ":" in allowed or "default" in targets or not targets <= names:
+                raise ValueError
+            owners.setdefault(actor, set()).update(targets)
+        return owners
+    except ValueError:
+        print("[persona] 人格對照格式或名稱有誤，寫入已停用。請見 docs/persona-upgrade.md", flush=True)
+        return {}
+
+
+PERSONA_OWNERS = _persona_config(os.environ)
 PERSONA_MAX_CHARS = 20000
 PERSONA_CHUNK = 800
 SECRET_PATTERNS = [
@@ -2729,15 +2755,13 @@ def _persona_parts(items: list, name: str, kind: str) -> list:
 
 @mcp.tool()
 def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
-    """（只有被授權的 Hermes 人格可用）更新某個人格的備份：name＝PERSONA_NAMES 裡的名字，kind＝soul 或 notes。
+    """更新自己獲授權的人格備份。name 由 PERSONA_NAMES 與 PERSONA_OWNERS 共同指定，kind＝soul 或 notes。
     text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機密、內容沒變就不寫、寫後讀回比對。
     不收 USER.md、聊天紀錄、私人筆記。"""
     me = current_agent.get()
-    if not (_names(me) & PERSONA_WRITERS):  # 改名後用舊名登記的權限照樣有效
-        raise ValueError("你的身分沒有寫入人格區的權限")
-    n, k = _clean(name, "name", 40).lower(), (kind or "").strip().lower()
-    if n not in PERSONA_NAMES:
-        raise ValueError(f"name 只能是 {sorted(PERSONA_NAMES)}")
+    n, k = _persona_name(name), (kind or "").strip().lower()
+    if not any(n in PERSONA_OWNERS.get(actor, ()) for actor in _names(me)):
+        raise ValueError("你的身分沒有寫入這個人格的權限")
     if k not in ("soul", "notes"):
         raise ValueError("kind 只能是 soul 或 notes")
     t = _clean(text, "text", PERSONA_MAX_CHARS)

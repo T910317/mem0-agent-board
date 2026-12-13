@@ -324,7 +324,7 @@ docker compose --profile relay up -d --build
 | `MONITOR_ON`、`MONITOR_*` | 運作監控頁。`MONITOR_ON=0` 整個關掉；其餘（資料夾、探測網址、考題時段…）見 `server/monitor.py` 檔頭 |
 | `PC_HOST`、`PC_DNS` | 額度頁判斷收集電腦是否離線用，預設 `PC_HOST=off`（不 ping） |
 | `MCP_ALIASES` | 身分改名時新舊名對應，例如 `claude,claude-laptop`（分號隔組） |
-| `PERSONA_NAMES`、`PERSONA_WRITERS` | 人格備份功能（預設關閉），見 docs/tools.md 的 persona 工具 |
+| `PERSONA_NAMES`、`PERSONA_OWNERS` | 人格備份寫入預設關閉。[舊設定遷移步驟](docs/persona-upgrade.md) |
 | `RT_STORE` | 儲存層：`pg`（預設，直接寫 Postgres）或 `mem0`（沿用 Mem0，要有 `mem0` profile） |
 | `PG_USER`、`PG_DB` | Postgres 的帳號與資料庫名：新裝是 `roundtable`，從 1.0.0 升級的是 `mem0`。**資料夾初始化後不能改** |
 | `EMB_DIMS` | 向量維度，預設 1024，跟 embedding 模型成對，**裝好後不要改**（換模型見 docs/operations.md） |

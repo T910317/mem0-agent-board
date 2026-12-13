@@ -265,7 +265,7 @@ kind：soul＝說話方式與個性；notes＝該人格自己的筆記。
 
 參數：`name`（str，必填）、`kind`（str，必填）、`text`（str，必填）、`source`（str，預設 ''）
 
-（只有被授權的 Hermes 人格可用）更新某個人格的備份：name＝PERSONA_NAMES 裡的名字，kind＝soul 或 notes。
+更新自己獲授權的人格備份。name 由 PERSONA_NAMES 與 PERSONA_OWNERS 共同指定，kind＝soul 或 notes。
 text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機密、內容沒變就不寫、寫後讀回比對。
 不收 USER.md、聊天紀錄、私人筆記。
 
