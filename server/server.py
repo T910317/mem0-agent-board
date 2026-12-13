@@ -2004,27 +2004,41 @@ BULLETIN_HOURS_MAX = 168         # 短期：最長 7 天
 BULLETIN_TITLE_MAX = 80
 BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
-BULLETIN_CACHE_S = 10.0          # 生效中公告的快取秒數（發布、解除會立刻作廢）
+BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
 BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
-# 看不見的字元一律拿掉（控制字元 Cc、格式字元 Cf：零寬、方向控制、標籤字元等，私用 Co、代理 Cs），只留換行與 tab：
-# 不然 AI 可以在標題裡夾帶「使用者看不到、其他 AI 讀得到」的字
+# 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
+# 黑名單擋不完（零寬、標籤字元、變體選擇字元、填充字……都能拿來夾帶「使用者看不到、其他 AI 讀得到」的字），所以反過來只放行：
+# - 收：L*（Lm 只收不在修飾字母區 U+02B0–02FF 的，例如ー、々）、N*、P*、S*；各種空白一律換成半形空白
+# - 不收：C*（控制、格式、私用、未指派）、M*（附加符號、變體選擇字元）、韓文填充字、點字空白、框線與方塊字元、修飾字母區
+# 橫幅的框字元「」〔〕由伺服器專用：發布內容裡所有括號、引號類字元（Ps/Pi/Pe/Pf）一律換成半形 ( )，沒辦法提早結束框、偽造署名。
 import unicodedata as _unicodedata
-_BULLETIN_HIDDEN = ("Cc", "Cf", "Co", "Cs", "Cn")
-# 橫幅的框字元由伺服器專用：發布內容裡的（含長得像的括號）換成一般括號，標題／內文就沒辦法提早結束框、偽造一行署名
-_BULLETIN_OPEN, _BULLETIN_CLOSE = ("Ps", "Pi"), ("Pe", "Pf")  # 所有開括號／開引號、收括號／收引號（不管長什麼樣子）
+_BULLETIN_DROP = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x17B4, 0x17B5}
+
+
+def _bulletin_char(c: str) -> str:
+    if c in "\n\t":
+        return c
+    o, cat = ord(c), _unicodedata.category(c)
+    if cat.startswith("Z"):
+        return " "
+    if cat[0] not in "LNPS" or o in _BULLETIN_DROP or 0x2500 <= o <= 0x259F or 0x02B0 <= o <= 0x02FF:
+        return ""
+    if c in "⌜⌞⌈⌊":  # 數學符號類，但長得像「
+        return "("
+    if c in "⌝⌟⌉⌋":
+        return ")"
+    if cat in ("Ps", "Pi") and c != "(":
+        return "("
+    if cat in ("Pe", "Pf") and c != ")":
+        return ")"
+    return c
 
 
 def _bulletin_unframe(s: str) -> str:
-    """發布內容裡所有括號、引號類字元（Unicode 類別 Ps/Pi/Pe/Pf）一律換成 ASCII 的 ( )：伺服器用的「」〔〕
-    以及任何長得像的字元都不會出現在發布者寫的字裡，沒辦法提早結束框、偽造一段署名。"""
-    out = []
-    for c in s:
-        cat = _unicodedata.category(c)
-        out.append("(" if (cat in _BULLETIN_OPEN or c in "⌜⌞") and c != "(" else ")" if (cat in _BULLETIN_CLOSE or c in "⌝⌟") and c != ")" else c)
-    return "".join(out)
+    return "".join(_bulletin_char(c) for c in s)
 
 
 def _bulletin_posters() -> set | None:
@@ -2036,9 +2050,7 @@ def _bulletin_posters() -> set | None:
 
 
 def _bulletin_text(s: str, name: str, limit: int, required: bool = True) -> str:
-    s = "".join(c for c in (s or "").replace("\r\n", "\n")
-                if c in "\n\t" or _unicodedata.category(c) not in _BULLETIN_HIDDEN)
-    s = _bulletin_unframe(s).strip()
+    s = _bulletin_unframe((s or "").replace("\r\n", "\n")).strip()
     if not s:
         if required:
             raise ValueError(f"{name} 不可為空")
@@ -2284,16 +2296,13 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
               "posted_by": actor, "expires_at": exp.isoformat(timespec="seconds")}
         if old is not None:
             md["replaces"] = old["id"]
+            if not (old.get("metadata") or {}).get("cleared_by"):  # 先解除舊的（讀回確認），再發新的：名額永遠不會超過
+                _bulletin_clear(actor, old["id"], "由新公告取代", _locked=True)
         text = f"[公告] {title}" + (f"\n{body}" if body else "")
         row = _st_add(OPS_UID, base if actor != "user" else "user", text, md)
         _bulletin_invalidate()
         new_id = (row or {}).get("id")
         warn = ""
-        if old is not None and not (old.get("metadata") or {}).get("cleared_by"):
-            try:
-                _bulletin_clear(actor, old["id"], f"由 {str(new_id)[:8]} 取代", _locked=True)
-            except Exception as e:  # 新的已經發出去了：不要回錯（不然呼叫端重試會發重複），改成提醒
-                warn = f"新公告已發布，但舊公告 {str(old['id'])[:8]} 沒解除成功（{type(e).__name__}），請手動 bulletin_clear"
     try:
         got = [m for m in _bulletin_all() if m.get("id") == new_id]  # 照編號讀回，不篩生效中
     except Exception:
