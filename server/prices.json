@@ -1,0 +1,2599 @@
+{
+ "note": "API 牌價（美元／每百萬 token）。official 是人工照官方價目表填的，優先用；litellm 由 tools/update_prices.py 從 LiteLLM 價目表補，官方沒列到的模型才用。",
+ "fx": {
+  "rate": 32.6,
+  "date": "2026-10-21"
+ },
+ "official": {
+  "date": "2026-11-25",
+  "p": {
+   "claude-fable-5-1": {
+    "in": 10,
+    "out": 50,
+    "cr": 0.25,
+    "cw": 12.5,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "claude-fable-5": {
+    "in": 10,
+    "out": 50,
+    "cr": 1,
+    "cw": 12.5,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "claude-opus-5-5": {
+    "in": 4,
+    "out": 20,
+    "cr": 0.2,
+    "cw": 5,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "claude-opus-4-8": {
+    "in": 5,
+    "out": 25,
+    "cr": 0.5,
+    "cw": 6.25,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "claude-sonnet-5-5": {
+    "in": 2,
+    "out": 10,
+    "cr": 0.1,
+    "cw": 2.5,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "claude-haiku-5-5": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-10-28"
+   },
+   "gpt-6.1-sol": {
+    "in": 2,
+    "out": 10,
+    "cr": 0.1,
+    "cw": 2.5,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-10-28"
+   },
+   "gpt-6-sol": {
+    "in": 2,
+    "out": 10,
+    "cr": 0.2,
+    "cw": 2.5,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-10-28"
+   },
+   "gpt-6-astra": {
+    "in": 10,
+    "out": 50,
+    "cr": 1,
+    "cw": 12.5,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-10-28"
+   },
+   "gpt-6-luna": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-10-28"
+   },
+   "gpt-5.6-sol": {
+    "in": 4,
+    "out": 20,
+    "cr": 0.4,
+    "cw": 5,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-10-28"
+   },
+   "codex-auto-review": {
+    "in": 0.2,
+    "out": 1.2,
+    "cr": 0.02,
+    "cw": 0.25,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-11-25",
+    "via": "gpt-5.6-luna"
+   },
+   "claude-fable-5-2": {
+    "in": 8,
+    "out": 40,
+    "cr": 0.2,
+    "cw": 10,
+    "src": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "date": "2026-11-25"
+   },
+   "gpt-6.2-astra": {
+    "in": 8,
+    "out": 40,
+    "cr": 0.4,
+    "cw": 10,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-11-25"
+   },
+   "gpt-6.2-sol": {
+    "in": 2,
+    "out": 10,
+    "cr": 0.1,
+    "cw": 2.5,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-11-25"
+   },
+   "gpt-6.1-terra": {
+    "in": 1,
+    "out": 5,
+    "cr": 0.05,
+    "cw": 1.25,
+    "src": "https://developers.openai.com/api/docs/pricing",
+    "date": "2026-11-25"
+   }
+  }
+ },
+ "litellm": {
+  "date": "2026-12-13",
+  "src": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+  "p": {
+   "ai21.j2-mid-v1": {
+    "in": 12.5,
+    "out": 12.5
+   },
+   "ai21.j2-ultra-v1": {
+    "in": 18.8,
+    "out": 18.8
+   },
+   "ai21.jamba-1-5-large-v1:0": {
+    "in": 2.0,
+    "out": 8.0
+   },
+   "ai21.jamba-1-5-mini-v1:0": {
+    "in": 0.2,
+    "out": 0.4
+   },
+   "ai21.jamba-instruct-v1:0": {
+    "in": 0.5,
+    "out": 0.7
+   },
+   "amazon.nova-2-lite-v1:0": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.075,
+    "cw": 0.0
+   },
+   "amazon.nova-2-pro-preview-20251202-v1:0": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.3125,
+    "cw": 0.0
+   },
+   "amazon.nova-lite-v1:0": {
+    "in": 0.06,
+    "out": 0.24,
+    "cr": 0.015,
+    "cw": 0.0
+   },
+   "amazon.nova-micro-v1:0": {
+    "in": 0.035,
+    "out": 0.14,
+    "cr": 0.00875,
+    "cw": 0.0
+   },
+   "amazon.nova-premier-v1:0": {
+    "in": 2.5,
+    "out": 12.5,
+    "cr": 0.625,
+    "cw": 0.0
+   },
+   "amazon.nova-pro-v1:0": {
+    "in": 0.8,
+    "out": 3.2,
+    "cr": 0.2,
+    "cw": 0.0
+   },
+   "amazon.titan-text-express-v1": {
+    "in": 0.2,
+    "out": 0.6
+   },
+   "amazon.titan-text-lite-v1": {
+    "in": 0.15,
+    "out": 0.2
+   },
+   "amazon.titan-text-premier-v1:0": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "anthropic.claude-3-5-haiku-20241022-v1:0": {
+    "in": 0.8,
+    "out": 4.0,
+    "cr": 0.08,
+    "cw": 1.0
+   },
+   "anthropic.claude-3-5-sonnet-20240620-v1:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-3-5-sonnet-20241022-v2:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-3-7-sonnet-20240620-v1:0": {
+    "in": 3.6,
+    "out": 18.0,
+    "cr": 0.36,
+    "cw": 4.5
+   },
+   "anthropic.claude-3-7-sonnet-20250219-v1:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-3-opus-20240229-v1:0": {
+    "in": 15.0,
+    "out": 75.0,
+    "cr": 1.5,
+    "cw": 18.75
+   },
+   "anthropic.claude-fable-5": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "anthropic.claude-fable-5-1": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 0.25,
+    "cw": 12.5
+   },
+   "anthropic.claude-fable-5-2": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.2,
+    "cw": 10.0
+   },
+   "anthropic.claude-haiku-4-5-20251001-v1:0": {
+    "in": 1.0,
+    "out": 5.0,
+    "cr": 0.1,
+    "cw": 1.25
+   },
+   "anthropic.claude-haiku-5-5": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125
+   },
+   "anthropic.claude-instant-v1": {
+    "in": 0.8,
+    "out": 2.4
+   },
+   "anthropic.claude-mythos-5-1": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 0.25,
+    "cw": 12.5
+   },
+   "anthropic.claude-mythos-5-2": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.2,
+    "cw": 10.0
+   },
+   "anthropic.claude-mythos-preview": {
+    "in": 27.5,
+    "out": 137.5,
+    "cr": 2.75,
+    "cw": 34.375
+   },
+   "anthropic.claude-opus-4-1-20250805-v1:0": {
+    "in": 15.0,
+    "out": 75.0,
+    "cr": 1.5,
+    "cw": 18.75
+   },
+   "anthropic.claude-opus-4-20250514-v1:0": {
+    "in": 15.0,
+    "out": 75.0,
+    "cr": 1.5,
+    "cw": 18.75
+   },
+   "anthropic.claude-opus-4-5-20251101-v1:0": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "anthropic.claude-opus-4-6-v1": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "anthropic.claude-opus-4-7": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "anthropic.claude-opus-4-8": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "anthropic.claude-opus-5": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "anthropic.claude-opus-5-5": {
+    "in": 4.0,
+    "out": 20.0,
+    "cr": 0.2,
+    "cw": 5.0
+   },
+   "anthropic.claude-sonnet-4-20250514-v1:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-sonnet-4-5-20250929-v1:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-sonnet-4-6": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "anthropic.claude-sonnet-5": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.2,
+    "cw": 2.5
+   },
+   "anthropic.claude-sonnet-5-5": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "anthropic.claude-v1": {
+    "in": 8.0,
+    "out": 24.0
+   },
+   "anthropic.claude-v2:1": {
+    "in": 8.0,
+    "out": 24.0
+   },
+   "c4ai-aya-expanse-32b": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "ca.amazon.nova-lite-v1:0": {
+    "in": 0.064,
+    "out": 0.256,
+    "cr": 0.016,
+    "cw": 0.0
+   },
+   "ca.anthropic.claude-haiku-5-5": {
+    "in": 0.11,
+    "out": 0.55,
+    "cr": 0.011,
+    "cw": 0.1375
+   },
+   "ca.anthropic.claude-sonnet-5-5": {
+    "in": 2.2,
+    "out": 11.0,
+    "cr": 0.11,
+    "cw": 2.75
+   },
+   "chat-latest": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5
+   },
+   "chatdolphin": {
+    "in": 0.5,
+    "out": 0.5
+   },
+   "claude-fable-5": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "claude-fable-5-1": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 0.25,
+    "cw": 12.5
+   },
+   "claude-fable-5-2": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.2,
+    "cw": 10.0
+   },
+   "claude-haiku-4-5": {
+    "in": 1.0,
+    "out": 5.0,
+    "cr": 0.1,
+    "cw": 1.25
+   },
+   "claude-haiku-4-5-20251001": {
+    "in": 1.0,
+    "out": 5.0,
+    "cr": 0.1,
+    "cw": 1.25
+   },
+   "claude-haiku-5-5": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125
+   },
+   "claude-mythos-5": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "claude-mythos-5-1": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 0.25,
+    "cw": 12.5
+   },
+   "claude-mythos-5-2": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.2,
+    "cw": 10.0
+   },
+   "claude-mythos-preview": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "claude-opus-4-5": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-5-20251101": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-6": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-6-20260205": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-7": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-7-20260416": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-4-8": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-5": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "claude-opus-5-5": {
+    "in": 4.0,
+    "out": 20.0,
+    "cr": 0.2,
+    "cw": 5.0
+   },
+   "claude-sonnet-4-5": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "claude-sonnet-4-5-20250929": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "claude-sonnet-4-5-20250929-v1:0": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "claude-sonnet-4-6": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.75
+   },
+   "claude-sonnet-5": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.2,
+    "cw": 2.5
+   },
+   "claude-sonnet-5-5": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "cohere.command-light-text-v14": {
+    "in": 0.3,
+    "out": 0.6
+   },
+   "cohere.command-text-v14": {
+    "in": 1.0,
+    "out": 2.0
+   },
+   "command-a-03-2025": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "command-r-08-2024": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "command-r-plus-08-2024": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "command-r7b-12-2024": {
+    "in": 0.0375,
+    "out": 0.15
+   },
+   "computer-use-preview": {
+    "in": 3.0,
+    "out": 12.0
+   },
+   "computer-use-preview-2025-03-11": {
+    "in": 3.0,
+    "out": 12.0
+   },
+   "deepseek-v4-flash": {
+    "in": 0.2,
+    "out": 0.4,
+    "cr": 0.04
+   },
+   "deepseek-v4-flash-0731": {
+    "in": 0.44,
+    "out": 1.32,
+    "cr": 0.044
+   },
+   "deepseek-v4-pro": {
+    "in": 2.4,
+    "out": 4.8,
+    "cr": 0.2
+   },
+   "deepseek-v4-pro-0813": {
+    "in": 1.32,
+    "out": 3.96,
+    "cr": 0.132
+   },
+   "deepseek-v4.1-flash": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.006
+   },
+   "deepseek-v4.1-flash-1017": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.006
+   },
+   "glm-5.1": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.26
+   },
+   "glm-5.2": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.28
+   },
+   "glm-5.2-fast-preview": {
+    "in": 2.8,
+    "out": 8.8,
+    "cr": 0.56
+   },
+   "glm-5.3": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.28
+   },
+   "kimi-k2.7-code": {
+    "in": 0.95,
+    "out": 4.0,
+    "cr": 0.19
+   },
+   "kimi-k3": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.3,
+    "cw": 3.0
+   },
+   "kimi-k3.1-pro": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.2,
+    "cw": 2.0
+   },
+   "qwen-coder": {
+    "in": 0.3,
+    "out": 1.5
+   },
+   "qwen-max": {
+    "in": 1.6,
+    "out": 6.4,
+    "cr": 0.32
+   },
+   "qwen-plus-2025-01-25": {
+    "in": 0.4,
+    "out": 1.2
+   },
+   "qwen-plus-2025-04-28": {
+    "in": 0.4,
+    "out": 1.2
+   },
+   "qwen-plus-2025-07-14": {
+    "in": 0.4,
+    "out": 1.2
+   },
+   "qwen-turbo": {
+    "in": 0.05,
+    "out": 0.2
+   },
+   "qwen-turbo-2024-11-01": {
+    "in": 0.05,
+    "out": 0.2
+   },
+   "qwen-turbo-2025-04-28": {
+    "in": 0.05,
+    "out": 0.2
+   },
+   "qwen-turbo-latest": {
+    "in": 0.05,
+    "out": 0.2
+   },
+   "qwen3-next-80b-a3b-instruct": {
+    "in": 0.15,
+    "out": 1.2
+   },
+   "qwen3-next-80b-a3b-thinking": {
+    "in": 0.15,
+    "out": 1.2
+   },
+   "qwen3-vl-235b-a22b-instruct": {
+    "in": 0.4,
+    "out": 1.6
+   },
+   "qwen3-vl-235b-a22b-thinking": {
+    "in": 0.4,
+    "out": 4.0
+   },
+   "qwen3-vl-32b-instruct": {
+    "in": 0.16,
+    "out": 0.64
+   },
+   "qwen3-vl-32b-thinking": {
+    "in": 0.16,
+    "out": 2.87
+   },
+   "qwen3.5-flash": {
+    "in": 0.1,
+    "out": 0.4,
+    "cw": 0.125
+   },
+   "qwen3.5-flash-2026-02-23": {
+    "in": 0.1,
+    "out": 0.4
+   },
+   "qwen3.7-max": {
+    "in": 2.5,
+    "out": 7.5,
+    "cr": 0.5,
+    "cw": 3.125
+   },
+   "qwen3.7-max-2026-05-20": {
+    "in": 2.5,
+    "out": 7.5,
+    "cr": 0.5,
+    "cw": 3.125
+   },
+   "qwen3.7-max-2026-06-08": {
+    "in": 2.5,
+    "out": 7.5,
+    "cr": 0.5,
+    "cw": 3.125
+   },
+   "qwen3.8-flash": {
+    "in": 0.15,
+    "out": 0.47,
+    "cr": 0.016,
+    "cw": 0.2
+   },
+   "qwen3.8-max": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.25
+   },
+   "qwen3.8-omni-flash": {
+    "in": 0.15,
+    "out": 0.47,
+    "cr": 0.016
+   },
+   "qwen4-max": {
+    "in": 1.5,
+    "out": 4.5,
+    "cr": 0.075,
+    "cw": 1.875
+   },
+   "qwq-plus": {
+    "in": 0.8,
+    "out": 2.4
+   },
+   "daybreak-blue-latest": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "daybreak-red-latest": {
+    "in": 12.5,
+    "out": 75.0,
+    "cr": 1.25,
+    "cw": 15.625
+   },
+   "deep-research-pro-preview-12-2025": {
+    "in": 2.0,
+    "out": 12.0,
+    "cr": 0.2
+   },
+   "deepseek-chat": {
+    "in": 0.28,
+    "out": 0.42,
+    "cr": 0.028
+   },
+   "deepseek-flash": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.006,
+    "cw": 0.0
+   },
+   "deepseek-reasoner": {
+    "in": 0.28,
+    "out": 0.42,
+    "cr": 0.028
+   },
+   "deepseek-v4-flash-vision-exp": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.006,
+    "cw": 0.0
+   },
+   "deepseek.r1-v1:0": {
+    "in": 1.35,
+    "out": 5.4
+   },
+   "deepseek.v3-v1:0": {
+    "in": 0.58,
+    "out": 1.68
+   },
+   "deepseek.v3.2": {
+    "in": 0.62,
+    "out": 1.85
+   },
+   "deepseek-coder": {
+    "in": 0.14,
+    "out": 0.28,
+    "cr": 0.014
+   },
+   "deepseek-r1": {
+    "in": 0.55,
+    "out": 2.19,
+    "cr": 0.14
+   },
+   "deepseek-v3": {
+    "in": 0.27,
+    "out": 1.1,
+    "cr": 0.07,
+    "cw": 0.0
+   },
+   "deepseek-v3.2": {
+    "in": 0.28,
+    "out": 0.4,
+    "cr": 0.028
+   },
+   "ft:gpt-3.5-turbo": {
+    "in": 3.0,
+    "out": 6.0
+   },
+   "ft:gpt-3.5-turbo-0125": {
+    "in": 3.0,
+    "out": 6.0
+   },
+   "ft:gpt-3.5-turbo-0613": {
+    "in": 3.0,
+    "out": 6.0
+   },
+   "ft:gpt-3.5-turbo-1106": {
+    "in": 3.0,
+    "out": 6.0
+   },
+   "ft:gpt-4-0613": {
+    "in": 30.0,
+    "out": 60.0
+   },
+   "ft:gpt-4.1-2025-04-14": {
+    "in": 3.0,
+    "out": 12.0,
+    "cr": 0.75
+   },
+   "ft:gpt-4.1-mini-2025-04-14": {
+    "in": 0.8,
+    "out": 3.2,
+    "cr": 0.2
+   },
+   "ft:gpt-4.1-nano-2025-04-14": {
+    "in": 0.2,
+    "out": 0.8,
+    "cr": 0.05
+   },
+   "ft:gpt-4o-2024-08-06": {
+    "in": 3.75,
+    "out": 15.0,
+    "cr": 1.875
+   },
+   "ft:gpt-4o-2024-11-20": {
+    "in": 3.75,
+    "out": 15.0,
+    "cw": 1.875
+   },
+   "ft:gpt-4o-mini-2024-07-18": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.15
+   },
+   "ft:o4-mini-2025-04-16": {
+    "in": 4.0,
+    "out": 16.0,
+    "cr": 1.0
+   },
+   "gemini-2.5-computer-use-preview-10-2025": {
+    "in": 1.25,
+    "out": 10.0
+   },
+   "gemini-2.5-flash": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.03
+   },
+   "gemini-2.5-flash-lite": {
+    "in": 0.1,
+    "out": 0.4,
+    "cr": 0.01
+   },
+   "gemini-2.5-flash-lite-preview-09-2025": {
+    "in": 0.1,
+    "out": 0.4,
+    "cr": 0.01
+   },
+   "gemini-2.5-flash-preview-09-2025": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.03
+   },
+   "gemini-2.5-pro": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gemini-2.5-pro-preview-tts": {
+    "in": 1.0,
+    "out": 20.0,
+    "cr": 0.125
+   },
+   "gemini-3-flash-preview": {
+    "in": 0.5,
+    "out": 3.0,
+    "cr": 0.05
+   },
+   "gemini-3.1-flash-lite": {
+    "in": 0.25,
+    "out": 1.5,
+    "cr": 0.025
+   },
+   "gemini-3.1-flash-lite-preview": {
+    "in": 0.25,
+    "out": 1.5,
+    "cr": 0.025
+   },
+   "gemini-3.1-pro-preview": {
+    "in": 2.0,
+    "out": 12.0,
+    "cr": 0.2
+   },
+   "gemini-3.1-pro-preview-customtools": {
+    "in": 2.0,
+    "out": 12.0,
+    "cr": 0.2
+   },
+   "gemini-3.5-flash": {
+    "in": 1.5,
+    "out": 9.0,
+    "cr": 0.15
+   },
+   "gemini-3.5-flash-lite": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.03
+   },
+   "gemini-3.6-flash": {
+    "in": 0.75,
+    "out": 3.75,
+    "cr": 0.075
+   },
+   "gemini-3.7-flash": {
+    "in": 0.75,
+    "out": 3.75,
+    "cr": 0.075
+   },
+   "gemini-3.8-flash": {
+    "in": 0.75,
+    "out": 3.75,
+    "cr": 0.075
+   },
+   "gemini-3.8-flash-cyber": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "gemini-exp-1206": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.03
+   },
+   "gemini-flash-latest": {
+    "in": 0.75,
+    "out": 3.75,
+    "cr": 0.075
+   },
+   "gemini-flash-lite-latest": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.03
+   },
+   "gemini-omni-flash-preview": {
+    "in": 1.5,
+    "out": 9.0
+   },
+   "gemini-pro-latest": {
+    "in": 2.0,
+    "out": 12.0,
+    "cr": 0.2
+   },
+   "gemini-robotics-er-1.5-preview": {
+    "in": 0.3,
+    "out": 2.5,
+    "cr": 0.0
+   },
+   "gemini-robotics-er-2-preview": {
+    "in": 1.0,
+    "out": 5.0,
+    "cr": 0.1
+   },
+   "deep-research-max-preview-04-2026": {
+    "in": 2.0,
+    "out": 12.0
+   },
+   "deep-research-preview-04-2026": {
+    "in": 2.0,
+    "out": 12.0
+   },
+   "gemini-4-argon": {
+    "in": 4.0,
+    "out": 20.0,
+    "cr": 0.2
+   },
+   "gemini-4-carbon": {
+    "in": 4.0,
+    "out": 20.0,
+    "cr": 0.2
+   },
+   "gemini-4-hydrogen": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.075
+   },
+   "gemini-4-neon": {
+    "in": 3.0,
+    "out": 15.0,
+    "cr": 0.15
+   },
+   "gemini-gemma-2-27b-it": {
+    "in": 0.35,
+    "out": 1.05
+   },
+   "gemini-gemma-2-9b-it": {
+    "in": 0.35,
+    "out": 1.05
+   },
+   "gemini-omni-1.1-flash": {
+    "in": 1.5,
+    "out": 9.0
+   },
+   "gemini-omni-1.2-flash": {
+    "in": 1.5,
+    "out": 9.0
+   },
+   "gemini-robotics-er-2-streaming-preview": {
+    "in": 1.0,
+    "out": 5.0
+   },
+   "genie-4": {
+    "in": 1.5,
+    "out": 9.0
+   },
+   "google.gemma-3-12b-it": {
+    "in": 0.09,
+    "out": 0.29
+   },
+   "google.gemma-3-27b-it": {
+    "in": 0.23,
+    "out": 0.38
+   },
+   "google.gemma-3-4b-it": {
+    "in": 0.04,
+    "out": 0.08
+   },
+   "gpt-3.5-turbo": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "gpt-3.5-turbo-0125": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "gpt-3.5-turbo-1106": {
+    "in": 1.0,
+    "out": 2.0
+   },
+   "gpt-3.5-turbo-16k": {
+    "in": 3.0,
+    "out": 4.0
+   },
+   "gpt-4": {
+    "in": 30.0,
+    "out": 60.0
+   },
+   "gpt-4-0613": {
+    "in": 30.0,
+    "out": 60.0
+   },
+   "gpt-4-1106-preview": {
+    "in": 10.0,
+    "out": 30.0
+   },
+   "gpt-4-turbo": {
+    "in": 10.0,
+    "out": 30.0
+   },
+   "gpt-4-turbo-2024-04-09": {
+    "in": 10.0,
+    "out": 30.0
+   },
+   "gpt-4.1": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "gpt-4.1-2025-04-14": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "gpt-4.1-mini": {
+    "in": 0.4,
+    "out": 1.6,
+    "cr": 0.1
+   },
+   "gpt-4.1-mini-2025-04-14": {
+    "in": 0.4,
+    "out": 1.6,
+    "cr": 0.1
+   },
+   "gpt-4.1-nano": {
+    "in": 0.1,
+    "out": 0.4,
+    "cr": 0.025
+   },
+   "gpt-4.1-nano-2025-04-14": {
+    "in": 0.1,
+    "out": 0.4,
+    "cr": 0.025
+   },
+   "gpt-4o": {
+    "in": 2.5,
+    "out": 10.0,
+    "cr": 1.25
+   },
+   "gpt-4o-2024-05-13": {
+    "in": 5.0,
+    "out": 15.0
+   },
+   "gpt-4o-2024-08-06": {
+    "in": 2.5,
+    "out": 10.0,
+    "cr": 1.25
+   },
+   "gpt-4o-2024-11-20": {
+    "in": 2.5,
+    "out": 10.0,
+    "cr": 1.25
+   },
+   "gpt-4o-audio-preview-2024-12-17": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "gpt-4o-audio-preview-2025-06-03": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "gpt-4o-mini": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.075
+   },
+   "gpt-4o-mini-2024-07-18": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.075
+   },
+   "gpt-4o-mini-audio-preview-2024-12-17": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "gpt-4o-mini-search-preview": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.075
+   },
+   "gpt-4o-mini-search-preview-2025-03-11": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.075
+   },
+   "gpt-4o-search-preview": {
+    "in": 2.5,
+    "out": 10.0,
+    "cr": 1.25
+   },
+   "gpt-4o-search-preview-2025-03-11": {
+    "in": 2.5,
+    "out": 10.0,
+    "cr": 1.25
+   },
+   "gpt-5": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-2025-08-07": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-chat": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-chat-latest": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-codex": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-mini": {
+    "in": 0.25,
+    "out": 2.0,
+    "cr": 0.025
+   },
+   "gpt-5-mini-2025-08-07": {
+    "in": 0.25,
+    "out": 2.0,
+    "cr": 0.025
+   },
+   "gpt-5-nano": {
+    "in": 0.05,
+    "out": 0.4,
+    "cr": 0.005
+   },
+   "gpt-5-nano-2025-08-07": {
+    "in": 0.05,
+    "out": 0.4,
+    "cr": 0.005
+   },
+   "gpt-5-pro": {
+    "in": 15.0,
+    "out": 120.0
+   },
+   "gpt-5-pro-2025-10-06": {
+    "in": 15.0,
+    "out": 120.0
+   },
+   "gpt-5-search-api": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5-search-api-2025-10-14": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1-2025-11-13": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1-chat-latest": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1-codex": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1-codex-max": {
+    "in": 1.25,
+    "out": 10.0,
+    "cr": 0.125
+   },
+   "gpt-5.1-codex-mini": {
+    "in": 0.25,
+    "out": 2.0,
+    "cr": 0.025
+   },
+   "gpt-5.2": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.2-2025-12-11": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.2-chat-latest": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.2-codex": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.2-pro": {
+    "in": 21.0,
+    "out": 168.0
+   },
+   "gpt-5.2-pro-2025-12-11": {
+    "in": 21.0,
+    "out": 168.0
+   },
+   "gpt-5.3-chat-latest": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.3-codex": {
+    "in": 1.75,
+    "out": 14.0,
+    "cr": 0.175
+   },
+   "gpt-5.4": {
+    "in": 2.5,
+    "out": 15.0,
+    "cr": 0.25
+   },
+   "gpt-5.4-2026-03-05": {
+    "in": 2.5,
+    "out": 15.0,
+    "cr": 0.25
+   },
+   "gpt-5.4-mini": {
+    "in": 0.75,
+    "out": 4.5,
+    "cr": 0.075
+   },
+   "gpt-5.4-mini-2026-03-17": {
+    "in": 0.75,
+    "out": 4.5,
+    "cr": 0.075
+   },
+   "gpt-5.4-nano": {
+    "in": 0.2,
+    "out": 1.25,
+    "cr": 0.02
+   },
+   "gpt-5.4-nano-2026-03-17": {
+    "in": 0.2,
+    "out": 1.25,
+    "cr": 0.02
+   },
+   "gpt-5.4-pro": {
+    "in": 30.0,
+    "out": 180.0
+   },
+   "gpt-5.4-pro-2026-03-05": {
+    "in": 30.0,
+    "out": 180.0
+   },
+   "gpt-5.5": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5
+   },
+   "gpt-5.5-2026-04-23": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5
+   },
+   "gpt-5.5-cyber": {
+    "in": 12.5,
+    "out": 75.0,
+    "cr": 1.25
+   },
+   "gpt-5.5-cyber-preview": {
+    "in": 12.5,
+    "out": 75.0,
+    "cr": 1.25
+   },
+   "gpt-5.5-pro": {
+    "in": 30.0,
+    "out": 180.0
+   },
+   "gpt-5.5-pro-2026-04-23": {
+    "in": 30.0,
+    "out": 180.0
+   },
+   "gpt-5.6": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "gpt-5.6-cyber": {
+    "in": 12.5,
+    "out": 75.0,
+    "cr": 1.25,
+    "cw": 15.625
+   },
+   "gpt-5.6-luna": {
+    "in": 0.2,
+    "out": 1.2,
+    "cr": 0.02,
+    "cw": 0.25
+   },
+   "gpt-5.6-sol": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "gpt-5.6-terra": {
+    "in": 2.0,
+    "out": 12.0,
+    "cr": 0.2,
+    "cw": 2.5
+   },
+   "gpt-6-astra": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "gpt-6-astra-healthcare": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0
+   },
+   "gpt-6-astra-law": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0
+   },
+   "gpt-6-cyber": {
+    "in": 20.0,
+    "out": 100.0,
+    "cr": 2.0,
+    "cw": 25.0
+   },
+   "gpt-6-luna": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125
+   },
+   "gpt-6-rosalind": {
+    "in": 10.0,
+    "out": 50.0,
+    "cr": 1.0,
+    "cw": 12.5
+   },
+   "gpt-6-sol": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.2,
+    "cw": 2.5
+   },
+   "gpt-6.1-sol": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "gpt-6.1-sol-healthcare": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1
+   },
+   "gpt-6.1-terra": {
+    "in": 1.0,
+    "out": 5.0,
+    "cr": 0.05,
+    "cw": 1.25
+   },
+   "gpt-6.2-astra": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.4,
+    "cw": 10.0
+   },
+   "gpt-6.2-astra-healthcare": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.4,
+    "cw": 10.0
+   },
+   "gpt-6.2-astra-law": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.4,
+    "cw": 10.0
+   },
+   "gpt-6.2-sol": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "gpt-6.2-sol-healthcare": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "gpt-6.3-astra": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.4,
+    "cw": 10.0
+   },
+   "gpt-audio": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "gpt-audio-1.5": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "gpt-audio-2025-08-28": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "gpt-audio-mini": {
+    "in": 0.6,
+    "out": 2.4
+   },
+   "gpt-audio-mini-2025-10-06": {
+    "in": 0.6,
+    "out": 2.4
+   },
+   "gpt-audio-mini-2025-12-15": {
+    "in": 0.6,
+    "out": 2.4
+   },
+   "gpt-daybreak-blue-latest": {
+    "in": 5.0,
+    "out": 30.0,
+    "cr": 0.5,
+    "cw": 6.25
+   },
+   "gpt-daybreak-red-latest": {
+    "in": 12.5,
+    "out": 75.0,
+    "cr": 1.25,
+    "cw": 15.625
+   },
+   "gpt-rosalind-discovery": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5
+   },
+   "gpt-rosalind-research": {
+    "in": 5.0,
+    "out": 25.0,
+    "cr": 0.5
+   },
+   "jamba-1.5": {
+    "in": 0.2,
+    "out": 0.4
+   },
+   "jamba-1.5-large": {
+    "in": 2.0,
+    "out": 8.0
+   },
+   "jamba-1.5-mini": {
+    "in": 0.2,
+    "out": 0.4
+   },
+   "jamba-large-1.6": {
+    "in": 2.0,
+    "out": 8.0
+   },
+   "jamba-large-1.7": {
+    "in": 2.0,
+    "out": 8.0
+   },
+   "jamba-mini-1.6": {
+    "in": 0.2,
+    "out": 0.4
+   },
+   "jamba-mini-1.7": {
+    "in": 0.2,
+    "out": 0.4
+   },
+   "meta.llama2-13b-chat-v1": {
+    "in": 0.75,
+    "out": 1.0
+   },
+   "meta.llama2-70b-chat-v1": {
+    "in": 1.95,
+    "out": 2.56
+   },
+   "meta.llama3-1-405b-instruct-v1:0": {
+    "in": 2.4,
+    "out": 2.4
+   },
+   "meta.llama3-1-70b-instruct-v1:0": {
+    "in": 0.72,
+    "out": 0.72
+   },
+   "meta.llama3-1-8b-instruct-v1:0": {
+    "in": 0.22,
+    "out": 0.22
+   },
+   "meta.llama3-2-11b-instruct-v1:0": {
+    "in": 0.16,
+    "out": 0.16
+   },
+   "meta.llama3-2-1b-instruct-v1:0": {
+    "in": 0.1,
+    "out": 0.1
+   },
+   "meta.llama3-2-3b-instruct-v1:0": {
+    "in": 0.15,
+    "out": 0.15
+   },
+   "meta.llama3-2-90b-instruct-v1:0": {
+    "in": 0.72,
+    "out": 0.72
+   },
+   "meta.llama3-3-70b-instruct-v1:0": {
+    "in": 0.72,
+    "out": 0.72
+   },
+   "meta.llama3-70b-instruct-v1:0": {
+    "in": 2.65,
+    "out": 3.5
+   },
+   "meta.llama3-8b-instruct-v1:0": {
+    "in": 0.3,
+    "out": 0.6
+   },
+   "meta.llama4-maverick-17b-instruct-v1:0": {
+    "in": 0.24,
+    "out": 0.97
+   },
+   "meta.llama4-scout-17b-instruct-v1:0": {
+    "in": 0.17,
+    "out": 0.66
+   },
+   "minimax.minimax-m2": {
+    "in": 0.3,
+    "out": 1.2
+   },
+   "minimax.minimax-m2.1": {
+    "in": 0.3,
+    "out": 1.2
+   },
+   "minimax.minimax-m2.5": {
+    "in": 0.3,
+    "out": 1.2
+   },
+   "minimax-m2": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.03,
+    "cw": 0.375
+   },
+   "minimax-m2.1": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.03,
+    "cw": 0.375
+   },
+   "minimax-m2.1-lightning": {
+    "in": 0.3,
+    "out": 2.4,
+    "cr": 0.03,
+    "cw": 0.375
+   },
+   "minimax-m2.5": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.03,
+    "cw": 0.375
+   },
+   "minimax-m2.5-lightning": {
+    "in": 0.3,
+    "out": 2.4,
+    "cr": 0.03,
+    "cw": 0.375
+   },
+   "minimax-m3": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.06
+   },
+   "minimax-m3.1-flash": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.015
+   },
+   "mistral.devstral-2-123b": {
+    "in": 0.4,
+    "out": 2.0
+   },
+   "mistral.magistral-small-2509": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "mistral.ministral-3-14b-instruct": {
+    "in": 0.2,
+    "out": 0.2
+   },
+   "mistral.ministral-3-3b-instruct": {
+    "in": 0.1,
+    "out": 0.1
+   },
+   "mistral.ministral-3-8b-instruct": {
+    "in": 0.15,
+    "out": 0.15
+   },
+   "mistral.mistral-7b-instruct-v0:2": {
+    "in": 0.15,
+    "out": 0.2
+   },
+   "mistral.mistral-large-2402-v1:0": {
+    "in": 4.0,
+    "out": 12.0
+   },
+   "mistral.mistral-large-2407-v1:0": {
+    "in": 2.0,
+    "out": 6.0
+   },
+   "mistral.mistral-large-3-675b-instruct": {
+    "in": 0.5,
+    "out": 1.5
+   },
+   "mistral.mistral-small-2402-v1:0": {
+    "in": 1.0,
+    "out": 3.0
+   },
+   "mistral.mixtral-8x7b-instruct-v0:1": {
+    "in": 0.45,
+    "out": 0.7
+   },
+   "mistral.pixtral-large-2502-v1:0": {
+    "in": 2.0,
+    "out": 6.0
+   },
+   "mistral.voxtral-mini-3b-2507": {
+    "in": 0.04,
+    "out": 0.04
+   },
+   "mistral.voxtral-small-24b-2507": {
+    "in": 0.1,
+    "out": 0.3
+   },
+   "codestral-2508": {
+    "in": 0.3,
+    "out": 0.9,
+    "cr": 0.03
+   },
+   "codestral-latest": {
+    "in": 0.3,
+    "out": 0.9,
+    "cr": 0.03
+   },
+   "codestral-mamba-latest": {
+    "in": 0.25,
+    "out": 0.25,
+    "cr": 0.025
+   },
+   "deepseek-v4-1-flash-1017": {
+    "in": 0.3,
+    "out": 1.2,
+    "cr": 0.007
+   },
+   "devstral-latest": {
+    "in": 0.4,
+    "out": 2.0,
+    "cr": 0.04
+   },
+   "devstral-medium-latest": {
+    "in": 0.4,
+    "out": 2.0,
+    "cr": 0.04
+   },
+   "devstral-small-latest": {
+    "in": 0.1,
+    "out": 0.3,
+    "cr": 0.01
+   },
+   "glm-5-2": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "glm-5-latest": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "magistral-medium-latest": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "magistral-small-latest": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.015
+   },
+   "ministral-14b-2512": {
+    "in": 0.2,
+    "out": 0.2,
+    "cr": 0.02
+   },
+   "ministral-14b-latest": {
+    "in": 0.2,
+    "out": 0.2,
+    "cr": 0.02
+   },
+   "ministral-3-14b-2512": {
+    "in": 0.2,
+    "out": 0.2,
+    "cr": 0.02
+   },
+   "ministral-3-3b-2512": {
+    "in": 0.1,
+    "out": 0.1,
+    "cr": 0.01
+   },
+   "ministral-3-8b-2512": {
+    "in": 0.15,
+    "out": 0.15,
+    "cr": 0.015
+   },
+   "ministral-3b-2512": {
+    "in": 0.1,
+    "out": 0.1,
+    "cr": 0.01
+   },
+   "ministral-3b-latest": {
+    "in": 0.1,
+    "out": 0.1,
+    "cr": 0.01
+   },
+   "ministral-8b-2512": {
+    "in": 0.15,
+    "out": 0.15,
+    "cr": 0.015
+   },
+   "ministral-8b-latest": {
+    "in": 0.15,
+    "out": 0.15,
+    "cr": 0.015
+   },
+   "mistral-code-agent-latest": {
+    "in": 0.4,
+    "out": 2.0,
+    "cr": 0.04
+   },
+   "mistral-code-fim-latest": {
+    "in": 0.3,
+    "out": 0.9,
+    "cr": 0.03
+   },
+   "mistral-code-latest": {
+    "in": 0.3,
+    "out": 0.9,
+    "cr": 0.03
+   },
+   "mistral-large-2512": {
+    "in": 0.5,
+    "out": 1.5,
+    "cr": 0.05
+   },
+   "mistral-large-3": {
+    "in": 0.5,
+    "out": 1.5,
+    "cr": 0.05
+   },
+   "mistral-large-4": {
+    "in": 0.7,
+    "out": 2.1,
+    "cr": 0.07
+   },
+   "mistral-large-4-0": {
+    "in": 0.7,
+    "out": 2.1,
+    "cr": 0.07
+   },
+   "mistral-large-latest": {
+    "in": 0.7,
+    "out": 2.1,
+    "cr": 0.07
+   },
+   "mistral-medium": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-medium-2604": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-medium-3": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-medium-3-5": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-medium-3.5": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-medium-latest": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-small": {
+    "in": 0.1,
+    "out": 0.3,
+    "cr": 0.01
+   },
+   "mistral-small-2603": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.015
+   },
+   "mistral-small-latest": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.015
+   },
+   "mistral-tiny": {
+    "in": 0.25,
+    "out": 0.25,
+    "cr": 0.025
+   },
+   "mistral-vibe-cli-fast": {
+    "in": 0.15,
+    "out": 0.6,
+    "cr": 0.015
+   },
+   "mistral-vibe-cli-latest": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "mistral-vibe-cli-with-tools": {
+    "in": 1.5,
+    "out": 7.5,
+    "cr": 0.15
+   },
+   "open-mistral-nemo": {
+    "in": 0.3,
+    "out": 0.3,
+    "cr": 0.03
+   },
+   "pixtral-large-latest": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.2
+   },
+   "voxtral-small-2507": {
+    "in": 0.1,
+    "out": 0.3,
+    "cr": 0.01
+   },
+   "voxtral-small-latest": {
+    "in": 0.1,
+    "out": 0.3,
+    "cr": 0.01
+   },
+   "zai-glm-5": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "zai-glm-5-2": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "zai-glm-5-3": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "zai-glm-5-3-flash": {
+    "in": 0.15,
+    "out": 0.5,
+    "cr": 0.03
+   },
+   "zai-glm-5-4": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "zai-glm-latest": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.14
+   },
+   "moonshot.kimi-k2-thinking": {
+    "in": 0.6,
+    "out": 2.5
+   },
+   "kimi-k2.5": {
+    "in": 0.6,
+    "out": 3.0,
+    "cr": 0.1
+   },
+   "kimi-k2.6": {
+    "in": 0.95,
+    "out": 4.0,
+    "cr": 0.16
+   },
+   "kimi-k3.1-pro-highspeed": {
+    "in": 4.0,
+    "out": 20.0,
+    "cr": 0.2,
+    "cw": 4.0
+   },
+   "moonshot-v1-128k": {
+    "in": 2.0,
+    "out": 5.0
+   },
+   "moonshot-v1-128k-vision-preview": {
+    "in": 2.0,
+    "out": 5.0
+   },
+   "moonshot-v1-32k": {
+    "in": 1.0,
+    "out": 3.0
+   },
+   "moonshot-v1-32k-vision-preview": {
+    "in": 1.0,
+    "out": 3.0
+   },
+   "moonshot-v1-8k": {
+    "in": 0.2,
+    "out": 2.0
+   },
+   "moonshot-v1-8k-vision-preview": {
+    "in": 0.2,
+    "out": 2.0
+   },
+   "moonshot-v1-auto": {
+    "in": 2.0,
+    "out": 5.0
+   },
+   "moonshotai.kimi-k2.5": {
+    "in": 0.6,
+    "out": 3.0
+   },
+   "moonshotai.kimi-k3": {
+    "in": 3.3,
+    "out": 16.5,
+    "cr": 0.33,
+    "cw": 4.125
+   },
+   "moonshotai.kimi-k3.1": {
+    "in": 4.4,
+    "out": 22.0,
+    "cr": 0.22,
+    "cw": 5.5
+   },
+   "nvidia.nemotron-nano-12b-v2": {
+    "in": 0.2,
+    "out": 0.6
+   },
+   "nvidia.nemotron-nano-3-30b": {
+    "in": 0.06,
+    "out": 0.24
+   },
+   "nvidia.nemotron-nano-9b-v2": {
+    "in": 0.06,
+    "out": 0.23
+   },
+   "nvidia.nemotron-super-3-120b": {
+    "in": 0.15,
+    "out": 0.65
+   },
+   "o1": {
+    "in": 15.0,
+    "out": 60.0,
+    "cr": 7.5
+   },
+   "o1-2024-12-17": {
+    "in": 15.0,
+    "out": 60.0,
+    "cr": 7.5
+   },
+   "o1-pro": {
+    "in": 150.0,
+    "out": 600.0
+   },
+   "o1-pro-2025-03-19": {
+    "in": 150.0,
+    "out": 600.0
+   },
+   "o3": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "o3-2025-04-16": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "o3-deep-research": {
+    "in": 10.0,
+    "out": 40.0,
+    "cr": 2.5
+   },
+   "o3-deep-research-2025-06-26": {
+    "in": 10.0,
+    "out": 40.0,
+    "cr": 2.5
+   },
+   "o3-mini": {
+    "in": 1.1,
+    "out": 4.4,
+    "cr": 0.55
+   },
+   "o3-mini-2025-01-31": {
+    "in": 1.1,
+    "out": 4.4,
+    "cr": 0.55
+   },
+   "o3-pro": {
+    "in": 20.0,
+    "out": 80.0
+   },
+   "o3-pro-2025-06-10": {
+    "in": 20.0,
+    "out": 80.0
+   },
+   "o4-mini": {
+    "in": 1.1,
+    "out": 4.4,
+    "cr": 0.275
+   },
+   "o4-mini-2025-04-16": {
+    "in": 1.1,
+    "out": 4.4,
+    "cr": 0.275
+   },
+   "o4-mini-deep-research": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "o4-mini-deep-research-2025-06-26": {
+    "in": 2.0,
+    "out": 8.0,
+    "cr": 0.5
+   },
+   "openai.gpt-6-luna": {
+    "in": 0.1,
+    "out": 0.5,
+    "cr": 0.01,
+    "cw": 0.125
+   },
+   "openai.gpt-6-sol": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.2,
+    "cw": 2.5
+   },
+   "openai.gpt-6.2-astra": {
+    "in": 8.0,
+    "out": 40.0,
+    "cr": 0.4,
+    "cw": 10.0
+   },
+   "openai.gpt-6.2-sol": {
+    "in": 2.0,
+    "out": 10.0,
+    "cr": 0.1,
+    "cw": 2.5
+   },
+   "openai.gpt-oss-120b-1:0": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "openai.gpt-oss-20b-1:0": {
+    "in": 0.07,
+    "out": 0.3
+   },
+   "openai.gpt-oss-safeguard-120b": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "openai.gpt-oss-safeguard-20b": {
+    "in": 0.07,
+    "out": 0.2
+   },
+   "qwen.qwen3-235b-a22b-2507-v1:0": {
+    "in": 0.22,
+    "out": 0.88
+   },
+   "qwen.qwen3-32b-v1:0": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "qwen.qwen3-coder-30b-a3b-v1:0": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "qwen.qwen3-coder-480b-a35b-v1:0": {
+    "in": 0.45,
+    "out": 1.8
+   },
+   "qwen.qwen3-coder-next": {
+    "in": 0.5,
+    "out": 1.2
+   },
+   "qwen.qwen3-next-80b-a3b": {
+    "in": 0.14,
+    "out": 1.2
+   },
+   "qwen.qwen3-vl-235b-a22b": {
+    "in": 0.53,
+    "out": 2.66
+   },
+   "together-ai-21.1b-41b": {
+    "in": 0.8,
+    "out": 0.8
+   },
+   "together-ai-4.1b-8b": {
+    "in": 0.2,
+    "out": 0.2
+   },
+   "together-ai-41.1b-80b": {
+    "in": 0.9,
+    "out": 0.9
+   },
+   "together-ai-8.1b-21b": {
+    "in": 0.3,
+    "out": 0.3
+   },
+   "together-ai-81.1b-110b": {
+    "in": 1.8,
+    "out": 1.8
+   },
+   "together-ai-up-to-4b": {
+    "in": 0.1,
+    "out": 0.1
+   },
+   "writer.palmyra-vision-7b": {
+    "in": 0.15,
+    "out": 0.6
+   },
+   "writer.palmyra-x4-v1:0": {
+    "in": 2.5,
+    "out": 10.0
+   },
+   "writer.palmyra-x5-v1:0": {
+    "in": 0.6,
+    "out": 6.0
+   },
+   "grok-4.20": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-0309": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-0309-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-0309-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-0309": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-0309-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-0309-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-latest-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-latest-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-beta-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-0304": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-0304-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-0304-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-non-reasoning-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-experimental-beta-reasoning-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-0309": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-beta-0309": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-beta-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-experimental-beta-0304": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-experimental-beta-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-multi-agent-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-non-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-non-reasoning-gv2": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-non-reasoning-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-reasoning": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-reasoning-gv2": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.20-reasoning-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.3": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.3-latest": {
+    "in": 1.25,
+    "out": 2.5,
+    "cr": 0.2
+   },
+   "grok-4.5": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.3
+   },
+   "grok-4.5-latest": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.3
+   },
+   "grok-4.6": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.5
+   },
+   "grok-4.6-latest": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.5
+   },
+   "grok-4.7": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.5
+   },
+   "grok-4.7-latest": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.5
+   },
+   "grok-build-0.1": {
+    "in": 1.0,
+    "out": 2.0,
+    "cr": 0.2
+   },
+   "grok-build-latest": {
+    "in": 2.0,
+    "out": 6.0,
+    "cr": 0.3
+   },
+   "grok-code-fast": {
+    "in": 1.0,
+    "out": 2.0,
+    "cr": 0.2
+   },
+   "grok-code-fast-1": {
+    "in": 1.0,
+    "out": 2.0,
+    "cr": 0.2
+   },
+   "grok-code-fast-1-0825": {
+    "in": 1.0,
+    "out": 2.0,
+    "cr": 0.2
+   },
+   "zai.glm-4.7": {
+    "in": 0.6,
+    "out": 2.2
+   },
+   "zai.glm-4.7-flash": {
+    "in": 0.07,
+    "out": 0.4
+   },
+   "zai.glm-5": {
+    "in": 1.0,
+    "out": 3.2
+   },
+   "glm-4-32b-0414-128k": {
+    "in": 0.1,
+    "out": 0.1
+   },
+   "glm-4.5": {
+    "in": 0.6,
+    "out": 2.2
+   },
+   "glm-4.5-air": {
+    "in": 0.2,
+    "out": 1.1
+   },
+   "glm-4.5-airx": {
+    "in": 1.1,
+    "out": 4.5
+   },
+   "glm-4.5-x": {
+    "in": 2.2,
+    "out": 8.9
+   },
+   "glm-4.5v": {
+    "in": 0.6,
+    "out": 1.8
+   },
+   "glm-4.6": {
+    "in": 0.6,
+    "out": 2.2,
+    "cr": 0.11,
+    "cw": 0.0
+   },
+   "glm-4.7": {
+    "in": 0.6,
+    "out": 2.2,
+    "cr": 0.11,
+    "cw": 0.0
+   },
+   "glm-5": {
+    "in": 1.0,
+    "out": 3.2,
+    "cr": 0.2,
+    "cw": 0.0
+   },
+   "glm-5-code": {
+    "in": 1.2,
+    "out": 5.0,
+    "cr": 0.3,
+    "cw": 0.0
+   },
+   "glm-5.3-flash": {
+    "in": 0.15,
+    "out": 0.5,
+    "cr": 0.03,
+    "cw": 0.0
+   },
+   "glm-5.4": {
+    "in": 1.4,
+    "out": 4.4,
+    "cr": 0.26,
+    "cw": 0.0
+   },
+   "glm-5v-turbo": {
+    "in": 1.2,
+    "out": 4.0,
+    "cr": 0.24
+   }
+  }
+ }
+}

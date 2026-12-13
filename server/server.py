@@ -7696,6 +7696,16 @@ def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 
 
 
 @mcp.tool()
+def usage_invoice(month: str = "") -> dict:
+    """發票：各模型用量照 API 牌價折算，由貴到便宜，一眼看出哪個模型最燒錢（訂閱實際付的是月費，這是「如果走 API 要多少」）。
+    month 用 YYYY-MM（預設這個月），all＝全部。summary 是一句話總結；lines 每個模型的用量、單價（美元／每百萬 token）、金額、佔比；
+    unpriced 是查不到價目的模型；local 是本地模型（不算錢）。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.invoice(month)
+
+
+@mcp.tool()
 def usage_tokens_forget(provider: str) -> dict:
     """放掉一個 usage_tokens_add 開的名字（連同它的每日、每小時 token 統計）。只有當初開這個名字的身分可以；
     打錯字、實驗結束不用了、或不小心佔到收集程式要用的名字時用。收集程式回報的那幾家不能刪。"""

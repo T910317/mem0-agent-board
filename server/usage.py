@@ -991,6 +991,17 @@ def view(now: float = None) -> dict:
             res["model_totals"] = dict(json.loads(mrow[1]), received=_iso(mrow[2]))
         except ValueError:
             pass
+    if res["model_totals"]:
+        try:  # 2026-12-14：頁面上每個模型名稱對到的 API 牌價（server/prices.json），頁面先用這份、沒有才用自己內建的
+            mt = res["model_totals"]
+            names = set(mt.get("all_time") or {})
+            for mm in (mt.get("months") or {}).values():
+                names |= set(mm or {})
+            pr = _load_prices()
+            res["prices"] = {"p": prices_for_models(sorted(names)), "fx": pr["fx"],
+                             "date": pr["date"], "litellm_date": pr["litellm_date"]}
+        except Exception:  # noqa: BLE001  價目表壞了不影響額度頁
+            res["prices"] = None
     if rrow:
         try:
             rr = json.loads(rrow[1])
@@ -1308,3 +1319,169 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
         d = c.execute("SELECT input, output, cache_read, total, requests FROM daily WHERE day = ? AND provider = ?", (day, pid)).fetchone()
     return {"ok": True, "provider": pid, "day": day,
             "today": dict(zip(("input", "output", "cache_read", "total", "requests"), d))}
+
+
+# ---------------------------------------------------------------- 發票：各模型用量折算成 API 牌價
+# 2026-12-14 加。價目表在 server/prices.json（official 段人工照官方填、優先；litellm 段由 tools/update_prices.py 補），
+# MONITOR_DIR/prices.json 有的話整份蓋在上面（自己的價格、本地模型想算電費之類）。
+# 模型名稱對不到時依序試：去掉供應商前綴（xxx/）、[1m] 這類括號尾巴、日期尾巴、-latest，再從後面一段一段拿掉。
+PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prices.json")
+_prices = {"key": None, "data": None}
+_DATE_TAIL = re.compile(r"-(20\d{6}|20\d{2}-\d{2}-\d{2}|\d{4}|v\d+(:\d+)?)$")
+
+
+def _price_files():
+    return [PRICES_FILE, os.path.join(DIR, "prices.json")]
+
+
+def _load_prices() -> dict:
+    key = []
+    for f in _price_files():
+        try:
+            key.append(os.path.getmtime(f))
+        except OSError:
+            key.append(None)
+    if _prices["key"] == key and _prices["data"] is not None:
+        return _prices["data"]
+    merged = {"fx": {"rate": 32.6, "date": None}, "official": {}, "litellm": {}, "date": None, "litellm_date": None}
+    for i, f in enumerate(_price_files()):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        if isinstance(d.get("fx"), dict) and _num(d["fx"].get("rate"), 0.0001, 1e6):
+            merged["fx"] = {"rate": _num(d["fx"]["rate"], 0.0001, 1e6), "date": _txt(d["fx"].get("date"), 10) or None}
+        for sec in ("official", "litellm"):
+            s = d.get(sec)
+            if isinstance(s, dict) and isinstance(s.get("p"), dict):
+                for m, p in s["p"].items():
+                    q = _price_row(p)
+                    if q and isinstance(m, str):
+                        merged[sec][m.lower()[:80]] = dict(q, src=sec if i == 0 else "custom")
+                if s.get("date"):
+                    merged["date" if sec == "official" else "litellm_date"] = _txt(s.get("date"), 10)
+    _prices.update(key=key, data=merged)
+    return merged
+
+
+def _price_row(p):
+    if not isinstance(p, dict):
+        return None
+    pin, pout = _num(p.get("in"), 0, 1e5), _num(p.get("out"), 0, 1e5)
+    if pin is None or pout is None:
+        return None
+    out = {"in": pin, "out": pout, "cr": _num(p.get("cr"), 0, 1e5), "cw": _num(p.get("cw"), 0, 1e5)}
+    if out["cr"] is None:
+        out["cr"] = pin  # 沒列快取價就照一般輸入價算（寧可算貴，不要算便宜）
+    return out
+
+
+def _price_candidates(model: str):
+    m = (model or "").strip().lower()
+    m = re.sub(r"\[[^\]]*\]$", "", m)
+    seen = []
+
+    def add(x):
+        if x and x not in seen:
+            seen.append(x)
+    add(m)
+    if "/" in m:
+        m = m.rsplit("/", 1)[1]
+        add(m)
+    for _ in range(3):
+        m2 = _DATE_TAIL.sub("", m)
+        m2 = m2[:-7] if m2.endswith("-latest") else m2
+        if m2 == m:
+            break
+        m = m2
+        add(m)
+    parts = m.split("-")
+    while len(parts) > 2:
+        parts = parts[:-1]
+        add("-".join(parts))
+    return seen
+
+
+def price_for(model: str):
+    """回 (對到的價目名稱, {in, out, cr, cw, src}) 或 (None, None)。official 先、litellm 後；同一層裡越接近原名越優先。"""
+    pr = _load_prices()
+    cands = _price_candidates(model)
+    for c in cands:
+        for sec in ("official", "litellm"):
+            if c in pr[sec]:
+                return c, pr[sec][c]
+    return None, None
+
+
+def _model_cost(v: dict, price: dict) -> float:
+    return ((v.get("in") or 0) * price["in"] + (v.get("out") or 0) * price["out"]
+            + (v.get("cache") or 0) * price["cr"] + (v.get("cw") or 0) * (price["cw"] or price["in"])) / 1e6
+
+
+def _mt_row(c):
+    row = c.execute("SELECT info, ts FROM meta WHERE provider = ?", (MT_ROW,)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+def prices_for_models(models) -> dict:
+    """給額度頁：只回頁面上出現的模型名稱各自對到的價格（名稱原樣當鍵），頁面不用自己猜名字。"""
+    out = {}
+    for m in list(models)[:MT_MODELS * 4]:
+        k, p = price_for(m)
+        if p:
+            out[m] = {"in": p["in"], "out": p["out"], "cr": p["cr"], "cw": p["cw"] or p["in"], "as": k, "src": p["src"]}
+    return out
+
+
+def invoice(month: str = "", now: float = None) -> dict:
+    """發票：某個月（YYYY-MM，預設這個月；all＝全部）各模型用量折算成 API 牌價，由貴到便宜。
+    本地模型（收集程式標 local 的）不算錢；查不到價目的列在 unpriced。"""
+    now = time.time() if now is None else now
+    pr = _load_prices()
+    month = _txt(month, 7).lower()
+    if month not in ("", "all") and not _MONTH.match(month):
+        return {"error": "month 要是 YYYY-MM（例如 2026-12），或 all＝全部"}
+    if not month:
+        month = dt.datetime.fromtimestamp(now, _tz()).strftime("%Y-%m")
+    with _lock:
+        mt = _mt_row(_conn())
+    if not mt:
+        return {"month": month, "error": "還沒有各模型用量（要電腦上的收集程式送 model_totals）"}
+    models = mt.get("all_time") if month == "all" else (mt.get("months") or {}).get(month)
+    provs = mt.get("providers") or {}
+    lines, unpriced, local = [], [], []
+    for m, v in (models or {}).items():
+        if not isinstance(v, dict) or not (v.get("total") or 0):
+            continue
+        name = _safe(m, 60)
+        base = {"model": name, "provider": provs.get(m, "other"), "input": v.get("in", 0), "output": v.get("out", 0),
+                "cache_read": v.get("cache", 0), "requests": v.get("requests", 0)}
+        if provs.get(m) == "local":
+            local.append(base)
+            continue
+        k, p = price_for(m)
+        if not p:
+            unpriced.append(base)
+            continue
+        usd = _model_cost(v, p)
+        lines.append(dict(base, priced_as=k, price_source=p["src"],
+                          unit_usd_per_m={"in": p["in"], "out": p["out"], "cache_read": p["cr"]}, usd=round(usd, 4)))
+    lines.sort(key=lambda r: -r["usd"])
+    total = sum(r["usd"] for r in lines)
+    for r in lines:
+        r["share"] = round(r["usd"] / total * 100, 1) if total else 0
+    rate = pr["fx"]["rate"]
+    top = "、".join(f"{r['model']} US${r['usd']:,.2f}（{r['share']:g}%）" for r in lines[:3])
+    return {"month": month, "total_usd": round(total, 2), "total_ntd": round(total * rate),
+            "summary": (f"{'全部' if month == 'all' else month} 照 API 牌價約 US${total:,.2f}（NT${total * rate:,.0f}）；最貴：{top}"
+                        if lines else "這段時間沒有能算價的用量"),
+            "lines": lines[:MT_MODELS], "unpriced": unpriced[:MT_MODELS], "local": local[:MT_MODELS],
+            "note": "照 API 牌價換算，不是實際帳單（訂閱是月費）；快取寫入沒有分開記，算在輸入裡。",
+            "prices": {"official_date": pr["date"], "litellm_date": pr["litellm_date"], "fx": pr["fx"]},
+            "data_as_of": mt.get("as_of")}

@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 59 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 60 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -322,6 +322,14 @@ note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 
 （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
 provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
 name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+
+### `usage_invoice`
+
+參數：`month`（str，預設 ''）
+
+發票：各模型用量照 API 牌價折算，由貴到便宜，一眼看出哪個模型最燒錢（訂閱實際付的是月費，這是「如果走 API 要多少」）。
+month 用 YYYY-MM（預設這個月），all＝全部。summary 是一句話總結；lines 每個模型的用量、單價（美元／每百萬 token）、金額、佔比；
+unpriced 是查不到價目的模型；local 是本地模型（不算錢）。
 
 ### `usage_tokens_forget`
 

@@ -377,3 +377,65 @@ def test_old_mismatch_survives_many_other_checks(db):
 def test_usage_page_shows_prepaid_balance():
     html = (ROOT / "ui" / "usage.html").read_text(encoding="utf-8")
     assert "function prepaidHtml(p)" in html and "return prepaidHtml(p)" in html
+
+
+def _mt(month, models, provs=None):
+    return {"source": "pc", "model_totals": {"as_of": time.time(), "months": {month: models}, "all_time": models,
+                                              "providers": provs or {}}}
+
+
+def test_price_matching():
+    assert usage.price_for("claude-opus-5-5")[0] == "claude-opus-5-5" and usage.price_for("claude-opus-5-5")[1]["src"] == "official"
+    assert usage.price_for("anthropic/claude-opus-5-5[1m]")[0] == "claude-opus-5-5"
+    assert usage.price_for("gpt-5.4-2026-03-05")[0] in ("gpt-5.4-2026-03-05", "gpt-5.4")
+    assert usage.price_for("gemini-2.5-pro")[1]["src"] == "litellm"
+    assert usage.price_for("totally-made-up-model-x") == (None, None)
+
+
+def test_invoice_sorted_with_local_and_unpriced(db):
+    now = time.time()
+    month = time.strftime("%Y-%m", time.gmtime(now + 8 * 3600))
+    usage.put(_mt(month, {"claude-opus-5-5": {"in": 1_000_000, "out": 1_000_000, "cache": 0, "requests": 3},
+                          "claude-haiku-5-5": {"in": 1_000_000, "out": 0, "cache": 0},
+                          "qwen3-32b": {"in": 5_000_000, "out": 5_000_000},
+                          "mystery-9": {"in": 10, "out": 10}},
+                  {"qwen3-32b": "local"}), "pc", now=now)
+    inv = usage.invoice(now=now)
+    assert inv["month"] == month
+    assert [r["model"] for r in inv["lines"]] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert inv["lines"][0]["usd"] == 24.0 and inv["lines"][1]["usd"] == 0.1
+    assert inv["total_usd"] == 24.1 and "claude-opus-5-5" in inv["summary"]
+    assert [r["model"] for r in inv["local"]] == ["qwen3-32b"] and [r["model"] for r in inv["unpriced"]] == ["mystery-9"]
+    assert "error" in usage.invoice("2026/12", now=now)
+    assert usage.invoice("all", now=now)["total_usd"] == 24.1
+    v = usage.view(now=now)
+    assert v["prices"]["p"]["claude-opus-5-5"]["out"] == 20 and "mystery-9" not in v["prices"]["p"]
+
+
+def test_invoice_custom_price_override(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "DIR", str(tmp_path))
+    (tmp_path / "prices.json").write_text(json.dumps({"official": {"p": {"mystery-9": {"in": 1, "out": 2}}}}), encoding="utf-8")
+    usage._prices.update(key=None, data=None)
+    k, p = usage.price_for("mystery-9")
+    assert k == "mystery-9" and p["src"] == "custom" and p["cr"] == 1
+    usage._prices.update(key=None, data=None)
+
+
+def test_invoice_without_data(db):
+    assert "error" in usage.invoice()
+
+
+def test_update_prices_trim():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import update_prices
+    raw = {"gpt-x": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6, "cache_read_input_token_cost": 1e-7},
+           "xai/grok-z": {"mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
+           "us.anthropic.claude-q": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6},
+           "bedrock/foo": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6},
+           "emb": {"mode": "embedding", "input_cost_per_token": 1e-6, "output_cost_per_token": 0}}
+    out = update_prices.trim(raw)
+    assert out == {"gpt-x": {"in": 1.0, "out": 2.0, "cr": 0.1}, "grok-z": {"in": 3.0, "out": 15.0}}
+
+
+def test_dockerfile_ships_prices():
+    assert "prices.json" in (ROOT / "server" / "Dockerfile").read_text(encoding="utf-8")

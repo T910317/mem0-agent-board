@@ -24,6 +24,11 @@
 - 新工具 `usage_tokens_add`：LM Studio、Mac mini、Max 上任何框架或實驗，跑完一次就把這次的 input／output／cache 丟進來，圓桌加進今天和這個小時的統計（額度頁、`usage_overview` 都看得到）。跟 `usage_report` 的整包快照分開：收集程式整包回報的那幾家、保留名字（claude、codex、grok…）不能累加；累加用的名字整包快照也不收。近 30 天在用的名字最多 30 個，用 `usage_tokens_forget` 放掉不用的（只有開名字的身分可以）。
 - 新小工具 `client/rt_tokens.py`：命令列或 `import` 都能用，可以直接吃 OpenAI 相容 API（含 LM Studio）回的 `usage`；送失敗只印一行，不會拖垮實驗。
 
+**發票：各模型用量折算 API 牌價**
+- 新工具 `usage_invoice(month)`：某個月（或全部）各模型用量照 API 牌價折算，由貴到便宜，附一句話總結（例如「最貴：某模型 US$xx（佔 40%）」）、單價、佔比，查不到價的另列。
+- 價目表搬到 `server/prices.json`：`official` 段人工照官方價目表填（優先），`litellm` 段由新工具 `tools/update_prices.py` 從 LiteLLM 公開價目表補（目前約 500 個模型）；`MONITOR_DIR/prices.json` 可以蓋掉。模型名稱帶日期、供應商前綴、`[1m]` 也對得到。
+- 額度頁（網頁 2.25.3）「各模型 token 用量」的 API 價格改用伺服器這份價目表，以前顯示「—」的模型大多有價格了。
+
 **Grok**
 - 額度頁（網頁 2.25.2）：Grok 這類預付的卡片顯示剩餘預付餘額（美元），用完標紅。
 - 修正：對帳紀錄超過 20 筆時，較早但仍在 24 小時內、還沒對上的「對不上」會從警訊消失；現在警訊看完整 24 小時。
