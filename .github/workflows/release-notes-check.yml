@@ -1,5 +1,5 @@
 # PR 檢查：改了程式要記 CHANGELOG；改了公告欄網頁要升網頁版號、寫版本頁紀錄。
-# 規則寫在 tools/check_release_notes.py。PR 內文寫 [不用更新紀錄] 可略過。
+# 規則寫在 tools/check_release_notes.py。PR 內文另起一行、單獨寫 [不用更新紀錄] 可略過。
 name: release-notes-check
 
 on:

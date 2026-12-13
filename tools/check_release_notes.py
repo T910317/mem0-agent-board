@@ -6,7 +6,7 @@
 1. 改到程式（server/、relay/、client/、tools/、ui/、install.sh、docker-compose.yml、mem0/）卻沒動 CHANGELOG.md → 失敗。
 2. 改到 ui/*.html：五頁的網頁版號／內部流水號要一致、要比基準大，versions.html 要有那個流水號的紀錄 → 不然失敗。
 3. CHANGELOG 最上面的版號要跟 server.py 的 RT_RELEASE 一樣。
-PR 內文寫 [不用更新紀錄]（或 [skip changelog]）可以略過第 1、2 條，例如只改測試或打錯字。
+PR 內文另起一行、單獨寫 [不用更新紀錄]（或 [skip changelog]）可以略過第 1、2 條，例如只改測試或打錯字。
 """
 import os
 import re
@@ -45,14 +45,15 @@ def ver(v):
 
 def main():
     base = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
-    skip = bool(re.search(r"\[(不用更新紀錄|skip changelog)\]", os.environ.get("PR_BODY", ""), re.I))
+    # 要單獨一行才算（說明文字、PR 模板裡提到這個標記不會被當成略過）
+    skip = bool(re.search(r"^[ \t]*\[(不用更新紀錄|skip changelog)\][ \t]*$", os.environ.get("PR_BODY", ""), re.I | re.M))
     changed = [f for f in git("diff", "--name-only", base + "...HEAD").split("\n") if f]
     errors = []
 
     code = [f for f in changed if f.startswith(CODE) and not TESTS.search(f)]
     if code and "CHANGELOG.md" not in changed and not skip:
         errors.append("改到程式卻沒更新 CHANGELOG.md（%s 等 %d 個檔）。請在最上面那段補一行白話說明；"
-                      "真的不用記（只改測試、打錯字）就在 PR 內文寫 [不用更新紀錄]。" % (code[0], len(code)))
+                      "真的不用記（只改測試、打錯字）就在 PR 內文另起一行、單獨寫 [不用更新紀錄]。" % (code[0], len(code)))
 
     if any(f.startswith("ui/") and f.endswith(".html") for f in changed) and not skip:
         old, new = pages(base), pages(None)
