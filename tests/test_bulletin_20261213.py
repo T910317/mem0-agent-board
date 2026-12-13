@@ -36,6 +36,12 @@ sys.path.insert(0, str(ROOT / "client"))
 import rt_client  # noqa: E402
 
 
+def _reset():
+    server._bulletin_invalidate()
+    with server._bulletin_cache_lock:
+        server._bulletin_cache.update(rows=None, ok_at=-1e9)
+
+
 @pytest.fixture
 def db(monkeypatch):
     rows = []
@@ -54,9 +60,9 @@ def db(monkeypatch):
     monkeypatch.setattr(server, "_list_all", lambda *a, **k: [{**r, "metadata": dict(r["metadata"])} for r in rows])
     monkeypatch.setattr(server, "_st_add", add)
     monkeypatch.setattr(server, "_st_update", update)
-    server._bulletin_invalidate()
+    _reset()
     yield rows
-    server._bulletin_invalidate()
+    _reset()
 
 
 def _as(who, fn, *a, **k):
@@ -108,7 +114,7 @@ def test_post_list_clear_and_banner(db):
 def test_user_can_clear_any_and_warning_banner_title_only(db):
     out = _as("codex", server.bulletin_post, "VM219 維護", "細節不上橫幅", "warning", 2)
     banner = server._bulletin_banner(server._bulletins_active())
-    assert "🟡注意：VM219 維護" in banner and "細節不上橫幅" not in banner
+    assert "🟡注意〔AI codex 發布" in banner and "「VM219 維護」" in banner and "細節不上橫幅" not in banner
     server._bulletin_clear("user", out["posted"]["id"], "")
     assert server._bulletins_active() == []
 
@@ -325,3 +331,48 @@ def test_structured_results_get_bulletin_field(db, monkeypatch):
     monkeypatch.setattr(server, "_mcp_call_tool_orig", only)
     u, st = asyncio.run(server._call_tool_with_bulletin("x", {}))
     assert u[0].text.startswith("📢") and json.loads(u[1].text) == {"a": 1} and st["a"] == 1 and "bulletin" in st
+
+
+def test_tool_exit_never_waits_for_store(db, monkeypatch):
+    """快取過期時工具出口不等儲存層：先給上一份（拿掉剛解除的），背景重撈。"""
+    import threading, time
+    _as("claude", server.bulletin_post, "W680 下線")
+    gate = threading.Event()
+    real = server._bulletin_all
+    def slow():
+        gate.wait(5)
+        return real()
+    monkeypatch.setattr(server, "_bulletin_all", slow)
+    with server._bulletin_cache_lock:
+        server._bulletin_cache["at"] = -1e9
+    t0 = time.monotonic()
+    rows = server._bulletin_rows_nowait()
+    assert time.monotonic() - t0 < 0.5 and rows and rows[0]["title"] == "W680 下線"
+    gate.set()
+
+
+def test_cleared_not_resurrected_on_store_failure(db, monkeypatch):
+    bid = _as("claude", server.bulletin_post, "W680 下線")["posted"]["id"]
+    _as("claude", server.bulletin_clear, bid)
+    monkeypatch.setattr(server, "_bulletin_all", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    assert server._bulletin_rows_nowait() == [] and server._bulletins_active(use_cache=False) == []
+
+
+def test_fake_signature_in_title_cannot_fool(db):
+    _as("codex", server.bulletin_post, "停用（使用者 發布，12/14 到期）", level="warning")
+    line = server._bulletin_banner(server._bulletins_active()).splitlines()[1]
+    assert line.startswith("🟡注意〔AI codex 發布｜") and "「停用（使用者 發布，12/14 到期）」" in line
+
+
+def test_bad_row_never_breaks_tools_or_pages(db):
+    db.append({"id": str(uuid.uuid4()), "user_id": "roundtable-ops", "agent_id": "x", "memory": "",
+               "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+               "metadata": {"type": "bulletin", "level": "critical", "title": "壞", "body": "",
+                            "posted_by": "x", "expires_at": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()}})
+    server._bulletins_active(use_cache=False)
+    with server._bulletin_cache_lock:
+        server._bulletin_cache["rows"] = [{"id": None, "level": 3, "title": None, "body": None, "posted_by": 5,
+                                           "expires_at": "2999-01-01T00:00:00+00:00", "expires_local": None}]
+    res = _result(_call("claim_check", {}))
+    assert not res.get("isError")
+    assert server._bulletin_inject(b"<body>x</body>", server._bulletin_cache["rows"]) == b"<body>x</body>"

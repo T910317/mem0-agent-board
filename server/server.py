@@ -2109,16 +2109,59 @@ def _bulletins_active(use_cache: bool = True) -> list:
             if _bulletin_cache["gen"] == gen:
                 _bulletin_cache.update(at=now_m, rows=keep)  # 退避：BULLETIN_CACHE_S 秒內不再重撈
         print("[布告欄] 讀公告失敗，" + ("沿用上一份" if keep else "這次不附橫幅"), flush=True)
-        return list(keep)
+        now = dt.datetime.now(dt.timezone.utc)
+        return [r for r in keep if (_bulletin_when(r["expires_at"]) or now) > now]
     with _bulletin_cache_lock:
         if _bulletin_cache["gen"] == gen:
             _bulletin_cache.update(at=now_m, rows=fresh, ok_at=now_m)
     return fresh
 
 
-def _bulletin_invalidate() -> None:
+def _bulletin_invalidate(drop: str = "") -> None:
+    """發布／解除後作廢快取；drop＝剛解除的編號，順手從上一份拿掉（之後就算讀儲存層失敗沿用上一份，也不會再掛出來）。"""
     with _bulletin_cache_lock:
-        _bulletin_cache.update(at=-1e9, gen=_bulletin_cache["gen"] + 1)
+        rows = _bulletin_cache["rows"]
+        if drop and rows is not None:
+            rows = [r for r in rows if r.get("id") != drop]
+        _bulletin_cache.update(at=-1e9, gen=_bulletin_cache["gen"] + 1, rows=rows)
+
+
+_bulletin_refresh_lock = threading.Lock()
+
+
+def _bulletin_refresh_bg() -> None:
+    """背景派一條執行緒重撈（同時只會有一條；已經有人在撈就什麼都不做）。"""
+    if not _bulletin_refresh_lock.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            _bulletins_active(use_cache=False)
+        except Exception:
+            pass
+        finally:
+            _bulletin_refresh_lock.release()
+    try:
+        threading.Thread(target=run, name="rt-bulletin-refresh", daemon=True).start()
+    except Exception:
+        _bulletin_refresh_lock.release()
+
+
+def _bulletin_rows_nowait() -> list:
+    """工具出口、網頁橫幅用：絕不在呼叫端等儲存層。快取新鮮就用；過期就先給上一份（拿掉已到期的），背景派一條去重撈；
+    開機後還沒撈過就這次不附橫幅。任何錯誤都當成沒有公告。"""
+    try:
+        got = _bulletin_cached()
+        if got is not None:
+            return got
+        with _bulletin_cache_lock:
+            rows = _bulletin_cache["rows"]
+        _bulletin_refresh_bg()
+        now = dt.datetime.now(dt.timezone.utc)
+        return [r for r in (rows or []) if (_bulletin_when(r["expires_at"]) or now) > now]
+    except Exception as e:
+        print(f"[布告欄] 讀公告失敗，這次不附橫幅：{type(e).__name__}", flush=True)
+        return []
 
 
 def _bulletin_oneline(s: str, limit: int) -> str:
@@ -2135,11 +2178,11 @@ def _bulletin_banner(rows: list) -> str:
              "全文用 bulletin_list。"]
     for r in rows[:BULLETIN_BANNER_SHOW]:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
-        line = f"{icon}{word}：{_bulletin_oneline(r['title'], BULLETIN_TITLE_MAX)}"
-        if r["level"] == "critical" and r["body"]:
-            line += "｜" + _bulletin_oneline(r["body"], BULLETIN_BANNER_BODY)
         who = "使用者" if r["posted_by"] == "user" else f"AI {r['posted_by']}"
-        line += f"（{who} 發布，{r['expires_local']} 到期，編號 {str(r['id'])[:8]}）"
+        # 署名、到期、編號放在行首（伺服器寫的），發布者寫的標題／內文用「」框在後面，標題裡寫假署名也騙不到人
+        line = f"{icon}{word}〔{who} 發布｜{r['expires_local']} 到期｜編號 {str(r['id'])[:8]}〕「{_bulletin_oneline(r['title'], BULLETIN_TITLE_MAX)}」"
+        if r["level"] == "critical" and r["body"]:
+            line += "：" + _bulletin_oneline(r["body"], BULLETIN_BANNER_BODY)
         lines.append(line)
     if len(rows) > BULLETIN_BANNER_SHOW:
         lines.append(f"……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則，請用 bulletin_list 看。")
@@ -2173,7 +2216,7 @@ def _bulletin_clear(actor: str, bid: str, reason: str, _locked: bool = False) ->
     md.update(cleared_by=actor, cleared_at=dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
               cleared_reason=_bulletin_text(reason, "reason", 200, required=False) or "已解除")
     _st_update(m["id"], m.get("memory") or "", md)
-    _bulletin_invalidate()
+    _bulletin_invalidate(drop=m["id"])
     back = _bulletin_find(m["id"])
     if (back.get("metadata") or {}).get("cleared_by") != actor:
         raise ShownError("解除尚未讀回一致，請重新整理確認")
@@ -2251,7 +2294,8 @@ def _bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
 def bulletin_post(title: str, body: str = "", level: str = "critical", hours: float = 24,
                   replaces: str = "", session: str = "") -> dict:
     """短期布告欄：發一則全體緊急公告（例如某台節點下線、某服務暫停）。生效期間每個 AI 叫任何圓桌工具，回應最前面都會附上這則，
-    直到解除或到期。level=critical（緊急，橫幅附內文）或 warning（注意，只放標題）；hours 幾小時後自動到期（預設 24，最長 168）。
+    直到解除或到期。level=critical（緊急，橫幅附內文）或 warning（注意，只放標題）；hours 幾小時後自動到期
+    （預設 24；AI 最長 24 小時、最短 0.25，同時最多 3 則 AI 公告；使用者在公告欄發可到 168 小時）。
     要改內容或延長：replaces=舊公告編號，會發新的並解除舊的。不是聊天用，一般事情請用 message_send。"""
     me = _canon(current_agent.get())
     label = _label(session)
@@ -2288,15 +2332,15 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
     res = await _mcp_call_tool_orig(name, arguments)
     if name in BULLETIN_SKIP_TOOLS:
         return res
-    rows = _bulletin_cached()  # 快取新鮮就直接用（只拿一把小鎖），不用再排一次工具執行緒
-    if rows is None:
-        rows = await anyio.to_thread.run_sync(_bulletin_safe_rows)  # 用預設名額，不佔 TOOL_LIMITER
-    if not rows:
+    rows = _bulletin_rows_nowait()  # 不等儲存層、不佔任何執行緒（過期時背景重撈）
+    if not rows or isinstance(res, _mcp_types.CallToolResult):
         return res
-    text = _bulletin_banner(rows)
-    block = _mcp_types.TextContent(type="text", text=text)
-    brief = [{k: r[k] for k in ("id", "level", "title", "expires_at", "posted_by")} for r in rows[:BULLETIN_BANNER_SHOW]]
-    if isinstance(res, _mcp_types.CallToolResult):
+    try:
+        text = _bulletin_banner(rows)
+        block = _mcp_types.TextContent(type="text", text=text)
+        brief = [{k: r[k] for k in ("id", "level", "title", "expires_at", "posted_by")} for r in rows[:BULLETIN_BANNER_SHOW]]
+    except Exception as e:  # 資料有怪東西：工具結果照原樣回
+        print(f"[布告欄] 組橫幅失敗，這次不附：{type(e).__name__}", flush=True)
         return res
     if isinstance(res, tuple) and len(res) == 2:
         unstructured, structured = res
@@ -2338,7 +2382,11 @@ _BODY_TAG = re.compile(rb"<body[^>]*>", re.I)
 
 
 def _bulletin_inject(body: bytes, rows: list) -> bytes:
-    banner = _bulletin_html(rows)
+    try:
+        banner = _bulletin_html(rows)
+    except Exception as e:  # 資料有怪東西：頁面照原樣送
+        print(f"[布告欄] 組網頁橫幅失敗：{type(e).__name__}", flush=True)
+        return body
     if not banner:
         return body
     m = _BODY_TAG.search(body)
@@ -6348,7 +6396,7 @@ async def board_app(scope, receive, send):
             except ValueError:
                 n = 50
             data = await run_in_threadpool(_feed, n, request.query_params.get("multi_to") == "1")
-            data["bulletins"] = await run_in_threadpool(_bulletin_safe_rows)  # 短期布告欄（生效中）；是原文、沒跳脫，前端要用 textContent
+            data["bulletins"] = _bulletin_rows_nowait()  # 短期布告欄（生效中）；是原文、沒跳脫，前端要用 textContent
             data.update(await run_in_threadpool(_ui_state))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path.startswith("/board/files/"):
@@ -6490,8 +6538,9 @@ _SCRIPT_TAG = re.compile(rb"<script(?=[\s>])", re.I)
 _HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不加通行碼（照常送出，只帶一般的安全標頭）
 
 
-def _with_security_headers(send):
+def _with_security_headers(send, path: str = ""):
     state = {"start": None, "chunks": []}
+    board_page = path == "/board" or path.startswith("/board/")  # 只有公告欄的頁面掛布告欄橫幅
 
     def _add(headers, extra):
         have = {k.lower() for k, _ in headers}
@@ -6521,9 +6570,8 @@ def _with_security_headers(send):
                 # 只有帶 board-version 的頁面（登入後的公告欄各頁）才有，登入頁不會有
                 body = body.replace(b'<meta name="board-version"',
                                     b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
-                if b'<meta name="board-version"' in body:  # 登入後的公告欄各頁：頂端掛短期布告欄橫幅
-                    rows = _bulletin_cached()
-                    body = _bulletin_inject(body, rows if rows is not None else await run_in_threadpool(_bulletin_safe_rows))
+                if board_page and b'<meta name="board-version"' in body:  # 登入後的公告欄各頁：頂端掛短期布告欄橫幅
+                    body = _bulletin_inject(body, _bulletin_rows_nowait())
                 csp = _HTML_CSP.format(n=nonce).encode()
                 extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
@@ -6545,7 +6593,7 @@ class AuthMiddleware:
             return await self.app(scope, receive, send)
         if scope["type"] != "http":  # 例如 websocket：一律拒絕，不讓它繞過權杖檢查
             return await send({"type": "websocket.close", "code": 1008})
-        send = _with_security_headers(send)  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
+        send = _with_security_headers(send, scope.get("path") or "")  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
         if scope["path"] == "/board/api/review/upload":  # 記憶整理人上傳審核清單：用 MCP 權杖，不是公告欄登入
             auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")  # 非 UTF-8 的標頭不丟例外
             agent = _agent_for(auth)
