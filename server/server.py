@@ -1995,6 +1995,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
 BULLETIN_LEVELS = {"critical": ("🔴", "緊急"), "warning": ("🟡", "注意")}
 BULLETIN_MAX_ACTIVE = 10         # 同時生效最多幾則（橫幅最多列 3 則，其餘提示去 bulletin_list 看）
 BULLETIN_MAX_AI = 3              # 其中 AI 發的最多幾則：失控的 AI 佔不滿名額，使用者永遠還有位子
+BULLETIN_MAX_PER_AI = 2          # 同一個 AI 身分最多幾則（一個身分佔不滿全部 AI 名額）
 BULLETIN_HOURS_MIN = 0.25        # 最短 15 分鐘（太短的話寫完就到期，讀回對不上）
 BULLETIN_HOURS_MAX_AI = 24       # AI 發的最長 24 小時；使用者最長 BULLETIN_HOURS_MAX
 BULLETIN_BANNER_SHOW = 3
@@ -2005,10 +2006,12 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 10.0          # 生效中公告的快取秒數（發布、解除會立刻作廢）
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
-_BULLETIN_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁦-⁩]")
+_BULLETIN_CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
+# 橫幅的框字元由伺服器專用：發布內容裡的換成別的括號，標題／內文就沒辦法提早結束框、偽造一行署名
+_BULLETIN_FRAME = str.maketrans({"「": "『", "」": "』", "〔": "(", "〕": ")"})
 
 
 def _bulletin_posters() -> set | None:
@@ -2020,7 +2023,7 @@ def _bulletin_posters() -> set | None:
 
 
 def _bulletin_text(s: str, name: str, limit: int, required: bool = True) -> str:
-    s = _BULLETIN_CTRL.sub("", (s or "").replace("\r\n", "\n")).strip()
+    s = _BULLETIN_CTRL.sub("", (s or "").replace("\r\n", "\n")).translate(_BULLETIN_FRAME).strip()
     if not s:
         if required:
             raise ValueError(f"{name} 不可為空")
@@ -2074,9 +2077,9 @@ def _bulletin_all() -> list:
 
 
 def _bulletin_sorted(rows: list) -> list:
-    """緊急在前；同一級新的在前。"""
+    """使用者發的在前（AI 的公告擠不掉使用者的），再來緊急在前，同一級新的在前。"""
     rows = sorted(rows, key=lambda r: str(r.get("posted_at") or ""), reverse=True)
-    return sorted(rows, key=lambda r: 0 if r["level"] == "critical" else 1)
+    return sorted(rows, key=lambda r: (0 if r.get("posted_by") == "user" else 1, 0 if r.get("level") == "critical" else 1))
 
 
 def _bulletin_cached() -> list | None:
@@ -2179,11 +2182,13 @@ def _bulletin_banner(rows: list) -> str:
     for r in rows[:BULLETIN_BANNER_SHOW]:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
         who = "使用者" if r["posted_by"] == "user" else f"AI {r['posted_by']}"
-        # 署名、到期、編號放在行首（伺服器寫的），發布者寫的標題／內文用「」框在後面，標題裡寫假署名也騙不到人
-        line = f"{icon}{word}〔{who} 發布｜{r['expires_local']} 到期｜編號 {str(r['id'])[:8]}〕「{_bulletin_oneline(r['title'], BULLETIN_TITLE_MAX)}」"
-        if r["level"] == "critical" and r["body"]:
-            line += "：" + _bulletin_oneline(r["body"], BULLETIN_BANNER_BODY)
-        lines.append(line)
+        # 每則分兩行：第一行是伺服器寫的署名、到期、編號；第二行縮排、用「」框住發布者寫的字（框字元在發布時已換掉，
+        # 換行也壓成空格），所以標題／內文沒辦法排出一行假的署名。AI 發的只放標題，內文要看 bulletin_list。
+        lines.append(f"{icon}{word}〔{who} 發布｜{r['expires_local']} 到期｜編號 {str(r['id'])[:8]}〕")
+        quote = _bulletin_oneline(r["title"], BULLETIN_TITLE_MAX)
+        if r["level"] == "critical" and r["body"] and r["posted_by"] == "user":
+            quote += "：" + _bulletin_oneline(r["body"], BULLETIN_BANNER_BODY)
+        lines.append(f"　└「{quote}」")
     if len(rows) > BULLETIN_BANNER_SHOW:
         lines.append(f"……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則，請用 bulletin_list 看。")
     return "\n".join(lines)
@@ -2253,9 +2258,12 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
         active = [m for m in _bulletin_all() if _bulletin_state(m) == "active" and (old is None or m.get("id") != old.get("id"))]
         if len(active) >= BULLETIN_MAX_ACTIVE:
             raise ValueError(f"同時生效的公告已經 {BULLETIN_MAX_ACTIVE} 則了，請先解除不需要的（bulletin_clear）")
-        by_ai = [m for m in active if _sub((m.get("metadata") or {}).get("posted_by") or "")[0] != "user"]
+        by_ai = [_canon(_sub((m.get("metadata") or {}).get("posted_by") or "")[0]) for m in active]
+        by_ai = [b for b in by_ai if b != "user"]
         if actor != "user" and len(by_ai) >= BULLETIN_MAX_AI:
             raise ValueError(f"AI 發的公告已經有 {BULLETIN_MAX_AI} 則生效中，請先解除或請使用者發")
+        if actor != "user" and by_ai.count(base) >= BULLETIN_MAX_PER_AI:
+            raise ValueError(f"你這個身分已經有 {BULLETIN_MAX_PER_AI} 則公告生效中，請先解除或用 replaces 取代")
         exp = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
         md = {"type": "bulletin", "project": "general", "level": level, "title": title, "body": body,
               "posted_by": actor, "expires_at": exp.isoformat(timespec="seconds")}
@@ -2271,9 +2279,12 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
                 _bulletin_clear(actor, old["id"], f"由 {str(new_id)[:8]} 取代", _locked=True)
             except Exception as e:  # 新的已經發出去了：不要回錯（不然呼叫端重試會發重複），改成提醒
                 warn = f"新公告已發布，但舊公告 {str(old['id'])[:8]} 沒解除成功（{type(e).__name__}），請手動 bulletin_clear"
-    got = [m for m in _bulletin_all() if m.get("id") == new_id]  # 照編號讀回，不篩生效中
+    try:
+        got = [m for m in _bulletin_all() if m.get("id") == new_id]  # 照編號讀回，不篩生效中
+    except Exception:
+        got = []
     if not got:
-        raise ShownError("公告寫入後沒讀回，請用 bulletin_list 確認（不要直接重發，可能已經發出去了）")
+        raise ShownError(f"公告寫入後沒讀回（編號 {new_id}），請用 bulletin_list 確認，不要直接重發：可能已經發出去了")
     out = {"posted": _bulletin_row(got[0]), "banner": _bulletin_banner(_bulletins_active())}
     if warn:
         out["warning"] = warn
@@ -2366,7 +2377,8 @@ def _bulletin_html(rows: list) -> bytes:
     items = []
     for r in rows[:BULLETIN_BANNER_SHOW]:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
-        body = f'<div style="font-weight:400;font-size:14px;white-space:pre-wrap;margin-top:2px">{html.escape(r["body"])}</div>' if r["body"] else ""
+        ws = "pre-wrap" if r["posted_by"] == "user" else "normal"  # AI 寫的內文不保留換行，排不出假的署名行
+        body = f'<div style="font-weight:400;font-size:14px;white-space:{ws};margin-top:2px">{html.escape(r["body"])}</div>' if r["body"] else ""
         items.append(f'<div style="margin:4px 0">{icon} <b>{word}：{html.escape(r["title"])}</b>{body}'
                      f'<div style="font-weight:400;font-size:12px;opacity:.85">{"使用者" if r["posted_by"] == "user" else "AI " + html.escape(str(r["posted_by"]))} 發布 · '
                      f'{html.escape(r["expires_local"])} 到期 · 編號 {html.escape(str(r["id"])[:8])}</div></div>')
@@ -2428,7 +2440,7 @@ def _bulletin_page(rows: list, msg: str = "") -> str:
             f'<p><input name="title" required maxlength="{BULLETIN_TITLE_MAX}" placeholder="標題（例：W680 下線，玄武岩相關服務暫停）" style="width:100%"></p>'
             f'<p><textarea name="body" rows="4" maxlength="{BULLETIN_BODY_MAX}" placeholder="內容：影響範圍、該怎麼繞、預計何時恢復"></textarea></p>'
             '<p>等級 <select name="level">' + opt("critical", "🔴 緊急（橫幅附內文）", True) + opt("warning", "🟡 注意（只放標題）") +
-            f'</select> 幾小時後到期 <input name="hours" type="number" min="1" max="{BULLETIN_HOURS_MAX}" step="1" value="{BULLETIN_HOURS_DEFAULT}" style="width:6em">'
+            f'</select> 幾小時後到期 <input name="hours" type="number" min="{BULLETIN_HOURS_MIN}" max="{BULLETIN_HOURS_MAX}" step="0.25" value="{BULLETIN_HOURS_DEFAULT}" style="width:6em">'
             ' <button>發布</button></p></form><h2>公告</h2>'
             '<table><tr><th>等級</th><th>內容</th><th>發布</th><th>到期</th><th>狀態</th></tr>' + "".join(trs) +
             ('' if trs else '<tr><td colspan="5">目前沒有公告</td></tr>') + '</table></body></html>')
@@ -6208,8 +6220,8 @@ async def board_app(scope, receive, send):
             return await RedirectResponse("/board", status_code=303)(scope, receive, send)
         if request.method == "GET" and path == "/board/bulletin":  # 短期布告欄：發布、解除、看歷史
             rows = await run_in_threadpool(_bulletin_list, True, 50)
-            return await HTMLResponse(_bulletin_page(rows, request.query_params.get("msg", "")[:200]),
-                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
+            msg = {"posted": "已發布", "cleared": "已解除"}.get(request.query_params.get("r", ""), "")  # 只認固定代碼，網址帶不進任意文字
+            return await HTMLResponse(_bulletin_page(rows, msg), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "POST" and path in ("/board/bulletin/post", "/board/bulletin/clear"):
             form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8", errors="replace")).items()}
             try:
@@ -6221,10 +6233,15 @@ async def board_app(scope, receive, send):
                     await run_in_threadpool(_bulletin_clear, "user", form.get("id", ""), form.get("reason", ""))
                     msg = "已解除"
             except (ValueError, ShownError) as e:
-                msg = str(e)
+                if wants_json:
+                    return await JSONResponse({"ok": False, "message": str(e)}, status_code=400)(scope, receive, send)
+                rows = await run_in_threadpool(_bulletin_list, True, 50)  # 錯誤直接畫在頁面上（不經網址）
+                return await HTMLResponse(_bulletin_page(rows, str(e)), status_code=400,
+                                          headers={"Cache-Control": "no-store"})(scope, receive, send)
             if wants_json:
-                return await JSONResponse({"ok": msg in ("已發布", "已解除"), "message": msg})(scope, receive, send)
-            return await RedirectResponse("/board/bulletin?msg=" + urllib.parse.quote(msg), status_code=303)(scope, receive, send)
+                return await JSONResponse({"ok": True, "message": msg})(scope, receive, send)
+            return await RedirectResponse("/board/bulletin?r=" + ("posted" if path.endswith("/post") else "cleared"),
+                                          status_code=303)(scope, receive, send)
         if request.method == "POST" and path == "/board/preview/vote":
             form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
             result = await run_in_threadpool(_vote, "user", form.get("message_id", ""), int(form.get("vote", "9")))

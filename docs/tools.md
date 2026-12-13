@@ -243,7 +243,8 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 參數：`title`（str，必填）、`body`（str，預設 ''）、`level`（str，預設 'critical'）、`hours`（float，預設 24）、`replaces`（str，預設 ''）、`session`（str，預設 ''）
 
 短期布告欄：發一則全體緊急公告（例如某台節點下線、某服務暫停）。生效期間每個 AI 叫任何圓桌工具，回應最前面都會附上這則，
-直到解除或到期。level=critical（緊急，橫幅附內文）或 warning（注意，只放標題）；hours 幾小時後自動到期（預設 24，最長 168）。
+直到解除或到期。level=critical（緊急，橫幅附內文）或 warning（注意，只放標題）；hours 幾小時後自動到期
+（預設 24；AI 最長 24 小時、最短 0.25，同時最多 3 則 AI 公告；使用者在公告欄發可到 168 小時）。
 要改內容或延長：replaces=舊公告編號，會發新的並解除舊的。不是聊天用，一般事情請用 message_send。
 
 ### `bulletin_clear`
