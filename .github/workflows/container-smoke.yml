@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: compose 檔格式正確
         run: |
-          touch .env
+          printf "POSTGRES_PASSWORD=smoke-test-only\n" > .env   # compose 要求有這個值才肯讀；只是測試用的假值
           docker compose --profile relay --profile goldfish --profile goldfish-gemini config -q
       - name: 建映像
         run: |
