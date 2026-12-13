@@ -183,6 +183,8 @@ b = sid(as_("codex-laptop").message_send("claude-laptop:t1", "請 t1 查收", re
 check("別串代簽被擋", raises(lambda: as_("claude-laptop").message_ack(b, session="t2")))
 as_("claude-laptop").message_send("codex-laptop", "我是 t2 我來回", reply_to=b, session="t2")
 check("別串回覆不推進那一串的格子", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
+as_("claude-laptop").message_ack(b)
+check("寄給某一串：不帶串名簽收不算（記不到哪一串）", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
 as_("claude-laptop").message_ack(b, session="t1")
 r = as_("codex-laptop").message_readers(b)[0]["recipients"][0]
 check("那一串自己簽收才算，記成 身分:串名", r["stage"] == "acked" and r["acked"][0]["by"] == "claude-laptop:t1")
@@ -220,6 +222,8 @@ done = new._escalate_overdue()
 escs = [m["metadata"] for m in STORE[n0:] if m["metadata"].get("escalation_of") == c]
 esc = escs[0] if escs else {}
 check("逾期沒查收只升級一封", len(escs) == 1)
+n1 = len(STORE)
+check("同一層重跑不再寄", c not in new._escalate_overdue() and len(STORE) == n1)
 check("逾期沒查收會升級，主旨寫清楚", c in done and esc["to"] == "user" and esc["subject"].startswith("逾期沒查收"))
 check("升級信寫查收進度", "查收進度" in esc["body"] and "codex-pc 待查收" in esc["body"])
 as_("codex-pc").message_send("claude-laptop", "看到了", reply_to=c)
@@ -308,7 +312,7 @@ check("群組不提醒、點名的才提醒", [x.split(" ")[0] for x in wg.get("
 
 # ---- 信寄出後提醒出錯，寄信仍成功（金魚 diff 審查 Major 2）----
 orig = new._receipt_warnings
-new._receipt_warnings = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("儲存層斷線"))
+new._receipt_warnings = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("儲存層斷線"))  # 模擬掃信失敗
 n0 = len(STORE)
 try:
     res = as_("claude-laptop").message_send("codex-laptop", "提醒會壞", receipt=True)

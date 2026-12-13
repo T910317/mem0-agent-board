@@ -1520,7 +1520,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         try:  # 信已經寄出：這段只是加提醒，出任何錯都不能讓寄信變成失敗（不然呼叫端會重寄）
             new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
             final_to = ((_find_message(new_id).get("metadata") or {}).get("to") or to) if new_id else to
-            warn = _receipt_warnings(me, final_to)
+            warn = _receipt_warnings(final_to)
             if warn:
                 out["receipt_warnings"] = warn
         except Exception as e:
@@ -2003,9 +2003,13 @@ def _signers(m: dict, to: str) -> list:
     me = _canon(_sub(md.get("from") or "")[0])
     me_full = me + (f":{md['from_session']}" if md.get("from_session") else "")
     readers = [_canon(x) for x in _readers(m)]
-    if to == "all" or to in _groups():
+    if (to == "all" or to in _groups()) and len(_members(to)) > 1:  # 跟「誰回過」同一套：多人群組才扣寄件人
         return [r for r in readers if _sub(r)[0] != me]
-    return [r for r in readers if r != me_full and not (r == me and not md.get("from_session"))]
+    readers = [r for r in readers if r != me_full and not (r == me and not md.get("from_session"))]
+    if _sub(to)[1]:  # 寄給某一串：要那一串自己簽；不帶串名的簽收只認改版前的舊紀錄（沒有時間的）
+        ra = {_canon(k) for k in _read_at(m)}
+        readers = [r for r in readers if _sub(r)[1] or r not in ra]
+    return readers
 
 
 def _receipt_only(md: dict) -> bool:
@@ -2065,8 +2069,10 @@ def _receipt_line(m: dict, items: list) -> str:
     return "、".join(f"{r['to']} {r['stage_label'][:3]}" for r in _receipt_rows(m, items, times=False))
 
 
-def _receipt_warnings(frm: str, to: str) -> list:
+def _receipt_warnings(to: str) -> list:
     """寄要求查收的信時提醒：點名的收件人在還沒封存的留言裡從沒簽收過任何信，多半沒有東西在幫它讀信。"""
+    if all(_sub(t)[0] == "user" for t in _tos(to)):
+        return ["只寄給使用者：AI 不替使用者簽收，這封的查收進度只能看公告欄"]
     try:
         items = _list_all()
     except Exception:
@@ -2080,8 +2086,6 @@ def _receipt_warnings(frm: str, to: str) -> list:
             signed.add(rc)
             signed.add(_sub(rc)[0])
     out = []
-    if all(_sub(t)[0] == "user" for t in _tos(to)):
-        return ["只寄給使用者：AI 不替使用者簽收，這封的查收進度只能看公告欄，期限也不會逾期"]
     for t in _tos(to):
         base, sub = _sub(t)
         if base == "user" or t == "all" or t in _groups():
