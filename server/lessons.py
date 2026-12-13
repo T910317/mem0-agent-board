@@ -128,7 +128,8 @@ class LessonBook:
     def search(self, query: str, tags="", project: str = "", limit: int = 8) -> list:
         q = _txt(query, "query", 300)
         want = _tags(tags) if (tags if isinstance(tags, list) else str(tags or "").strip()) else []
-        pool = self.store.search(LESSON_UID, q, {}, 40)
+        # 有篩選條件時候選放寬：先截斷再篩會把符合條件的教訓擠掉（教訓區不大，一次多撈無妨）
+        pool = self.store.search(LESSON_UID, q, {}, 40 if not (want or project.strip()) else 1000)
         out = []
         for r in pool:
             md = r.get("metadata") or {}

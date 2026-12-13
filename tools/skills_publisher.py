@@ -281,10 +281,13 @@ def run_request(root: str, path: str, admins: set = frozenset()) -> str:
         build_manifest(root)
         warn = git_commit(root, f"{'下架' if kind == 'unpublish' else '退版'} {name}（請求 {req.get('id')}）\n\n請求人：{req.get('by')}\n原因：{req.get('reason')}")
         req.update(state="done", done_at=now(), note=note + (f"；{warn}" if warn else ""))
-    except Exception as e:
-        req.update(state="failed", done_at=now(), note=f"{type(e).__name__}: {e}")
+    except Exception as e:  # 可能做到一半（例如書架已改、manifest 沒寫成）：留在佇列下一輪重試，連續失敗 5 次才放棄
+        tries = int(req.get("tries") or 0) + 1
+        req.update(tries=tries, last_error=f"{type(e).__name__}: {e}")
+        if tries >= 5:
+            req.update(state="failed", done_at=now(), note=req["last_error"])
     save(path, req)
-    return req["state"]
+    return req["state"] if req["state"] != "queued" else "retry"
 
 
 def run(inbox: str, root: str, reviewers: set, admins: set) -> list:

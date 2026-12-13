@@ -179,6 +179,8 @@ def check_files(name: str, files) -> dict:
         m = FRONT_LINE.fullmatch(line)
         if not m:
             raise ValueError("SKILL.md 前言只收單行的 name: 和 description:（allowed-tools、hooks、加引號的鍵、清單、物件都不收）")
+        if re.search(r":(\s|$)|\s#", m.group(2)):
+            raise ValueError(f"前言的 {m.group(1)} 不能含「冒號＋空白」或「空白＋#」（YAML 會讀錯），請換個寫法，例如用全形冒號")
         seen.append(m.group(1))
     if sorted(seen) != ["description", "name"]:
         raise ValueError("SKILL.md 前言的 name 和 description 各要剛好一行")

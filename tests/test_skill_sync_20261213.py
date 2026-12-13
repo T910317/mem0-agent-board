@@ -455,3 +455,32 @@ def test_goldfish_round4_fixes(hub):
     hub.request("user", "unpublish", "half-gone")
     publish_all(hub)
     assert "half-gone" not in hub.manifest()
+
+
+def test_codex_review_fixes(hub, book, monkeypatch):
+    with pytest.raises(ValueError):  # YAML 會讀錯的描述
+        hub.submit("hermes", "colon-desc", skill("colon-desc", desc="Use this when: notes need sorting"))
+    hub.submit("hermes", "colon-ok", skill("colon-ok", desc="整理筆記：分類與排序"))
+    # 有標籤篩選時，不會因為前 40 筆都是別的標籤就找不到
+    for i in range(45):
+        book.add(f"同一句話 {i:02d}", "做法", ["other"], force=True)
+    target = book.add("同一句話 xx", "做法", ["wanted"], force=True)
+    assert [h["id"] for h in book.search("同一句話", "wanted")] == [target["id"]]
+    # 下架做到一半 manifest 寫失敗：留在佇列，下一輪補完
+    a = hub.submit("hermes", "flaky", skill("flaky"))
+    hub.verdict("goldfish", a["id"], "pass")
+    publish_all(hub)
+    hub.request("user", "unpublish", "flaky")
+    real = publisher.build_manifest
+    calls = {"n": 0}
+
+    def once(root):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("磁碟一時寫不進去")
+        return real(root)
+    monkeypatch.setattr(publisher, "build_manifest", once)
+    publish_all(hub)
+    assert "flaky" in hub.manifest()  # 第一輪失敗，manifest 還列著
+    publish_all(hub)
+    assert "flaky" not in hub.manifest()
