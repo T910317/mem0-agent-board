@@ -215,5 +215,41 @@ r = S._archive_purge(limit=3)
 check("最舊的三筆先清", all(uid(800 + i) not in DB for i in (4, 5, 6)))
 check("一次最多清 limit 筆、舊的先清", r.get("purged") == 3 and sum(1 for i in range(7) if uid(800 + i) in DB) == 4)
 
+# 6. 單筆讀回內容被改掉：要報錯，原記憶不動
+note3 = put(uid(900), "[筆記] 第三筆", type="note", project="mem0")
+orig_post = Client.post
+
+
+def post_mangle(self, path, json=None):
+    r = orig_post(self, path, json)
+    if path == "/memories" and json.get("user_id") == "roundtable-archive":
+        DB[r.d["results"][0]["id"]]["memory"] += "（被改掉了）"
+    return r
+
+
+Client.post = post_mangle
+try:
+    S.memory_delete(uid(900), reason="測試", base_version=S._version(note3["memory"]))
+    ok6 = False
+except Exception as e:
+    ok6 = "讀不回一樣的內容" in str(e)
+Client.post = orig_post
+check("快照被改掉時報錯、原記憶還在", ok6 and uid(900) in DB)
+
+# 7. memory_update 也走單筆讀回
+note4 = put(uid(901), "[筆記] 2026-12-14 第四筆", type="note", project="mem0")
+CALLS.clear()
+r7 = S.memory_update(uid(901), "2026-12-14 第四筆改過", S._version(note4["memory"]), reason="測試")
+check("memory_update 成功且沒整桶列回收桶", r7.get("changed") and r7.get("archive_id") in DB
+      and not any(c[0] == "get" and c[1] == "/memories" and c[2] == "roundtable-archive" for c in CALLS))
+
+# 8. 後端說刪了卻沒刪：清理要停下，不空轉
+for i in range(3):
+    put(uid(950 + i), "{}", user_id="roundtable-archive", type="memory_trash", at=ago(400))
+FAULT["delete_noop"] = True
+r8 = S._archive_purge()
+FAULT["delete_noop"] = False
+check("刪不掉時停下並回報錯誤（不空轉到上限）", bool(r8.get("error")) and r8.get("purged") < S.ARCHIVE_PURGE_MAX)
+
 print(f"\n{'全部通過' if not fails else f'{len(fails)} 項失敗：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)

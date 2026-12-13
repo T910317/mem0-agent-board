@@ -231,10 +231,11 @@ docker compose restart roundtable   # 資料庫層的設定只對新連線生效
 ```
 
 - `hnsw.ef_search = 100`：pgvector 預設 40，比圓桌一次要的候選數（60）還少，不調的話每次最多只回 40 筆。
-- `hnsw.iterative_scan = strict_order`：搜尋另外帶專案、類型、作者篩選時，篩掉的不夠就繼續往下找，不會默默少給（需要 pgvector 0.8 以上，一鍵全包已是）。
+- `hnsw.iterative_scan = strict_order`：搜尋另外帶專案、類型、作者篩選時，篩掉的不夠就繼續往下找，大多不會少給（需要 pgvector 0.8 以上，一鍵全包已是）。往下找有上限（`hnsw.max_scan_tuples`，預設 2 萬筆），篩選條件很窄時仍可能不足 60 筆。
 - 從 1.0.0 升上來、資料庫名是 `mem0` 的，把上面的 `-U roundtable -d roundtable` 和 `alter database roundtable` 換成 `mem0`。
 - 建索引會吃記憶體與時間（4 萬多筆約 30 秒、索引約 350 MB）。不要為了加速調大 `maintenance_work_mem` 又開平行建置：`docker-compose.yml` 給 Postgres 的共享記憶體（`shm_size`）只有 128 MB，會直接報 `No space left on device`；真要調就先把 `shm_size` 加大。
 - 近似搜尋不保證跟全掃一模一樣：建完建議跑一次監控頁的搜尋考試，前 1／前 5 命中率掉太多就 `drop index` 退回全掃。
+- 建到一半失敗（例如逾時、記憶體不足）會留下一張「無效」索引，`if not exists` 會默默跳過它：先用 `select indexrelid::regclass from pg_index where not indisvalid` 查，有的話 `drop index` 掉再建。
 - 以前照舊版說明建過整表索引 `rt_memories_embedding_hnsw` 的：`drop index concurrently rt_memories_embedding_hnsw` 後照上面重建。
 
 ### 回收桶保存期限
@@ -242,7 +243,7 @@ docker compose restart roundtable   # 資料庫層的設定只對新連線生效
 `memory_update` 的改版舊稿（`memory_revision`）和 `memory_delete` 的刪除紀錄（`memory_trash`）都存在回收桶（`roundtable-archive` 區），
 2026-12-14 起每天凌晨跟舊留言封存一起清掉過期的：改版舊稿預設留 180 天、刪除紀錄留 365 天，一晚最多清 500 筆。
 天數用 `.env` 的 `RT_REVISION_KEEP_DAYS`、`RT_TRASH_KEEP_DAYS` 調，設 `0` 就永久保留；`MSG_ARCHIVE=0` 關掉排程時也不會清。
-Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來。
+Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來；Mem0 後端（`RT_STORE=mem0`）清掉就不保證找得回來，要長留請把天數設 `0`。
 
 ## 換 embedding 模型（不建議）
 

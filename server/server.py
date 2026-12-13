@@ -3691,17 +3691,21 @@ def _archive(m: dict, kind: str, reason: str, me: str) -> str:
           "base_version": _version(m.get("memory")), "sha256": sha}
     row = _st_add(ARCHIVE_UID, me, text, md)
     # 讀回核對：有拿到新編號就只讀那一筆（回收桶越積越多時，每次改刪都整桶撈會線性變慢）；
-    # 後端沒回編號（Mem0 偶爾如此）、用編號讀不到或讀取出錯，才退回整桶比對。
+    # 後端沒回編號（Mem0 偶爾如此）、用編號讀不到、讀取出錯或那筆對不上，才退回整桶比對。
     rid = (row or {}).get("id")
     try:
         got = STORE.get(rid) if rid else None
     except Exception:  # 單筆讀取出錯不算失敗，照舊整桶比對
         got = None
-    cands = [got] if got else _archive_list()
-    for a in cands:
+    def same(a):
         am = a.get("metadata") or {}
-        if (am.get("memory_id") == m["id"] and am.get("type") == kind and am.get("at") == md["at"]
-                and hashlib.sha256((a.get("memory") or "").encode("utf-8")).hexdigest() == sha):
+        return (am.get("memory_id") == m["id"] and am.get("type") == kind and am.get("at") == md["at"]
+                and hashlib.sha256((a.get("memory") or "").encode("utf-8")).hexdigest() == sha)
+
+    if got and got.get("user_id", ARCHIVE_UID) == ARCHIVE_UID and same(got):
+        return got["id"]
+    for a in _archive_list():  # 單筆對不上也再整桶找一次；整桶都沒有才算失敗
+        if same(a):
             return a["id"]
     raise ShownError("存進封存區後讀不回一樣的內容，已停止（原記憶沒有動）")
 
@@ -3979,8 +3983,19 @@ def _archive_old_messages(now=None, limit: int = MSG_ARCHIVE_MAX) -> dict:
 # 回收桶保存期限（2026-12-14）：回收桶（改版舊稿 memory_revision、刪除紀錄 memory_trash）原本只進不出，
 # 越積越多會拖慢 memory_trash／memory_history／memory_restore。每天跟舊留言封存同一個時段，把超過期限的清掉。
 # 天數用環境變數調，設 0＝永久保留（回到改前行為）。Postgres 後端刪除時 rt_history 仍會留一份 DELETE 紀錄（含全文）。
-ARCHIVE_KEEP_DAYS = {"memory_revision": int(os.environ.get("RT_REVISION_KEEP_DAYS", "180") or 0),
-                     "memory_trash": int(os.environ.get("RT_TRASH_KEEP_DAYS", "365") or 0)}
+def _keep_days(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        print(f"[回收桶清理] {name}={raw!r} 不是整數天數，改用預設 {default} 天", flush=True)
+        return default
+
+
+ARCHIVE_KEEP_DAYS = {"memory_revision": _keep_days("RT_REVISION_KEEP_DAYS", 180),
+                     "memory_trash": _keep_days("RT_TRASH_KEEP_DAYS", 365)}
 ARCHIVE_PURGE_MAX = 500     # 一晚最多清幾筆，剩下的隔天再清
 _purge_last: dict = {}
 
@@ -4008,13 +4023,17 @@ def _archive_purge_due(rows: list, now) -> list:
 def _archive_purge(now=None, limit: int = ARCHIVE_PURGE_MAX) -> dict:
     """清一輪：每批 MSG_ARCHIVE_BATCH 筆、最多 limit 筆，批跟批之間放開寫入鎖；出錯就停，隔天再試。"""
     now = now or dt.datetime.now(dt.timezone.utc)
-    gone, err = 0, ""
+    gone, err, tried = 0, "", set()
     while gone < limit and not err:
         with _write_lock:
             due = _archive_purge_due(_archive_list(), now)[: min(MSG_ARCHIVE_BATCH, limit - gone)]
             if not due:
                 break
             for a in due:
+                if a["id"] in tried:  # 刪過還在：後端說成功卻沒刪掉，停下別空轉
+                    err = f"{a.get('id')}：刪除後仍在回收桶"
+                    break
+                tried.add(a["id"])
                 try:
                     _st_delete(a["id"])
                 except Exception as e:
