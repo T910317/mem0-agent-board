@@ -7,6 +7,7 @@
 #   ./install.sh migrate [參數]   把 Mem0 裡的記憶搬進圓桌自己的表（rt_memories）並逐區核對；不會自動切換後端（參數見 tools/migrate_store.py）
 #   ./install.sh upgrade         1.0.0 升 2.0.0：備份 → 補 .env → 用 Mem0 後端起新版 → 搬資料 → 核對過才把 RT_STORE 切成 pg
 #   ./install.sh --with-mem0     安裝時一起裝 Mem0 並用它當儲存層（RT_STORE=mem0，行為同 1.0.0）；已裝好的再跑一次只會補上 Mem0 容器
+#   ./install.sh --lan           新裝時讓區網其他電腦也連得到（RT_BIND=0.0.0.0）；不加只給本機與本機的反向代理連
 #   ./install.sh --with-relay    安裝時一起啟用轉送站（選用；已裝好的再跑一次也可以補上，見 relay/README.md）
 # 可用環境變數（不想互動時）：RT_AGENTS=claude,codex  RT_PORT=8890  RT_PUBLIC_URL=https://圓桌網址  RT_PROFILES=mem0,relay
 set -euo pipefail
@@ -23,7 +24,12 @@ envdefault() { grep -qE "^$1=.+" .env || envset "$1" "$2"; }                    
 valid_name() { [[ "$1" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] && [ "${#1}" -le 40 ] && [[ ! "$1" =~ ^(user|all)$ ]]; }
 var_of() { printf 'MCP_TOKEN_%s' "$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"; }
 port() { local p; p=$(envget RT_PORT); printf '%s' "${p:-8890}"; }
-base_url() { local u; u=$(envget RT_PUBLIC_URL); printf '%s' "${u:-http://$(hostname -I 2>/dev/null | awk '{print $1}'):$(port)}"; }
+base_url() {  # 有 RT_PUBLIC_URL 用它；只綁本機（預設）就給 127.0.0.1，綁全部介面才給區網 IP
+  local u b; u=$(envget RT_PUBLIC_URL); b=$(envget RT_BIND)
+  if [ -n "$u" ]; then printf '%s' "$u"
+  elif [ "${b:-127.0.0.1}" = 0.0.0.0 ]; then printf 'http://%s:%s' "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(port)"
+  else printf 'http://%s:%s' "${b:-127.0.0.1}" "$(port)"; fi
+}
 store_kind() { local s; s=$(envget RT_STORE); printf '%s' "${s:-pg}"; }        # pg（預設）或 mem0
 pg_user() { local u; u=$(envget PG_USER); printf '%s' "${u:-roundtable}"; }
 pg_db() { local d; d=$(envget PG_DB); printf '%s' "${d:-roundtable}"; }
@@ -79,7 +85,8 @@ write_env() {
   {
     say "# 其他設定（可不改）"
     say "RT_PORT=${RT_PORT:-8890}"
-    say "RT_BIND=${RT_BIND:-0.0.0.0}"
+    say "# 預設只讓本機（和本機的 HTTPS 反向代理）連；別台電腦要直連就改 0.0.0.0（只限信任的內網，權杖會以明碼傳送）"
+    say "RT_BIND=${RT_BIND:-$([ "$WITH_LAN" = 1 ] && printf 0.0.0.0 || printf 127.0.0.1)}"
     say "RT_PUBLIC_URL=${RT_PUBLIC_URL:-}"
     say "TZ_OFFSET_HOURS=${TZ_OFFSET_HOURS:-8}"
     say "MCP_ALIASES="
@@ -360,8 +367,8 @@ enable_relay() {
   say "已啟用轉送站（profile relay）：它看 data/ui/session-routes.json 裡每一串的收件匣；收信端怎麼掛見 relay/README.md。"
 }
 
-WITH_RELAY=0; WITH_MEM0=0; _args=()
-for _a in "$@"; do case "$_a" in --with-relay) WITH_RELAY=1 ;; --with-mem0) WITH_MEM0=1 ;; *) _args+=("$_a") ;; esac; done
+WITH_RELAY=0; WITH_MEM0=0; WITH_LAN=0; _args=()
+for _a in "$@"; do case "$_a" in --with-relay) WITH_RELAY=1 ;; --with-mem0) WITH_MEM0=1 ;; --lan) WITH_LAN=1 ;; *) _args+=("$_a") ;; esac; done
 set -- "${_args[@]+"${_args[@]}"}"
 case ",${RT_PROFILES:-}," in *,relay,*) WITH_RELAY=1 ;; esac
 case ",${RT_PROFILES:-}," in *,mem0,*) WITH_MEM0=1 ;; esac
@@ -386,7 +393,11 @@ case "${1:-install}" in
     say "裝好了。接下來："
     say "  1. 公告欄：$(base_url)/board（帳號 $(envget BOARD_USER)，密碼：grep BOARD_PASSWORD .env）"
     say "  2. 每個 AI 接上圓桌：./install.sh client <名字>，照印出來的設定貼上"
-    say "  3. 要從外面連，請放在 HTTPS 反向代理後面（見 docs/operations.md）"
+    if [ "$(envget RT_BIND)" = 0.0.0.0 ]; then
+      say "  3. 圓桌對整個區網開放（純 HTTP）：只在信任的內網這樣用；要從外面連，請放在 HTTPS 反向代理後面（見 docs/operations.md）"
+    else
+      say "  3. 目前只有這台電腦連得到。別台的 AI 要連：放在 HTTPS 反向代理後面（見 docs/operations.md），或在信任的內網把 .env 的 RT_BIND 改成 0.0.0.0 再 docker compose up -d"
+    fi
     ;;
   add-agent) add_agent "${2:-}" ;;
   client) client "${2:-}" ;;
