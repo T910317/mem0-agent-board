@@ -2006,7 +2006,7 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 # 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
@@ -2015,7 +2015,7 @@ _bulletin_cache_lock = threading.Lock()
 # - 不收：C*（控制、格式、私用、未指派）、M*（附加符號、變體選擇字元）、韓文填充字、點字空白、框線與方塊字元、修飾字母區
 # 橫幅的框字元「」〔〕由伺服器專用：發布內容裡所有括號、引號類字元（Ps/Pi/Pe/Pf）一律換成半形 ( )，沒辦法提早結束框、偽造署名。
 import unicodedata as _unicodedata
-_BULLETIN_DROP = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x17B4, 0x17B5}
+_BULLETIN_DROP = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x17B4, 0x17B5, 0x1D159, 0x13441, 0x13442, 0x303F}  # 填充字、看起來是空白的符號
 
 
 def _bulletin_char(c: str) -> str:
@@ -2299,7 +2299,12 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
             if not (old.get("metadata") or {}).get("cleared_by"):  # 先解除舊的（讀回確認），再發新的：名額永遠不會超過
                 _bulletin_clear(actor, old["id"], "由新公告取代", _locked=True)
         text = f"[公告] {title}" + (f"\n{body}" if body else "")
-        row = _st_add(OPS_UID, base if actor != "user" else "user", text, md)
+        try:
+            row = _st_add(OPS_UID, base if actor != "user" else "user", text, md)
+        except Exception as e:
+            if old is not None:
+                raise ShownError(f"舊公告 {str(old['id'])[:8]} 已解除，但新公告沒寫進去（{type(e).__name__}），請重新發一則（不用再帶 replaces）")
+            raise
         _bulletin_invalidate()
         new_id = (row or {}).get("id")
         warn = ""
