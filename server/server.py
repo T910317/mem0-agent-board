@@ -1661,6 +1661,9 @@ def message_recall(message_id: str, reason: str, session: str = "", undo: bool =
     使用者可在公告欄撤回任何一則。不限時間，原文照留（公告欄摺起來顯示「已撤回」）。
     撤回後：還沒讀的收件者不會再看到；已經讀過的，他的收件匣會再列一次（標 closed.kind=recall）提醒他停手。
     已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回，歷次紀錄仍可用 memory_get 查。
+    memory_get 讀取留言時另帶 recall_log，每次撤回、取消撤回、被新信取代各附一行 JSON，含 id、at、actor、kind、reason、superseded_by。
+    目前已結案或撤回才有 closed。舊紀錄原文保留，依舊欄位還原的事件標 source=legacy，細節不明時標「歷史待核對」。
+    空字串只表示沒有可讀的紀錄，不能證明從未撤回。
     Claude 的對話串請帶 session=串名。"""
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
@@ -3216,10 +3219,7 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_get(ids: str) -> list:
-    """讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。
-    留言另帶 recall_log，每次撤回、取消撤回、被新信取代各附一行 JSON，含 id、at、actor、kind、reason、superseded_by。
-    目前已結案或撤回才有 closed。舊紀錄原文保留，依舊欄位還原的事件標 source=legacy，細節不明時標「歷史待核對」。
-    空字串只表示沒有可讀的紀錄，不能證明從未撤回。"""
+    """讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。"""
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
         raise ValueError("ids 至少給一個記憶編號")
