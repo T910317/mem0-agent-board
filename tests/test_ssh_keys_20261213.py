@@ -526,3 +526,10 @@ def test_rsa4096_pub_in_fingerprint_field_ok(db):
     line = "ssh-rsa " + base64.b64encode(blob).decode() + " me@host"
     assert len(line) > 600
     assert _as("codex", server.ssh_key_report, fingerprint=line, hosts="r740")["action"] == "added"
+
+
+def test_ipv6_compressed_edges_not_secret():
+    import ssh_keys as k
+    for ip in ("2001:db8:1234:5678:9abc:def0:1234::", "::ffff:10.0.0.1", "::1"):
+        assert not k.secretish(ip), ip
+        assert not k.secretish("主機在 " + ip + " 那台"), ip

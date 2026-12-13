@@ -148,12 +148,14 @@ def _drop_ips(text: str) -> str:
     def sub(m):
         if ":" not in m.group(0) and "." not in m.group(0):
             return m.group(0)
-        t = m.group(0).strip(".:")
-        try:
-            ipaddress.ip_address(t)
-            return " "
-        except ValueError:
-            return m.group(0)
+        raw = m.group(0)
+        for t in (raw, raw.rstrip("."), raw.strip(".:")):  # 先試原樣：IPv6 開頭/結尾的 :: 不能先剝掉
+            try:
+                ipaddress.ip_address(t)
+                return " "
+            except ValueError:
+                continue
+        return raw
     return _IP_LIKE.sub(sub, text)
 
 
