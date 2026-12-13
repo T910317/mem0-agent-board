@@ -1294,7 +1294,7 @@ let h=(j.red||[]).map(r=>'<div class="mgred">⚠ '+E(r)+'</div>').join('');
 h+='<div class="mgt"><div><b>'+(+j.total||0)+'</b><span>目前共幾筆</span></div><div><b>+'+((+wk.decision||0)+(+wk.note||0))+'</b><span>本週新增（刪 '+(+wk.deleted||0)+'）</span></div>'
 +'<div><b>'+Math.round((+j.dup_ratio||0)*100)+'%</b><span>一字不差的重複（'+(+j.dup_count||0)+' 筆）</span></div><div><b>'+Math.round((+j.cold_ratio||0)*100)+'%</b><span>在 30 天沒動的冷專案裡</span></div>'
 +'<div><b>'+(mode.mode==='auto'?'自動':'演練')+'</b><span>自動整理模式'+(last.run?'・上輪 '+E(last.run)+' 丟 '+(+last.auto||0)+'、給你看 '+(+last.human||0):'・還沒跑過')+'</span></div>'
-+'<div><b>'+(+cu.user_restored||0)+'/'+(+cu.auto_deleted||0)+'</b><span>自動丟掉後被你救回</span></div></div>';
++'<div><b>'+(+cu.user_restored||0)+'/'+(+cu.auto_deleted||0)+'</b><span>自動丟掉後被你救回</span></div>'+(j.quiz&&j.quiz.enabled?'<div><b>'+(+j.quiz.confirmed||0)+'/'+(+j.quiz.eligible||0)+'</b><span>關於你的記憶已確認（更正 '+(+j.quiz.corrected||0)+'）</span></div>':'')+'</div>';
 h+='<div class="mgc"><h3>每週新增與刪除</h3>'+chart(cur)+'<div class="lg"><span><i style="background:'+C.decision+'"></i>決策</span><span><i style="background:'+C.note+'"></i>筆記</span><span><i style="background:'+C.deleted+'"></i>刪除（進回收桶）</span></div></div>';
 const lb=j.labels||{},ln=j.label_names||{},lt=Object.values(lb).reduce((a,b)=>a+(+b||0),0)||1;
 h+='<div class="mgc"><h3>可信度分布</h3><div class="mgbar">'+Object.keys(lb).map(k=>'<span style="width:'+(lb[k]/lt*100)+'%;background:'+(L[k]||'#888')+'" title="'+E((ln[k]||k)+'：'+lb[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+Object.keys(lb).map(k=>'<span><i style="background:'+(L[k]||'#888')+'"></i>'+E(ln[k]||k)+' '+lb[k]+'</span>').join('')+'</div><p class="mgnote">鎖定的自動整理永遠不碰；自稱定案的只會送你看。</p></div>';
@@ -1327,4 +1327,26 @@ try{const r=await fetch('/board/api/memory/restore',{method:'POST',headers:{'Con
 if(!r.ok)throw new Error(j.error||r.status);bt.textContent='已還原 ✓'}catch(e){bt.disabled=false;bt.textContent='還原失敗：'+String(e.message||e).slice(0,60)}});card.append(d)}}
 const start=()=>{load();const p=document.getElementById('rvPanel');if(p)new MutationObserver(addButtons).observe(p,{childList:true,subtree:true})};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})();</script>
+<!-- 3.0 本人記憶抽問：每天 1～2 題「這筆還對嗎？」 --><style id="qz">
+#rtQuiz{border:1px solid var(--bd);background:var(--card);border-radius:10px;padding:10px 14px;margin:0 0 12px}
+#rtQuiz h2{font-size:15px;margin:0 0 6px}#rtQuiz .qi{border-top:1px solid var(--bd);padding:8px 0}#rtQuiz .qi:first-of-type{border-top:0}
+#rtQuiz .qt{white-space:pre-wrap;overflow-wrap:anywhere}#rtQuiz .qm{font-size:12.5px;color:var(--mut);margin:2px 0 6px}
+#rtQuiz .qb{display:flex;flex-wrap:wrap;gap:6px}#rtQuiz textarea{width:100%;min-height:54px;margin-top:6px;font:inherit}
+#rtQuiz .qd{color:var(--ok);font-size:13.5px}#rtQuiz .qe{color:var(--bad);font-size:13px}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DONE={yes:'✓ 已確認',fix:'✓ 已記下更正',skip:'— 跳過，30 天內不再問'};
+function box(){let b=document.getElementById('rtQuiz');if(b)return b;const h=document.querySelector('.memory-heading');if(!h)return null;b=document.createElement('section');b.id='rtQuiz';b.hidden=true;b.setAttribute('aria-labelledby','qzT');h.after(b);return b}
+async function send(id,verdict,text,row){const err=row.querySelector('.qe');err.textContent='';row.querySelectorAll('button').forEach(x=>x.disabled=true);
+try{const r=await fetch('/board/api/experience/quiz/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,verdict,text})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);row.querySelector('.qb').outerHTML='<div class="qd">'+E(DONE[verdict])+'</div>';const t=row.querySelector('textarea');if(t)t.remove()}
+catch(e){err.textContent='沒存成：'+String(e.message||e).slice(0,80);row.querySelectorAll('button').forEach(x=>x.disabled=false)}}
+function render(j){const b=box();if(!b)return;const items=(j&&j.items)||[];if(!items.length){b.hidden=true;return}b.hidden=false;
+b.innerHTML='<h2 id="qzT">今天問你 '+items.length+' 題：這筆關於你的記憶還對嗎？</h2>'+items.map(it=>'<div class="qi" data-id="'+E(it.id)+'"><div class="qt">'+E(it.text)+'</div><div class="qm">'+E([it.category,it.when,it.confidence].filter(Boolean).join('・'))+'</div>'
++(it.done?'<div class="qd">'+E(DONE[it.done]||'已回答')+'</div>':'<div class="qb"><button class="btn" type="button" data-v="yes">對</button><button class="btn ghost" type="button" data-v="fix">不對，改成…</button><button class="btn ghost" type="button" data-v="skip">跳過</button></div>')+'<div class="qe" role="status"></div></div>').join('');
+b.querySelectorAll('.qi').forEach(row=>row.addEventListener('click',ev=>{const bt=ev.target.closest('button[data-v]');if(!bt)return;const v=bt.dataset.v,id=row.dataset.id;
+if(v!=='fix')return send(id,v,'',row);let t=row.querySelector('textarea');if(!t){t=document.createElement('textarea');t.placeholder='哪裡不對？寫正確的版本';row.querySelector('.qb').after(t);t.focus();bt.textContent='送出更正';return}
+if(!t.value.trim()){t.focus();return}send(id,'fix',t.value,row)}))}
+async function load(){try{const r=await fetch('/board/api/experience/quiz',{cache:'no-store',headers:{Accept:'application/json'}});if(!r.ok)return;render(await r.json())}catch(e){}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',load);else load()})();</script>
 </body></html>

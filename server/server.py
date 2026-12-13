@@ -5627,6 +5627,126 @@ def _experience_footnote_undo(token: str) -> dict:
     return {"id": u["id"], "feet": _foot_split(u["old"])[1]}
 
 
+# ---- 本人記憶抽問：記憶頁每天問 1～2 題「這筆還對嗎？」----
+# 只挑「一般」類、不是偏好的；敏感、高度敏感、偏好一律不抽。答案一律寫成使用者補充（只有伺服器能寫），AI 冒充不了。
+QUIZ_PER_DAY = int(os.environ.get("QUIZ_PER_DAY", "2"))   # 設 0 關掉
+QUIZ_SKIP_DAYS = 30        # 按「跳過」後幾天內不再問
+QUIZ_RECHECK_DAYS = 180    # 確認過的，過這麼久才可能再問
+QUIZ_CONF_ORDER = {"摘要待核查": 0, "自述": 1, "計畫": 2, "查證": 3}
+QUIZ_MARK = "（抽問）"
+_quiz_lock = threading.Lock()
+
+
+def _quiz_state() -> dict:
+    try:
+        with open(os.path.join(REVIEW_DIR, "quiz-state.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _quiz_save(d: dict) -> None:
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    p = os.path.join(REVIEW_DIR, "quiz-state.json")
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+
+
+def _quiz_eligible(r: dict) -> bool:
+    return (r.get("sensitivity") == "一般" and r.get("record_kind") != "preference"
+            and "偏好" not in str(r.get("category") or ""))
+
+
+def _quiz_last_check(r: dict) -> str:
+    """最近一次抽問確認或更正的日期（從使用者補充讀，抽問寫的才算）。"""
+    days = [x[:10] for x in _foot_split(r.get("content") or "")[1] if QUIZ_MARK in x]
+    return max(days) if days else ""
+
+
+def _quiz_pick(today: dt.date | None = None) -> dict:
+    """今天的題目：同一天固定同幾題；已答的標 done。挑選順序：有矛盾 > 信心低 > 沒補充過 > 最久沒人確認。"""
+    today = today or dt.datetime.now(LOCAL_TZ).date()
+    key = today.isoformat()
+    if QUIZ_PER_DAY <= 0:
+        return {"date": key, "items": [], "enabled": False}
+    with _quiz_lock:
+        st = _quiz_state()
+        rows = {r["record_id"]: r for r in _exp_rows() if _quiz_eligible(r)}
+        day = st.get("days", {}).get(key)
+        if day is None:
+            skip = st.get("skip", {})
+            recheck = (today - dt.timedelta(days=QUIZ_RECHECK_DAYS)).isoformat()
+
+            def ok(r):
+                last = _quiz_last_check(r)
+                return (skip.get(r["record_id"], "") <= key) and (not last or last < recheck)
+
+            def rank(r):
+                feet = _foot_split(r.get("content") or "")[1]
+                return (0 if r.get("unresolved_conflict") else 1, QUIZ_CONF_ORDER.get(r.get("confidence"), 9),
+                        len(feet), _quiz_last_check(r), str(r.get("reported_at") or r.get("sort_date") or ""), r["record_id"])
+            pool = sorted((r for r in rows.values() if ok(r)), key=rank)
+            day = {"ids": [r["record_id"] for r in pool[:QUIZ_PER_DAY]], "done": {}}
+            st.setdefault("days", {})[key] = day
+            st["days"] = {k: v for k, v in st["days"].items() if k >= (today - dt.timedelta(days=60)).isoformat()}
+            _quiz_save(st)
+    items = []
+    for rid in day["ids"]:
+        r = rows.get(rid)
+        if r is None:
+            continue
+        items.append({"id": rid, "text": _foot_split(r.get("content") or "")[0], "category": r.get("category") or "",
+                      "when": r.get("when") or "", "confidence": r.get("confidence") or "",
+                      "done": day["done"].get(rid, "")})
+    return {"date": key, "items": items, "enabled": True}
+
+
+def _quiz_answer(record_id: str, verdict: str, text: str = "") -> dict:
+    """使用者在記憶頁回答：yes＝確認、fix＝更正（text 必填）、skip＝30 天內不再問。只能答今天的題目。"""
+    today = dt.datetime.now(LOCAL_TZ).date()
+    key = today.isoformat()
+    day = _quiz_state().get("days", {}).get(key) or {}
+    if record_id not in (day.get("ids") or []):
+        raise ValueError("這題不是今天的題目，請重新整理")
+    if verdict == "yes":
+        out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
+    elif verdict == "fix":
+        note = " ".join((text or "").split())
+        if not note:
+            raise ValueError("更正要寫哪裡不對")
+        out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
+    elif verdict == "skip":
+        out = {"id": record_id}
+    else:
+        raise ValueError("回答只能是 yes、fix、skip")
+    with _quiz_lock:
+        st = _quiz_state()
+        d = st.setdefault("days", {}).setdefault(key, {"ids": day.get("ids") or [], "done": {}})
+        d.setdefault("done", {})[record_id] = verdict
+        if verdict == "skip":
+            st.setdefault("skip", {})[record_id] = (today + dt.timedelta(days=QUIZ_SKIP_DAYS)).isoformat()
+        _quiz_save(st)
+    return {**out, "verdict": verdict}
+
+
+def _quiz_summary() -> dict:
+    """給成長報表：一般類幾筆、抽問確認過幾筆、更正過幾筆、今天還有幾題沒答（只有數字，不帶內容）。"""
+    try:
+        rows = [r for r in _exp_rows() if _quiz_eligible(r)]
+    except Exception:
+        return {"enabled": False}
+    conf = fix = 0
+    for r in rows:
+        feet = [x for x in _foot_split(r.get("content") or "")[1] if QUIZ_MARK in x]
+        conf += any("確認無誤" in x for x in feet)
+        fix += any("更正" in x for x in feet)
+    day = _quiz_state().get("days", {}).get(dt.datetime.now(LOCAL_TZ).date().isoformat()) or {}
+    left = len([i for i in day.get("ids") or [] if i not in (day.get("done") or {})]) if day else None
+    return {"enabled": QUIZ_PER_DAY > 0, "eligible": len(rows), "confirmed": conf, "corrected": fix, "today_left": left}
+
+
 def _import_record(rid: str, tab: dict, group: dict, item: dict, body: str, own_words: bool) -> dict:
     """匯入審核的一條草稿 → 經歷區一筆。分類、敏感度、時間照清單寫的；沒寫就用分組名稱和「一般」。"""
     sens = str(item.get("sensitivity") or ("敏感" if group.get("sensitive") else "一般"))
@@ -6093,6 +6213,7 @@ def _curate_stats(weeks=12) -> dict:
     items = _list_all()
     data = _cur.stats(items, _archive_list(), weeks=weeks, tz=LOCAL_TZ, archive_cap=cap)
     data["ops"] = _cur.ops_stats(items)
+    data["quiz"] = _quiz_summary()
     data.update({"enabled": True, "mode": _curate_mode(), "last_run": _curate_last()})
     return data
 
@@ -6754,6 +6875,24 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path == "/board/api/experience":
             return await JSONResponse(await run_in_threadpool(_as_user, _experience_browse),
                                       headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/experience/quiz":  # 本人記憶抽問：今天的題目
+            return await JSONResponse(await run_in_threadpool(_quiz_pick),
+                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path == "/board/api/experience/quiz/answer":
+            if not request.headers.get("origin"):  # 回答會寫補充：一定要是公告欄頁面自己送的
+                return await Response("bad origin", status_code=403)(scope, receive, send)
+            body = await request.body()
+            if len(body) > 16384:
+                return await Response("too large", status_code=413)(scope, receive, send)
+            try:
+                form = json.loads(body.decode("utf-8") or "{}")
+                if not isinstance(form, dict):
+                    raise ValueError("格式不對")
+                result = await run_in_threadpool(_quiz_answer, str(form.get("id") or ""), str(form.get("verdict") or ""),
+                                                 str(form.get("text") or ""))
+            except Exception as e:
+                return await JSONResponse({"error": str(e)[:300] if _shown(e) else "回答沒存成"}, status_code=400)(scope, receive, send)
+            return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path.startswith("/board/api/experience/") and path.endswith(("/footnote", "/footnote/undo")):
             if not request.headers.get("origin"):  # 補充會改經歷區：一定要是公告欄頁面自己送的
                 return await Response("bad origin", status_code=403)(scope, receive, send)
