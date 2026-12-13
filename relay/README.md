@@ -164,7 +164,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 **用 compose 起（跟轉送站同一台）**
 
 1. 圓桌 `.env` 開身分：`MCP_TOKEN_CODEX_PVE`、`MCP_TOKEN_GEMINI_PVE`（名字 `codex`／`gemini` 開頭），重啟 roundtable；
-   把它們加進轉送站的 `RELAY_EXTRA_TOKENS`，也寫進 `GOLDFISH_TOKENS=codex-pve=…,gemini-pve=…`。
+   把它們加進轉送站的 `RELAY_EXTRA_TOKENS`，`codex-*` 的寫進 `GOLDFISH_TOKENS=codex-pve=…`（`gemini-*` 的另外放，見下面 Gemini 那段）。
 2. `mkdir -p data/goldfish-codex && sudo chown 10001 data/goldfish-codex`（容器用 uid 10001 跑）。
 3. 登入 Codex 一次（月費帳號，不用 API 金鑰；沒有螢幕也行，畫面會給網址和代碼，用手機打開輸入）：
    `docker compose --profile goldfish run --rm goldfish codex login --device-auth`
@@ -173,8 +173,20 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 `data/goldfish-codex` 只放 Codex 登入資料，**不要**在裡面的 `config.toml` 設圓桌 MCP，不然金魚就不是金魚了。
 
 **Gemini**：映像裡只裝了 Codex。Antigravity CLI（`agy`）在 Linux 無頭機器的安裝與登入，照 Google 官方文件做（帳號登入在無頭機器是「開網址、貼代碼」），
-不改 agy 程式、不把它的登入資料拿給別的程式。裝好後設 `GOLDFISH_ENGINE_GEMINI`（例如 `agy -p {prompt}`，視版本加 `--model`），
-或把金魚審查員改跑在已經有 agy 的機器上。沒有 agy 時寄給 `gemini-*` 的信會回「審查失敗：引擎起不來」，不會默默吞掉。
+不改 agy 程式、不把它的登入資料拿給別的程式。沒有 agy 時寄給 `gemini-*` 的信會回「審查失敗：引擎起不來」，不會默默吞掉。
+
+**一個金魚審查員只管一種引擎（0.4.0 起）**：引擎跟跑腿用同一個帳號、同一個容器，沙盒再嚴也讀得到同一個家目錄。Codex 有自己的唯讀沙盒；
+Gemini 的 `agy --sandbox` 只限制它跑的終端機指令，而且系統沒有沙盒可用時不會生效。兩種放一起，被送審內容帶歪的 Gemini 就讀得到 Codex 的登入資料。
+所以 Gemini 另外跑一個容器（compose 的 `goldfish-gemini` 服務，沒有掛 `/codex-home`）：
+
+1. `.env` 設 `GOLDFISH_GEMINI_TOKENS=gemini-pve=…`（不要再寫進 `GOLDFISH_TOKENS`）。
+2. `mkdir -p data/goldfish-gemini && sudo chown 10001 data/goldfish-gemini`，然後進容器照官方文件裝 agy 並登入一次：
+   `docker compose --profile goldfish-gemini run --rm goldfish-gemini bash`（家目錄掛在 `data/goldfish-gemini`，重建不會掉）。
+3. `docker compose --profile relay --profile goldfish-gemini up -d --build`。
+
+指令預設 `agy --sandbox -p {prompt}`，要改用 `GOLDFISH_ENGINE_GEMINI`（視版本加 `--model`；建議保留 `--sandbox`）。
+同一個審查員的身分清單裡有兩種引擎時，它只服務一種（有 codex 就是 codex），另一種的信回「審查失敗」並說明要分開。
+直接跑在自己電腦上、本來就共用同一個帳號的情況，可以設 `GOLDFISH_ALLOW_SHARED_LOGIN=1` 表示接受這個風險。
 
 另一台電腦上原本的最後一哩（管 Claude 串的那個）要改成帶 `only=claude`，不然它會先把無頭身分的信領走。
 
@@ -187,7 +199,8 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `RT_URL` | 圓桌 MCP 網址（必填，跑腿回信、讀 `mem:` 用） |
 | `GOLDFISH_TOKENS` | `身分=權杖,身分=權杖`（必填）。只管這幾個身分 |
 | `ENGINE_CODEX`／`ENGINE_GEMINI` | 引擎指令。`{prompt}` 換成包裹（一個參數），`{out}` 換成回答檔；兩個都沒有就從 stdin 給包裹、讀 stdout。預設 `codex exec --skip-git-repo-check --sandbox read-only --ephemeral -o {out} -`、`agy -p {prompt}`。身分名第一段決定用哪個（`codex-pve` → `ENGINE_CODEX`） |
-| `GOLDFISH_REF_HOSTS` | `ref` 網址只抓這些網站，預設 GitHub 三個網域 |
+| `GOLDFISH_ALLOW_SHARED_LOGIN` | 設 `1` 才讓同一個審查員同時服務兩種以上引擎（預設只服務一種，理由見上面） |
+| `GOLDFISH_REF_HOSTS` | `ref` 網址只抓這些網站，預設 GitHub 三個網域；轉址也只跟到這些網站（和 `*.githubusercontent.com`），換主機不帶 `GITHUB_TOKEN` |
 | `GOLDFISH_REF_MAX_BYTES` | 每份材料最多抓幾位元組，預設 60000 |
 | `GITHUB_TOKEN` | 選填，讀私人倉庫的材料用（只給跑腿，不給金魚） |
 | `GOLDFISH_PASS_ENV` | 額外要傳給金魚的環境變數名稱（預設只傳 PATH、HOME、CODEX_HOME 等，權杖一律不傳） |

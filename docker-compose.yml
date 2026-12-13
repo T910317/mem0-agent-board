@@ -88,6 +88,12 @@ services:
       args:
         RT_COMMIT: ${RT_COMMIT:-unknown}   # ./install.sh 會帶 git 的提交編號；帶權杖的 /health 回 commit
     restart: unless-stopped
+    # 程式本身用沒有特權的帳號跑（entrypoint.sh 啟動時降權）。只留啟動時改資料夾擁有者、降權要用的幾項能力，
+    # 降權之後這些能力就沒了，也不能再用 setuid 程式拿回權限。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     env_file: .env
     environment:
       RT_STORE: ${RT_STORE:-pg}
@@ -130,6 +136,12 @@ services:
     build: ./relay
     profiles: ["relay"]
     restart: unless-stopped
+    # 程式本身用沒有特權的帳號跑（entrypoint.sh 啟動時降權）。只留啟動時改資料夾擁有者、降權要用的幾項能力，
+    # 降權之後這些能力就沒了，也不能再用 setuid 程式拿回權限。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     environment:
       RT_URL: http://roundtable:8890/mcp
       RT_TOKEN: ${RELAY_RT_TOKEN:-}
@@ -164,6 +176,8 @@ services:
     #   2. 登入一次 Codex（月費帳號）：docker compose --profile goldfish run --rm goldfish codex login --device-auth
     #   3. docker compose --profile relay --profile goldfish up -d --build
     # ./data/goldfish-codex 只放 Codex 登入資料，不要在裡面的 config.toml 設圓桌 MCP。說明見 relay/README.md「金魚審查員」。
+    # 這個服務只管 Codex：一個金魚審查員只管一種引擎。GOLDFISH_TOKENS 裡若還有 gemini-* 身分，那些信會回「審查失敗」，
+    # 請改放到下面的 goldfish-gemini（GOLDFISH_GEMINI_TOKENS）。
     build:
       context: ./relay
       dockerfile: Dockerfile.goldfish
@@ -176,6 +190,31 @@ services:
       GOLDFISH_TOKENS: ${GOLDFISH_TOKENS:-}
       GOLDFISH_MAX_PARALLEL: ${GOLDFISH_MAX_PARALLEL:-2}
       GOLDFISH_TIMEOUT: ${GOLDFISH_TIMEOUT:-1800}
-      ENGINE_GEMINI: ${GOLDFISH_ENGINE_GEMINI:-}
     volumes:
       - ./data/goldfish-codex:/codex-home
+
+  goldfish-gemini:
+    # Gemini 的金魚審查員（選用）：跟上面的 Codex 審查員分開一個容器，彼此看不到對方的登入資料。
+    # Gemini 引擎（agy）的沙盒只管它跑的終端機指令，而且系統沒有沙盒可用時不會生效，所以用容器把它跟 Codex 的登入隔開。要用：
+    #   1. .env 設 GOLDFISH_GEMINI_TOKENS=gemini-pve=權杖（身分一樣要先在圓桌開好，並加進 RELAY_EXTRA_TOKENS）
+    #   2. 照 Google 官方文件把 Antigravity CLI（agy）裝進這個容器的家目錄並登入一次（家目錄掛在 ./data/goldfish-gemini，重建不會掉）：
+    #        docker compose --profile goldfish-gemini run --rm goldfish-gemini bash
+    #   3. docker compose --profile relay --profile goldfish-gemini up -d --build
+    # 這個容器沒有掛 /codex-home；agy 不在 PATH 上就用 GOLDFISH_ENGINE_GEMINI 寫完整指令（預設 agy --sandbox -p {prompt}）。
+    build:
+      context: ./relay
+      dockerfile: Dockerfile.goldfish
+    profiles: ["goldfish-gemini"]
+    restart: unless-stopped
+    environment:
+      RELAY_URL: http://relay:8891
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
+      RT_URL: http://roundtable:8890/mcp
+      GOLDFISH_TOKENS: ${GOLDFISH_GEMINI_TOKENS:-}
+      GOLDFISH_MAX_PARALLEL: ${GOLDFISH_MAX_PARALLEL:-2}
+      GOLDFISH_TIMEOUT: ${GOLDFISH_TIMEOUT:-1800}
+      ENGINE_GEMINI: ${GOLDFISH_ENGINE_GEMINI:-}
+      HOME: /home/goldfish
+      CODEX_HOME: /nonexistent
+    volumes:
+      - ./data/goldfish-gemini:/home/goldfish

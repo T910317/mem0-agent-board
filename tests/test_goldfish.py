@@ -66,7 +66,8 @@ fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
 os.environ["RELAY_TOKEN"] = "relay-secret"  # 確認不會傳給金魚
 env = {"RELAY_URL": url, "RELAY_TOKEN": "relay-secret", "RT_URL": "http://fake/mcp",
        "GOLDFISH_TOKENS": "codex-pve=tok-codex,gemini-pve=tok-gem", "WAIT_SECONDS": "0.3",
-       "ENGINE_CODEX": f"{fake} --stdin -o {{out}}", "ENGINE_GEMINI": f"{fake} -p {{prompt}}"}
+       "ENGINE_CODEX": f"{fake} --stdin -o {{out}}", "ENGINE_GEMINI": f"{fake} -p {{prompt}}",
+       "GOLDFISH_ALLOW_SHARED_LOGIN": "1"}  # 這一段測兩種引擎都跑；預設只服務一種，見最後面
 cfg = G.Config(env)
 check("設定齊全沒有問題", cfg.problems() == [])
 check("缺東西會講", len(G.Config({}).problems()) == 4)
@@ -190,6 +191,46 @@ check("解析待改與已修好", G.parse_lists("判定：退回\n理由：x\n�
       == (["補說明", "改訊息"], [1, 3]))
 
 srv.shutdown()
+
+# 一個金魚審查員只管一種引擎（12/13 資安審查：gemini 引擎沒有隔離，讀得到同一個容器裡 Codex 的登入資料）
+check("gemini 預設指令帶 --sandbox", "--sandbox" in G.DEFAULT_ENGINES["gemini"].split())
+env_two = {k: v for k, v in env.items() if k != "GOLDFISH_ALLOW_SHARED_LOGIN"}
+cfg_two = G.Config(env_two)
+check("兩種引擎放一起：預設只服務 codex", cfg_two.primary == "codex" and cfg_two.blocked == {"gemini"})
+before = len(list(calls.iterdir()))
+code_b, ans_b = G.Runner(cfg_two).run_goldfish("gemini-pve", "x")
+check("被擋的引擎不會被啟動，回覆講原因和做法", code_b == 126 and len(list(calls.iterdir())) == before
+      and "goldfish-gemini" in ans_b and "GOLDFISH_ALLOW_SHARED_LOGIN" in ans_b)
+code_c, _ = G.Runner(cfg_two).run_goldfish("codex-pve", "x")
+check("同一個審查員的 codex 照常跑", code_c == 0 and len(list(calls.iterdir())) == before + 1)
+cfg_gem = G.Config(dict(env_two, GOLDFISH_TOKENS="gemini-pve=tok-gem"))
+check("只有 gemini 身分的審查員就服務 gemini", cfg_gem.primary == "gemini" and not cfg_gem.blocked
+      and G.Runner(cfg_gem).run_goldfish("gemini-pve", "x")[0] == 0)
+check("明講接受風險才兩種一起", not cfg.blocked)
+
+# 抓材料的轉址：只跟到允許的網站、換主機不帶權杖
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+sr = G._SafeRedirect(("github.com", "raw.githubusercontent.com"))
+req0 = urllib.request.Request("https://github.com/a/b/pull/1.diff", headers={"Authorization": "Bearer tok-gh", "User-Agent": "x"})
+
+
+def redirect_to(target):
+    try:
+        return sr.redirect_request(req0, None, 302, "Found", {}, target)
+    except urllib.error.HTTPError:
+        return "refused"
+
+
+same = redirect_to("https://github.com/a/b/pull/1.patch")
+other = redirect_to("https://patch-diff.githubusercontent.com/raw/a/b/pull/1.diff")
+check("同一台主機的轉址照帶權杖", same != "refused" and same.get_header("Authorization") == "Bearer tok-gh")
+check("轉到 GitHub 放檔案的主機：跟過去但不帶權杖", other != "refused" and other.get_header("Authorization") is None
+      and other.get_header("User-agent") == "x")
+check("轉到清單外、內網、非 https、怪連接埠：不跟", all(redirect_to(u) == "refused" for u in (
+    "https://evil.example.com/x", "http://github.com/x", "https://169.254.169.254/latest/meta-data",
+    "https://github.com:8443/x", "https://githubusercontent.com.evil.example/x")))
+
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)

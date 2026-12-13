@@ -121,7 +121,7 @@ docker compose exec -T postgres pg_dumpall -U roundtable | gzip > pg-$(date +%Y%
 sudo tar -czf files-$(date +%Y%m%d).tgz .env data/ui data/uploads data/board-auth data/mem0-history data/skills data/reviews
 ```
 
-（`data/board-auth` 只有 root 讀得到，所以要 `sudo`；清單裡沒有的資料夾拿掉就好。）可以把上面兩行放進 root 的 crontab 每天跑。備份檔裡有密碼和權杖，請放在安全的地方。
+（`data/board-auth` 只有容器裡跑伺服器的帳號（uid 10001；舊版是 root）讀得到，所以要 `sudo`；清單裡沒有的資料夾拿掉就好。）可以把上面兩行放進 root 的 crontab 每天跑。備份檔裡有密碼和權杖，請放在安全的地方。
 
 ## 還原
 
@@ -191,7 +191,7 @@ docker compose up -d --build
 
 ```bash
 git pull
-sudo ./install.sh upgrade      # 備份要讀 data/board-auth（root 專用）；不用 sudo 會在備份那步停下並提示
+sudo ./install.sh upgrade      # 備份要讀 data/board-auth（只有容器帳號讀得到）；不用 sudo 會在備份那步停下並提示
 ```
 
 它會依序：

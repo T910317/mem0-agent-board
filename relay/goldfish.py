@@ -34,13 +34,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as R  # noqa: E402  只借 rpc（呼叫圓桌 MCP）
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 BODY_MAX = 1000  # 圓桌 message_send 本文上限
 SUBJECT_MAX = 80
 DEFAULT_ENGINES = {
     # {prompt} 換成包裹全文（當一個參數）；{out} 換成「最後回答」要寫到的檔案；都沒有就從 stdin 給包裹、讀 stdout
     "codex": "codex exec --skip-git-repo-check --sandbox read-only --ephemeral -o {out} -",
-    "gemini": "agy -p {prompt}",
+    # agy 的文字模式只收參數、不讀 stdin；--sandbox 限制它跑終端機指令（agy 1.4.4 起，系統沒有沙盒可用時這個旗標不會生效，
+    # 所以真正的隔離靠「一個金魚審查員只管一種引擎、各跑各的容器」，見 Config.blocked）
+    "gemini": "agy --sandbox -p {prompt}",
 }
 # 交給金魚的環境變數只留這些（權杖一律不給）
 PASS_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CODEX_HOME", "XDG_CONFIG_HOME", "USER", "TERM")
@@ -82,6 +84,13 @@ class Config:
                                "github.com,raw.githubusercontent.com,gist.githubusercontent.com").split(",") if x.strip())
         self.ref_max = int(env.get("GOLDFISH_REF_MAX_BYTES") or 60000)
         self.github_token = env.get("GITHUB_TOKEN") or ""  # 選填：讀私人倉庫的材料
+        # 一個金魚審查員只管一種引擎：引擎跟跑腿同一個帳號、同一個容器，沙盒再嚴也讀得到同一個家目錄，
+        # 兩種引擎放一起，被送審內容帶歪的那一個就讀得到另一個的登入資料（例如 /codex-home）。
+        # 身分清單裡有兩種以上時只服務一種（有 codex 就是 codex），其他的回「審查失敗」並說明怎麼分開；
+        # 真的要放一起（例如直接跑在自己的電腦上）設 GOLDFISH_ALLOW_SHARED_LOGIN=1，表示接受這個風險。
+        names = sorted({engine_of(x) for x in self.labels})
+        self.primary = "codex" if "codex" in names else (names[0] if names else "")
+        self.blocked = set() if env.get("GOLDFISH_ALLOW_SHARED_LOGIN") == "1" else set(names) - {self.primary}
         add_secrets(self.relay_token, self.github_token, *self.tokens.values())
 
     def problems(self) -> list[str]:
@@ -236,6 +245,25 @@ def github_raw(url: str) -> str:
     return url
 
 
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """轉址只跟到允許的網站（清單上的，和 GitHub 放檔案的 *.githubusercontent.com），而且換了主機就不帶權杖。
+    urllib 預設會跟任何轉址、連 Authorization 一起帶過去：允許清單只擋得到第一個網址，GITHUB_TOKEN 會被帶到別的主機。"""
+
+    def __init__(self, hosts):
+        self.hosts = hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or u.port not in (None, 443) or not (
+                host in self.hosts or ("github.com" in self.hosts and host.endswith(".githubusercontent.com"))):
+            raise urllib.error.HTTPError(newurl, code, "轉址到不在允許清單的網站", headers, fp)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and host != (urllib.parse.urlsplit(req.full_url).hostname or "").lower():
+            new.remove_header("Authorization")
+        return new
+
+
 def fetch_url(cfg: Config, url: str) -> str:
     u = urllib.parse.urlsplit(url)
     if u.scheme != "https" or u.netloc.lower() not in cfg.ref_hosts:
@@ -245,7 +273,8 @@ def fetch_url(cfg: Config, url: str) -> str:
     if cfg.github_token and urllib.parse.urlsplit(target).netloc.lower().endswith("github.com"):
         headers["Authorization"] = f"Bearer {cfg.github_token}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(target, headers=headers), timeout=30) as r:
+        opener = urllib.request.build_opener(_SafeRedirect(cfg.ref_hosts))
+        with opener.open(urllib.request.Request(target, headers=headers), timeout=30) as r:
             raw = r.read(cfg.ref_max + 1)
     except (urllib.error.URLError, OSError, ValueError) as e:
         return f"（沒抓到 {url}：{e}）"
@@ -340,6 +369,10 @@ class Runner:
         spec = self.cfg.engines.get(eng)
         if not spec:
             return 127, f"（這個身分「{label}」沒有對應的引擎設定 ENGINE_{eng.upper()}）"
+        if eng in self.cfg.blocked:
+            return 126, (f"（沒審：這個金魚審查員只管 {self.cfg.primary} 引擎。不同引擎放在同一個容器會讀得到彼此的登入資料，"
+                         f"請把「{label}」分到另一個金魚審查員（docker compose 的 goldfish-gemini 服務，見 relay/README.md）；"
+                         "確定要放一起就設 GOLDFISH_ALLOW_SHARED_LOGIN=1）")
         work = tempfile.mkdtemp(prefix="goldfish-")
         out_file = os.path.join(work, ".answer.txt")
         try:
@@ -490,6 +523,9 @@ def main(argv: list[str]) -> int:
     r = Runner(cfg)
     signal.signal(signal.SIGTERM, lambda *_: r.stop.set())
     log(f"金魚審查員 {VERSION} 開始；管 {','.join(cfg.labels)}，最多同時 {cfg.max_parallel} 份")
+    if cfg.blocked:
+        log(f"注意：身分清單裡有不只一種引擎，這個審查員只服務 {cfg.primary}；{','.join(sorted(cfg.blocked))} 的信會回審查失敗"
+            "（請分到另一個金魚審查員，或設 GOLDFISH_ALLOW_SHARED_LOGIN=1）")
     if "--once" in argv:
         n = r.once()
         r.drain()
