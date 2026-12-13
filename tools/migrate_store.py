@@ -137,6 +137,11 @@ class SqlSource:
     def zones(self) -> list:
         return sorted(self.counts())
 
+    def unzoned(self) -> int:
+        """沒有 user_id 的記憶（不屬於任何區）：不會被搬，要算進核對，不能默默漏掉。"""
+        with self.connect() as c:
+            return c.execute(f"SELECT count(*) FROM {self.table} WHERE payload->>'user_id' IS NULL").fetchone()[0]
+
     def all_ids(self) -> set:
         with self.connect() as c:
             return {str(r[0]) for r in c.execute(f"SELECT id FROM {self.table}").fetchall()}
@@ -185,6 +190,9 @@ class RestSource:
 
     def zones(self) -> list:
         return sorted(self.counts())
+
+    def unzoned(self) -> int:
+        return 0  # REST 只看得到有區的記憶
 
     def all_ids(self):
         return None  # REST 看不到整張表；history 只搬有搬到的那些
@@ -349,7 +357,10 @@ def compare_search(s_hits: list, p_hits: list, mode: str) -> tuple:
 def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random.Random) -> list:
     fails = []
     for z in zones:
-        srows = {r["id"]: r for r in src.rows(z) if is_uuid(r["id"])}
+        all_rows = list(src.rows(z))
+        srows = {r["id"]: r for r in all_rows if is_uuid(r["id"])}
+        if len(srows) != len(all_rows):  # 編號不是 uuid 的搬不了：算核對沒過，不能當沒看到
+            fails.append(f"{z} 有 {len(all_rows) - len(srows)} 筆編號不是 uuid，沒搬")
         prows = {r["id"]: r for r in tgt.pg.list(z)}
         missing, extra = set(srows) - set(prows), set(prows) - set(srows)
         line = f"{z}：來源 {len(srows)} 筆、rt_memories {len(prows)} 筆"
@@ -450,7 +461,15 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
     zones = [z for z in a.zones.split(",") if z] or sorted(counts)
     all_zones = not a.zones
     say("來源各區：" + ("、".join(f"{z} {counts.get(z, 0)} 筆" for z in zones) if zones else "（空的，沒有東西可搬）"))
-    if a.dry_run or not zones:
+    unzoned = getattr(src, "unzoned", lambda: 0)()
+    if unzoned:
+        say(f"注意：來源有 {unzoned} 筆沒有 user_id（不屬於任何區），不會被搬")
+    if a.dry_run:
+        return 0
+    if not zones:
+        if unzoned:
+            say("核對沒過：來源只有不屬於任何區的記憶。RT_STORE 不要切成 pg。")
+            return 2
         return 0
 
     warn = None
@@ -465,6 +484,8 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
                 say("注意：" + warn)
     say("核對…")
     fails = verify(src, tgt, zones, a.sample, a.queries, random.Random(a.seed))
+    if unzoned and all_zones:
+        fails.append(f"來源有 {unzoned} 筆沒有 user_id，沒搬（請先替它們補上 user_id 再搬）")
     if fails:
         say("核對沒過：" + "；".join(fails))
         say("RT_STORE 不要切成 pg。處理好再跑一次（已搬的會跳過），或加 --verify-only 只核對。")

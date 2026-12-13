@@ -236,6 +236,15 @@ try:
     rc = run(["--mode", "sql", "--verify-only", "--sample", "50"], "rt_sql")
     check("sql：改回來就通過", rc == 0, rc)
 
+    # 4b. 來源有沒有 user_id 的記憶：不能默默漏掉、核對要失敗
+    orphan = str(uuid.uuid4())
+    with psycopg.connect(dsn) as c:
+        c.execute("INSERT INTO memories (id, vector, payload) SELECT %s, vector, payload - 'user_id' FROM memories LIMIT 1", (orphan,))
+    rc = run(["--mode", "sql", "--verify-only", "--sample", "50"], "rt_sql")
+    check("sql：來源有沒有 user_id 的記憶時結束碼 2", rc == 2, rc)
+    with psycopg.connect(dsn) as c:
+        c.execute("DELETE FROM memories WHERE id = %s", (orphan,))
+
     # 5. dry-run 不寫
     rc = run(["--dry-run"], "rt_dry")
     check("auto：--dry-run 挑到 sql 路、結束碼 0、不寫資料", rc == 0 and q("rt_dry", "SELECT count(*) FROM rt_memories")[0][0] == 0, rc)
