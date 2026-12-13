@@ -377,3 +377,174 @@ def test_old_mismatch_survives_many_other_checks(db):
 def test_usage_page_shows_prepaid_balance():
     html = (ROOT / "ui" / "usage.html").read_text(encoding="utf-8")
     assert "function prepaidHtml(p)" in html and "return prepaidHtml(p)" in html
+
+
+def _mt(month, models, provs=None):
+    return {"source": "pc", "model_totals": {"as_of": time.time(), "months": {month: models}, "all_time": models,
+                                              "providers": provs or {}}}
+
+
+def test_price_matching():
+    assert usage.price_for("claude-opus-5-5")[0] == "claude-opus-5-5" and usage.price_for("claude-opus-5-5")[1]["src"] == "official"
+    assert usage.price_for("anthropic/claude-opus-5-5[1m]")[0] == "claude-opus-5-5"
+    assert usage.price_for("gpt-5.4-2026-03-05")[0] in ("gpt-5.4-2026-03-05", "gpt-5.4")
+    assert usage.price_for("gemini-2.5-pro")[1]["src"] == "litellm"
+    assert usage.price_for("totally-made-up-model-x") == (None, None)
+
+
+def test_invoice_sorted_with_local_and_unpriced(db):
+    now = time.time()
+    month = time.strftime("%Y-%m", time.gmtime(now + 8 * 3600))
+    usage.put(_mt(month, {"claude-opus-5-5": {"in": 1_000_000, "out": 1_000_000, "cache": 0, "requests": 3},
+                          "claude-haiku-5-5": {"in": 1_000_000, "out": 0, "cache": 0},
+                          "qwen3-32b": {"in": 5_000_000, "out": 5_000_000},
+                          "mystery-9": {"in": 10, "out": 10}},
+                  {"qwen3-32b": "local"}), "pc", now=now)
+    inv = usage.invoice(now=now)
+    assert inv["month"] == month
+    assert [r["model"] for r in inv["lines"]] == ["claude-opus-5-5", "claude-haiku-5-5"]
+    assert inv["lines"][0]["usd"] == 24.0 and inv["lines"][1]["usd"] == 0.1
+    assert inv["total_usd"] == 24.1 and "claude-opus-5-5" in inv["summary"]
+    assert [r["model"] for r in inv["local"]] == ["qwen3-32b"] and [r["model"] for r in inv["unpriced"]] == ["mystery-9"]
+    assert "error" in usage.invoice("2026/12", now=now)
+    assert usage.invoice("all", now=now)["total_usd"] == 24.1
+    v = usage.view(now=now)
+    assert v["prices"]["p"]["claude-opus-5-5"]["out"] == 20 and "mystery-9" not in v["prices"]["p"]
+
+
+def test_invoice_custom_price_override(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "DIR", str(tmp_path))
+    (tmp_path / "prices.json").write_text(json.dumps({"official": {"p": {"mystery-9": {"in": 1, "out": 2}}}}), encoding="utf-8")
+    usage._prices.update(key=None, data=None)
+    k, p = usage.price_for("mystery-9")
+    assert k == "mystery-9" and p["src"] == "custom" and p["cr"] == 1
+    usage._prices.update(key=None, data=None)
+
+
+def test_invoice_without_data(db):
+    assert "error" in usage.invoice()
+
+
+def test_update_prices_trim():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import update_prices
+    raw = {"gpt-x": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6, "cache_read_input_token_cost": 1e-7},
+           "xai/grok-z": {"mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
+           "us.anthropic.claude-q": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6},
+           "bedrock/foo": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 1e-6},
+           "emb": {"mode": "embedding", "input_cost_per_token": 1e-6, "output_cost_per_token": 0}}
+    out = update_prices.trim(raw)
+    assert out == {"gpt-x": {"in": 1.0, "out": 2.0, "cr": 0.1}, "grok-z": {"in": 3.0, "out": 15.0}}
+
+
+def test_dockerfile_ships_prices():
+    assert "prices.json" in (ROOT / "server" / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_no_wrong_price_by_truncation():
+    for m in ("gpt-5.2-mini", "gpt-6-sol-mini", "gpt-6-astra-pro", "claude-fable-5-3"):
+        assert usage.price_for(m) == (None, None), m
+    k, p = usage.price_for("claude-opus-5-5-thinking")
+    assert k == "claude-opus-5-5" and p["exact"] is False
+    assert usage.price_for("codex-auto-review")[1]["via"] == "gpt-5.6-luna"
+    assert usage.price_for("gpt-5.4")[1]["exact"] is True  # 帶點的模型名沒被當成廠商前綴濾掉
+
+
+def test_goldfish_invoice_round2():
+    for m in ("mistral-medium-2505", "mistral-small-2402", "deepseek-v3-0324", "claude-opus-4-6-fast-mode"):
+        k, p = usage.price_for(m)
+        assert k != m.rsplit("-", 1)[0] or p is None or p.get("exact"), m  # 不會套到別的版本／快速模式的價
+        assert not (k and k != m and not m.endswith(k)), (m, k)
+    k, p = usage.price_for("claude-opus-5-5-20261101")
+    assert k == "claude-opus-5-5" and p["exact"] is False  # 快照常不同價（gpt-4o-2024-05-13），只差日期也標近似
+    k, p = usage.price_for("claude-opus-5-5[1m]")
+    assert p["exact"] is True and p["long_context"] is True
+    assert usage._price_row({"in": 3, "out": 15})["cr_assumed"] is True
+
+
+def test_usage_page_scripts_parse(tmp_path):
+    import re
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("沒有 node")
+    html = (ROOT / "ui" / "usage.html").read_text(encoding="utf-8")
+    blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S)
+    assert blocks
+    for i, b in enumerate(blocks):
+        f = tmp_path / f"s{i}.js"
+        f.write_text(b, encoding="utf-8")
+        r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[:500]
+
+
+def _ents(scale=1.0):
+    return [{"client": "codex", "model": "gpt-6.3-astra", "input": 1000, "output": 200, "cacheRead": 9000, "cacheWrite": 0,
+             "messageCount": 10, "cost": 3.5 * scale},
+            {"client": "claude", "model": "claude-opus-5-5", "input": 100, "output": 50, "cacheRead": 900, "cacheWrite": 0,
+             "messageCount": 5, "cost": None},
+            {"client": "lmstudio", "model": "qwen3-32b", "input": 10, "output": 10, "messageCount": 1, "cost": 0}]
+
+
+def test_receipt_daily(db):
+    import datetime as dt
+    now = time.time()
+    today = dt.datetime.fromtimestamp(now, dt.timezone(dt.timedelta(hours=8))).date()
+    for i in range(1, 4):  # 前三天各 $1
+        d = (today - dt.timedelta(days=i)).isoformat()
+        assert usage.receipt_put({"day": d, "machine": "995", "entries": [{"client": "codex", "model": "x", "input": 1, "cost": 1}]}, now=now)["ok"]
+    assert usage.receipt_put({"day": today.isoformat(), "machine": "995", "entries": _ents()}, "codex", now=now)["ok"]
+    assert usage.receipt_put({"day": today.isoformat(), "machine": "mini", "entries": _ents()[:1]}, now=now)["ok"]
+    r = usage.receipt(now=now)
+    assert r["streak_days"] == 4 and r["machines"] == ["995", "mini"] and r["messages"] == 26
+    cx = next(g for g in r["clients"] if g["client"] == "codex")
+    assert cx["cost"] == 7.0 and r["clients"][0]["client"] == "codex"  # 兩台加總、最貴的排前面
+    cl = next(g for g in r["clients"] if g["client"] == "claude")
+    assert cl["models"][0]["cost"] > 0  # tokscale 沒給費用，照價目表補
+    assert r["vs_daily_avg"] == round(r["total_usd"] / 1.0, 2)
+    assert r["tokens"]["cache_hit_rate"] == round((18000 + 900) / (2000 + 100 + 10 + 18000 + 900) * 100, 1)
+    # 同一天同一台重送覆蓋、不重複算
+    usage.receipt_put({"day": today.isoformat(), "machine": "mini", "entries": _ents()[:1]}, now=now)
+    assert usage.receipt(now=now)["messages"] == 26
+    v = usage.view(now=now)
+    assert v["receipts"][0]["day"] == today.isoformat() and len(v["receipts"]) == 4
+    assert "receipts" not in usage.view(now=now, extras=False)
+    for bad in ({"day": "x", "entries": []}, {"day": today.isoformat(), "machine": "Bad Name", "entries": []},
+                {"day": today.isoformat(), "entries": "no"}, "nope"):
+        assert "error" in usage.receipt_put(bad, now=now)
+    assert "error" in usage.receipt("2020-01-01", now=now)
+
+
+def test_collect_tokscale_parses(monkeypatch):
+    import collect_tokscale
+    class P:
+        returncode = 0
+        stdout = 'Resolving packages...\n{"groupBy":"client,model","entries":[{"client":"codex","model":"m","input":1,"output":2,"cacheRead":3,"cacheWrite":0,"messageCount":4,"cost":0.5,"sessionId":"secret-path"}]}'
+    seen = {}
+    def fake_run(args, **k):
+        seen["args"] = args
+        return P()
+    monkeypatch.setattr(collect_tokscale.subprocess, "run", fake_run)
+    ents = collect_tokscale.run_tokscale("bunx tokscale@latest", "2026-12-13")
+    assert seen["args"][:2] == ["bunx", "tokscale@latest"] and "--since" in seen["args"] and "client,model" in seen["args"]
+    assert ents == [{"client": "codex", "model": "m", "input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 0, "messageCount": 4, "cost": 0.5}]
+    assert collect_tokscale.machine_name("My Mac.local") == "my-mac-local"
+
+
+def test_goldfish_receipt_round3(db):
+    """金魚第 3 輪：假日期／遠未來日期不收、一天電腦數有上限、預覽版不套正式版價。"""
+    now = time.time()
+    today = usage.dt.datetime.fromtimestamp(now, usage._tz()).date()
+    ent = [{"client": "codex", "model": "gpt-5.4", "input": 10, "output": 1, "cost": 1.0}]
+    for bad in ("2026-99-99", "9999-12-31", (today + usage.dt.timedelta(days=3)).isoformat(), "2001-01-01"):
+        assert "error" in usage.receipt_put({"day": bad, "machine": "a", "entries": ent}, now=now), bad
+    d = today.isoformat()
+    for i in range(usage.RC_MAX_MACHINES):
+        assert usage.receipt_put({"day": d, "machine": f"m{i}", "entries": ent}, now=now).get("ok")
+    assert "error" in usage.receipt_put({"day": d, "machine": "extra", "entries": ent}, now=now)
+    assert usage.receipt_put({"day": d, "machine": "m0", "entries": ent}, now=now).get("ok")  # 舊的那台照樣能覆蓋
+    assert "error" in usage.receipt("2026-99-99", now=now)
+    assert [r["day"] for r in usage.receipts_recent(now=now)] == [d]
+    k, p = usage.price_for("gemini-2.5-flash-preview")
+    assert k != "gemini-2.5-flash"

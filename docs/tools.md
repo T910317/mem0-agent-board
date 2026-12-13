@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 59 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 62 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -322,6 +322,30 @@ note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 
 （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
 provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
 name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+
+### `usage_invoice`
+
+參數：`month`（str，預設 ''）
+
+發票：各模型用量照 API 牌價折算，由貴到便宜，一眼看出哪個模型最燒錢（訂閱實際付的是月費，這是「如果走 API 要多少」）。
+month 用 YYYY-MM（預設這個月），all＝全部。summary 是一句話總結；lines 每個模型的用量、單價（美元／每百萬 token）、金額、佔比；
+unpriced 是查不到價目的模型；local 是本地模型（不算錢）。
+
+### `usage_receipt`
+
+參數：`day`（str，預設 ''）
+
+每日 AI 對帳單（小票）：某一天（YYYY-MM-DD，預設今天）所有電腦加總的 API 等值總費用、連續活躍天數、訊息數、
+跟近 30 天日均比幾倍，依用戶端（Codex CLI、Claude Code…）和模型分列費用，總 token、輸入、輸出、快取命中率。
+資料來自各台電腦的 client/collect_tokscale.py。
+
+### `usage_receipt_report`
+
+參數：`receipt`（dict，必填）
+
+對帳單的資料入口，給電腦上的 client/collect_tokscale.py 用，平常做事不用呼叫。
+receipt = {"day": "YYYY-MM-DD", "machine": "這台電腦的名字", "entries": tokscale models --json --group-by client,model 的 entries}；
+同一天同一台重送就覆蓋。
 
 ### `usage_tokens_forget`
 
