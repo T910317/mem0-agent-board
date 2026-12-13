@@ -52,6 +52,7 @@ import datetime as dt
 import hmac
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -69,7 +70,7 @@ try:
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
@@ -275,10 +276,39 @@ def created_ts(m: dict) -> float | None:
     return d.timestamp() if d.tzinfo is not None else None
 
 
+_THREAD_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def addressed_thread(t: dict, m: dict) -> tuple[str, str]:
+    """0.4.1：整個收件匣的身分（例 codex-xxx）收到指定串的信（to 寫 codex-xxx:<串號>），把串號帶出來。
+    回 (串號, 退信原因)：沒指定串號回 ("", "")，維持舊行為；指定了但格式不對回 ("", 原因)，明確退信、不當成功。
+    路由表那種逐串收信的目標本來就有串號，不動。"""
+    if t["session"]:
+        return t["session"], ""
+    to = m.get("to") or []
+    if isinstance(to, str):
+        to = [x.strip() for x in to.split(",")]
+    subs = []
+    for a in to:
+        name, _, sub = str(a).partition(":")
+        if name == t["label"] and sub.strip():
+            subs.append(sub.strip().lower())
+    if not subs:
+        return "", ""
+    bad = [x for x in subs if not _THREAD_RE.match(x)]
+    if bad:
+        return "", f"指定的串號 {bad[0][:40]} 不是有效的串編號，退信，不另起新串"
+    if len(set(subs)) > 1:
+        return "", "同一封信指定了好幾個串號，退信，請分開寄"
+    return subs[0], ""
+
+
 def make_item(t: dict, m: dict, reason: str, now: float, ping: int = 1, pings_max: int = 1) -> dict:
     closed = m.get("closed") or {}
     base = f'{t["label"]}:{m["id"]}'
-    return {"key": base if ping <= 1 else f"{base}#{ping}", "label": t["label"], "session": t["session"], "id": m["id"],
+    session, bounce = addressed_thread(t, m)
+    return {"key": base if ping <= 1 else f"{base}#{ping}", "label": t["label"], "session": session, "id": m["id"],
+            "bounce": bounce,
             "subject": (m.get("subject") or "")[:200], "from": who(m), "from_raw": m.get("from") or "",
             "from_session": m.get("from_session") or "", "is_codex": bool(t["is_codex"]), "reason": reason,
             "needs_action": bool(m.get("needs_action")),
@@ -411,6 +441,7 @@ class Relay:
             outstanding = {it["id"] for it in self.queue if it["label"] == label}  # 上一次叫醒還在交（最後一哩沒回報送達）
             budget = self.cfg.max_per_hour - sum(1 for x in self.wakes.get(label, []) if now - x < 3600)
             n, again, held, entered, gave_up = 0, 0, 0, [], []
+            bounced = []
             for m in msgs:
                 key = f'{label}:{m["id"]}'
                 reason = reason_of(m)
@@ -447,11 +478,16 @@ class Relay:
                 self.seen[key] = now
                 self.pings[key] = ping
                 self.pending.pop(key, None)
-                self.queue.append(make_item(t, m, reason, now, ping, pings_max))
+                item = make_item(t, m, reason, now, ping, pings_max)
+                self.queue.append(item)
+                if item["bounce"]:
+                    bounced.append((m["id"], item["bounce"]))
                 if ping > 1:
                     again += 1
                 else:
                     n += 1
+        for mid, why in bounced:
+            log(f'{label}：信 {mid[:8]} 退信：{why}')
         for it in gone:
             log(f'{label}：信 {it["id"][:8]} 已被讀掉或結案，從佇列拿掉')
         for k in handled:
