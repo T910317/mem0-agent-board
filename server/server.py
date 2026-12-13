@@ -31,6 +31,7 @@ import urllib.parse
 import anyio
 import httpx
 import diagnostics as _diag
+import secret_rules
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -655,7 +656,10 @@ def _clean(s: str, name: str, limit: int = 1000) -> str:
 
 def _body(s: str, name: str, limit: int = 1000) -> str:
     """內文：去掉開頭自帶的 [狀態]／[筆記] 等標籤（工具會自己加），避免重複或冒充別種記憶。"""
-    return _clean(TAG_RE.sub("", _clean(s, name, limit)), name, limit)
+    text = _clean(TAG_RE.sub("", _clean(s, name, limit)), name, limit)
+    fields = {"subject": "主旨", "body": "留言內文", "summary": "摘要", "title": "標題", "content": "記憶內文"}
+    secret_rules.check(text, fields.get(name, "內文"))
+    return text
 
 
 FOOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} 使用者補充：")  # 使用者在公告欄加的註腳，一行一條接在原文最後；只有伺服器能寫
@@ -1397,6 +1401,7 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
         raise ValueError(f"一則最多寄給 {TO_MAX} 位")
     parts, rerouted = _route_guard(frm, fs, parts)  # 守門放在 TO_MAX 檢查之後，加預設收件人可多一位
     t = ",".join(parts)
+    secret_rules.check((ref or "").strip()[:200], "參考位置")
     subj = _body(subject, "subject")
     if len(subj) > 80:
         raise ValueError("subject 太長（上限 80 字），細節請放 body 或 ref 檔案")
@@ -3210,6 +3215,7 @@ def memory_update(memory_id: str, content: str, base_version: str, reason: str =
     sess = _label(session)
     body = _body(_foot_strip(content), "content")  # 註腳行不收，下面用舊記錄的接回去
     why = (reason or "").strip()[:300]
+    secret_rules.check(why, "修改理由")
     with _write_lock:
         m = _find_memory(memory_id)
         md = dict(m.get("metadata") or {})
