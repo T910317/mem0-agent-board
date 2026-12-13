@@ -77,7 +77,7 @@ def _pathish(chunk: str) -> bool:
     return "/" in chunk and any(_PATH_PART.match(p) for p in re.split(r"[/_-]", chunk))
 
 
-_WORDLIKE = re.compile(r"[A-Z]?[a-z]{3,}|[A-Z]{2,}(?![a-z])")
+_WORDLIKE = re.compile(r"[A-Z]?[a-z]{3,}|[A-Z][a-z]{2}|[A-Z]{2,}(?![a-z])")
 
 
 def _name_seg(x: str) -> bool:
@@ -88,17 +88,23 @@ def _name_seg(x: str) -> bool:
     return sum(1 for a, b in zip(k, k[1:]) if a != b) <= 3
 
 
+def _wordy_segments(w: str) -> bool:
+    """用 - _ 分成 3 段以上，而且每段都像取名（字母開頭的至少 2 段）。"""
+    segs = [x for x in re.split(r"[-_]", w) if x]
+    return len(segs) >= 3 and all(len(x) <= 10 and _name_seg(x) for x in segs) and sum(1 for x in segs if x[0].isalpha()) >= 2
+
+
 def _wordy(w: str) -> bool:
     """看起來是人取的名字，不當亂碼：
     - 用 - 或 _ 分成 3 段以上、每段 1～10 碼、長短不一（HP-ProLiant-DL380-Gen10、dc1-RACK07-U22-node3）；
       隨機 base64url 幾乎不會剛好長這樣；
-    - 或一半以上的英數是像單字的片段（AzureDevOps_ProdDeployKey01）。"""
+    - 或四成以上的英數是像單字的片段（AzureDevOps_ProdDeployKey01）。"""
     segs = [x for x in re.split(r"[-_]", w) if x]
-    body = [len(x) for x in segs[:-1]]  # 最後一段不算（等長切塊的最後一段常常比較短）
-    if len(segs) >= 3 and all(len(x) <= 10 and _name_seg(x) for x in segs) and max(body) - min(body) >= 2:
+    alpha_led = sum(1 for x in segs if x[0].isalpha())
+    if len(segs) >= 3 and all(len(x) <= 10 and _name_seg(x) for x in segs) and alpha_led >= 2:
         return True
     alnum = sum(c.isalnum() for c in w)
-    return alnum > 0 and sum(len(m) for m in _WORDLIKE.findall(w)) * 2 >= alnum
+    return alnum > 0 and sum(len(m) for m in _WORDLIKE.findall(w)) * 5 >= alnum * 2  # 四成以上
 
 
 def _looks_random(run: str) -> bool:
@@ -109,6 +115,10 @@ def _looks_random(run: str) -> bool:
         return True
     words = _WORD.findall(run)
     chunks_all = [c for c in _CHUNK.findall(run) if not _pathish(c)]
+    # 一整串 24 碼以上、中間沒有分隔的 base64（或 32 碼以上、分段又不像取名的）（含 base64url 的 - _）：只看亂不亂，不給「像取名」的豁免
+    if any(len(c) >= 24 and "-" not in c.strip("-") and "_" not in c.strip("_") and _mixed_switchy(c) for c in chunks_all) or \
+            any(len(c) >= 32 and _mixed_switchy(c) and not _wordy_segments(c) for c in chunks_all):
+        return True
     if any(len(w) >= WORD_MIN and _mixed_switchy(w) and not _wordy(w) for w in words + chunks_all):
         return True
     chunks = _CHUNK.findall(run)  # 切塊看「段」：只按空白和 : , . 切（base64 自己的 + / - _ 算在段裡）

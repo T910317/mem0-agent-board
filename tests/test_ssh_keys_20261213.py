@@ -483,3 +483,25 @@ def test_named_mixed_case_machines_ok(db):
 def test_remove_accepts_whole_keygen_line(db):
     _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740")
     assert _as("codex", server.ssh_key_remove, f"256 {FP} me@x (ED25519)")["removed"] == FP[:15] and db == []
+
+
+@pytest.mark.parametrize("hosts", ["Win-Srv-2022-Std-Tpe-01", "Sql-Srv-2019-Ent-Prod", "Pve-R740-Gpu-4090-Lab", "Tpe-Dc1-R740-Pve-Node3",
+                                   "Dev-Win-11-Pro-23H2-Vm", "MyMacBookPro2023M2Max"])
+def test_three_letter_abbrev_names_ok(db, hosts):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts, note="~/.ssh/id_ed25519-sk_YubiKey5Nano")
+    assert len(db) == 1
+
+
+def test_unsegmented_base64url_seed_refused(db):
+    """一整串 43 碼 base64url（ed25519 種子、JWK 的 d 值）：機率型判斷，固定亂數種子下 300 把最多漏 2 把。"""
+    import random
+    rnd = random.Random(3)
+    leaked = 0
+    for _ in range(300):
+        seed = base64.urlsafe_b64encode(bytes(rnd.randrange(256) for _ in range(32))).decode().rstrip("=")
+        try:
+            ssh_keys.normalize(fingerprint=FP, hosts="r740", note=seed)
+            leaked += 1
+        except ssh_keys.SshKeyError:
+            pass
+    assert leaked <= 2
