@@ -2369,7 +2369,9 @@ mcp._mcp_server.call_tool(validate_input=False)(_call_tool_with_bulletin)
 
 
 def _bulletin_html(rows: list) -> bytes:
-    """公告欄每一頁最上面的橫幅（伺服器端插進 <body> 後面，不用改網頁版本）。內容一律跳脫。"""
+    """公告欄每一頁最上面的橫幅（伺服器端插進 <body> 後面，不用改網頁版本）。內容一律跳脫。
+    跟文字橫幅同一套規則：使用者發的緊急公告附內文前 BULLETIN_BANNER_BODY 字，其他只放標題（全文在 /board/bulletin）。
+    橫幅是一般區塊、不固定在頂端、不疊在抽屜上，最高 30% 畫面，超過就在橫幅裡捲動；長字串會斷行，不會撐出橫向捲軸。"""
     if not rows:
         return b""
     crit = any(r["level"] == "critical" for r in rows)
@@ -2377,15 +2379,17 @@ def _bulletin_html(rows: list) -> bytes:
     items = []
     for r in rows[:BULLETIN_BANNER_SHOW]:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
-        ws = "pre-wrap" if r["posted_by"] == "user" else "normal"  # AI 寫的內文不保留換行，排不出假的署名行
-        body = f'<div style="font-weight:400;font-size:14px;white-space:{ws};margin-top:2px">{html.escape(r["body"])}</div>' if r["body"] else ""
-        items.append(f'<div style="margin:4px 0">{icon} <b>{word}：{html.escape(r["title"])}</b>{body}'
-                     f'<div style="font-weight:400;font-size:12px;opacity:.85">{"使用者" if r["posted_by"] == "user" else "AI " + html.escape(str(r["posted_by"]))} 發布 · '
-                     f'{html.escape(r["expires_local"])} 到期 · 編號 {html.escape(str(r["id"])[:8])}</div></div>')
+        who = "使用者" if r["posted_by"] == "user" else "AI " + html.escape(str(r["posted_by"]))
+        body = ""
+        if r["body"] and r["level"] == "critical" and r["posted_by"] == "user":
+            body = f'<div style="font-weight:400;font-size:14px;margin-top:2px">{html.escape(_bulletin_oneline(r["body"], BULLETIN_BANNER_BODY))}</div>'
+        items.append(f'<div style="margin:4px 0"><div style="font-weight:400;font-size:12px;opacity:.85">{icon} {word} · {who} 發布 · '
+                     f'{html.escape(r["expires_local"])} 到期 · 編號 {html.escape(str(r["id"])[:8])}</div>'
+                     f'<b>{html.escape(_bulletin_oneline(r["title"], BULLETIN_TITLE_MAX))}</b>{body}</div>')
     more = f'<div style="font-size:13px">……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則</div>' if len(rows) > BULLETIN_BANNER_SHOW else ""
-    return (f'<div id="rt-bulletin" role="alert" style="position:sticky;top:0;z-index:2147483000;background:{bg};color:{fg};'
-            f'font:600 16px/1.5 system-ui,sans-serif;padding:10px 16px;border-bottom:3px solid rgba(0,0,0,.25);'
-            f'box-shadow:0 2px 8px rgba(0,0,0,.25)">📢 圓桌緊急公告（{len(rows)} 則生效中）'
+    return (f'<div id="rt-bulletin" role="alert" style="position:relative;background:{bg};color:{fg};max-height:30vh;overflow:auto;'
+            f'overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box;'
+            f'font:600 16px/1.5 system-ui,sans-serif;padding:10px 16px;border-bottom:3px solid rgba(0,0,0,.25)">📢 圓桌緊急公告（{len(rows)} 則生效中）'
             f'<a href="/board/bulletin" style="color:inherit;float:right;font-size:13px">管理公告 →</a>'
             f'{"".join(items)}{more}</div>').encode()
 

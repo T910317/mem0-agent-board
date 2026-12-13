@@ -403,3 +403,13 @@ def test_bad_row_never_breaks_tools_or_pages(db):
     res = _result(_call("claim_check", {}))
     assert not res.get("isError")
     assert server._bulletin_inject(b"<body>x</body>", server._bulletin_cache["rows"]) == b"<body>x</body>"
+
+
+def test_page_banner_is_bounded(db):
+    """AI 用長內文也撐不大網頁橫幅：AI 的只放標題，橫幅有高度上限、不固定在頂端。"""
+    _as("claude", server.bulletin_post, "長", "字" * 1000, "warning")
+    _as("claude", server.bulletin_post, "長2", "字" * 1000, "critical")
+    server._bulletin_post("user", "使用者", "內" * 1000, "critical")
+    out = server._bulletin_html(server._bulletins_active()).decode()
+    assert "字字字" not in out and out.count("內") <= server.BULLETIN_BANNER_BODY
+    assert "max-height:30vh" in out and "sticky" not in out and "z-index" not in out
