@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.24.20"><meta name="usage-revision" content="3"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.25.2"><meta name="usage-revision" content="6"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -338,7 +338,7 @@ main section[id],main details[id]{scroll-margin-top:14px}
 .cfg .g>span{display:block;font-size:12.5px;color:var(--mut);margin:0 0 4px}
 .cfg .seg{display:flex;margin:0}.cfg .seg button{flex:1;min-height:30px;padding:2px 6px}
 .cfg .hint{font-size:12px;color:var(--mut);margin:8px 0 0;line-height:1.5}
-@media(min-width:1100px){.app{grid-template-columns:250px minmax(0,1fr) 216px}.cfg{padding:18px 14px 18px 0}.cfg .in{position:sticky;top:12px}}
+@media(min-width:1100px){.app{grid-template-columns:250px minmax(0,1fr) 216px}@media(min-width:1440px){.app{grid-template-columns:250px minmax(0,1fr) 250px}.cfg{padding-right:24px}}.cfg{padding:18px 14px 18px 0}.cfg .in{position:sticky;top:12px}}
 @media(max-width:1099px){.cfg{grid-column:1/-1;padding:0 24px 32px}.cfg .in{max-width:1192px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px 18px}.cfg h2,.cfg .hint{grid-column:1/-1;margin:0}.cfg .g{margin:0}}
 @media(max-width:760px){.cfg{padding:0 10px 32px}.cfg .seg button{min-height:36px}}
 /* 2. Codex 卡：提早重置比例、平均用到幾 % 才重置、平均每小時 */
@@ -602,7 +602,7 @@ dialog.dt .x:hover{background:var(--hover)}dialog.dt .x:focus-visible{outline:2p
 </style><script>/* 預覽跟正式版一樣（沒有待採用的修改）就直接回正式版頁，不讓使用者看到預覽 */(()=>{const m=/^\/board\/preview(\/memory|\/versions|\/monitor|\/usage)?\/?$/.exec(location.pathname);if(!m)return;try{if(window.frameElement&&window.rtPageHidden())return}catch(e){}/* 2.22.3 外殼背景預載（藏著）的頁不自己轉正式版，由外殼管；正在看的頁照舊轉 */const d=document.documentElement,show=()=>{d.style.visibility=''};d.style.visibility='hidden';setTimeout(show,2500);const own=(document.querySelector('meta[name$="-revision"]')||{}).content;fetch('/board',{cache:'no-store'}).then(r=>r.ok?r.text():'').then(t=>{const s=(/board-revision" content="(\d+)/.exec(t)||[])[1];if(own&&s===own)location.replace('/board'+(m[1]||'')+location.search+location.hash);else show()}).catch(show)})()</script><style>
 /* 本機採用項 M02/M03/M07/M08/M10 */
 .charts{grid-template-columns:repeat(2,minmax(0,1fr))}#c-errors,#c-primary{grid-column:1/-1}.tile .lb{white-space:normal}.term{font-size:11px;font-weight:400;color:var(--mut);margin-left:5px}.group-title{font-size:18px;margin:24px 0 12px;grid-column:1/-1}.jump .group-label{font-size:12px;color:var(--mut);padding:12px 10px 3px}.node.down{color:var(--st-warn-tx)}.node.down i{background:var(--st-warn)}.node.unknown i{background:transparent;border:1.5px dashed var(--mut)}.node.off i{background:var(--st-unk)}.node.off{color:var(--mut)}.nodes{align-items:flex-start}.node{white-space:normal;max-width:100%}.node small{max-width:200px}.chart header{align-items:center}.plot-options{display:flex;flex-wrap:wrap;gap:5px;margin-left:auto}.plot-options select,.monitor-settings select{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px;font-size:12px;max-width:100%}.monitor-settings{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-top:24px;min-width:0}.monitor-settings h2{font-size:16px;margin:0 0 10px}.monitor-settings label{display:flex;flex-direction:column;gap:5px;margin:12px 0;font-size:13px}.monitor-settings .hint{font-size:12px;color:var(--mut)}
-@media(min-width:1600px){main{padding-right:284px;max-width:1930px}.monitor-settings{position:fixed;right:24px;top:100px;width:232px;margin:0;max-height:calc(100vh - 124px);overflow:auto;z-index:8}}
+@media(min-width:1600px){main{max-width:1680px}.monitor-settings{position:fixed;right:24px;top:100px;width:232px;margin:0;max-height:calc(100vh - 124px);overflow:auto;z-index:8}}
 @media(max-width:760px){.charts{grid-template-columns:1fr}.plot-options{width:100%;margin:4px 0}.plot-options select{min-height:36px}.monitor-settings select{min-height:40px}.tile .lb{white-space:normal}.node{flex-wrap:wrap}.chart{padding-left:10px;padding-right:10px}.u-legend{max-width:100%;overflow-wrap:anywhere}.u-inline tr{margin-right:6px}.rrow .rh{display:none}.group-title{margin-top:18px}}
 :root[data-monitor-theme="light"]{--on-ac:#fff;color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c;--grid:#e6e8ec;--okbg:#e6f4ec;--warnbg:#fff3ea;
 --c-claude:#2456d6;--c-codex:#0f7a4b;--c-hermes:#7a3fc4;--c-user:#b45309;--c-other:#5b6577;--c-ping:#0e7490;--hot:#c2410c;--bad:#c62828;--badbg:#fdecec;
@@ -1228,7 +1228,7 @@ return '<div class="pace" title="現在的速度跟「撐到重置時剛好剩�
 // 伺服器還沒把 credits 傳出來時，餘額先顯示「—」，旁邊灰字講清楚。比上次低紅字「點數被扣了 N 點」（7 天內的變動才顯示）
 const CRED0={balance:null,note:'伺服器還沒送即時餘額'};
 const NUMF=v=>Math.abs(v)>=10?Math.round(v).toLocaleString('zh-TW'):String(Math.round(v*10)/10);
-function credHtml(p){if(p.id!=='codex')return '';const c=p.credits,has=!!(c&&c.balance!=null&&c.balance!==''&&isFinite(+c.balance)),bal=has?+c.balance:CRED0.balance;
+function credHtml(p){if(p.id!=='codex')return prepaidHtml(p);const c=p.credits,has=!!(c&&c.balance!=null&&c.balance!==''&&isFinite(+c.balance)),bal=has?+c.balance:CRED0.balance;
 let h='<div class="cred"><span class="lb">點數餘額</span><b>'+(bal==null?'—':Math.round(bal).toLocaleString('zh-TW'))+'</b>';
 const chs=has&&Array.isArray(c.changes)?c.changes:[],ch=chs[chs.length-1]||null,ct=ch&&T(ch.at);
 if(ch&&ct&&!isNaN(ct)&&Date.now()-ct<7*864e5&&isFinite(ch.from-ch.to)){const up=ch.from-ch.to<0;
@@ -1238,6 +1238,9 @@ const when=(n>1?n+' 次合計，最後一次 ':'')+WHEN(ct);
 h+=!up?'<span class="cdrop">⚑ 點數被扣了 '+NUMF(d)+' 點<small>（'+when+'）</small></span>':'<span class="crise">▲ 點數變多 '+NUMF(-d)+' 點<small>（'+when+'）</small></span>'}
 h+=has?(T(c.seen_at)&&!isNaN(T(c.seen_at))?'<small class="cna" title="Codex 只有在你用它的時候才會留下新紀錄，所以這個時間是 Codex 最後一筆紀錄，不是收集程式讀的時間">Codex 最後一筆紀錄：'+AGO(T(c.seen_at))+'</small>':''):'<small class="cna">'+CRED0.note+'</small>';
 return h+'</div>'}
+// 2.25.2：Grok 這類預付的（billing 含「預付」或 id 是 grok），credits.balance 是剩下的美元
+function prepaidHtml(p){const c=p.credits;if(!(p.id==='grok'||/預付/.test(p.billing||''))||!c||c.balance==null||c.balance===''||!isFinite(+c.balance))return '';const b=+c.balance;
+return '<div class="cred"><span class="lb">預付餘額</span><b'+(b<=0?' class="warn"':'')+'>US$ '+(Math.round(b*100)/100).toLocaleString('zh-TW',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b>'+(b<=0?'<span class="cdrop">⚑ 用完了</span>':'')+'</div>'}
 const SPEED=q=>q.speed==null?'':'每小時 <b class="spd">'+(q.speed>=0?'+':'')+(Math.round(q.speed*100)/100)+'%</b><small>（'+q.how+'）</small>';
 
 // ---- 卡片：各家剩多少 ----
