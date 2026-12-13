@@ -212,13 +212,37 @@ sudo ./install.sh upgrade      # 備份要讀 data/board-auth（root 專用）�
 
 Mem0 在別台機器（不是一鍵全包的）：在 `.env` 設 `MEM0_URL`、`MEM0_API_KEY`，`./install.sh migrate --mode rest` 會走 Mem0 REST 撈、用本機 embedding 重算向量；因為向量是重算的，搜尋前 10 筆允許差一筆。
 
-### 記憶很多時（十萬筆以上）
+### 記憶很多時（現役記憶上萬筆）
 
-`rt_memories` 沒有建向量索引（幾萬筆內全掃描也只要幾十毫秒，而且結果精確）。超過十萬筆搜尋變慢再建：
+`rt_memories` 預設沒有建向量索引：全掃描結果精確，現役記憶（`roundtable`、`roundtable-ops` 兩區）幾千筆時只要十幾毫秒。
+要看的是**現役兩區的筆數**，不是整張表：舊留言封存區、回收桶再大，平常的搜尋也不會掃到。現役過了一萬筆、搜尋明顯變慢再建。
+
+**不要對整張表建一張索引。** 圓桌每次搜尋都只查一區（`WHERE user_id = …`），整張表一張 HNSW 索引會先找最像的幾十筆、再把別區的丟掉，
+現役區常常只剩個位數，而且不會報錯（2026-12-14 在 30 萬筆假資料實測：本該 60 筆，只回 4–15 筆）。請改成**每區一張部分索引**，
+再把兩個參數設在資料庫上（圓桌程式不用改）：
 
 ```bash
-docker compose exec -T postgres psql -U roundtable -d roundtable -c "create index concurrently rt_memories_embedding_hnsw on rt_memories using hnsw (embedding vector_cosine_ops)"
+docker compose exec -T postgres psql -U roundtable -d roundtable \
+  -c "create index concurrently if not exists rt_memories_hnsw_main on rt_memories using hnsw (embedding vector_cosine_ops) where user_id = 'roundtable'" \
+  -c "create index concurrently if not exists rt_memories_hnsw_ops on rt_memories using hnsw (embedding vector_cosine_ops) where user_id = 'roundtable-ops'" \
+  -c "alter database roundtable set hnsw.ef_search = 100" \
+  -c "alter database roundtable set hnsw.iterative_scan = strict_order"
+docker compose restart roundtable   # 資料庫層的設定只對新連線生效；圓桌每次搜尋都開新連線，重啟只是保險
 ```
+
+- `hnsw.ef_search = 100`：pgvector 預設 40，比圓桌一次要的候選數（60）還少，不調的話每次最多只回 40 筆。
+- `hnsw.iterative_scan = strict_order`：搜尋另外帶專案、類型、作者篩選時，篩掉的不夠就繼續往下找，不會默默少給（需要 pgvector 0.8 以上，一鍵全包已是）。
+- 從 1.0.0 升上來、資料庫名是 `mem0` 的，把上面的 `-U roundtable -d roundtable` 和 `alter database roundtable` 換成 `mem0`。
+- 建索引會吃記憶體與時間（4 萬多筆約 30 秒、索引約 350 MB）。不要為了加速調大 `maintenance_work_mem` 又開平行建置：`docker-compose.yml` 給 Postgres 的共享記憶體（`shm_size`）只有 128 MB，會直接報 `No space left on device`；真要調就先把 `shm_size` 加大。
+- 近似搜尋不保證跟全掃一模一樣：建完建議跑一次監控頁的搜尋考試，前 1／前 5 命中率掉太多就 `drop index` 退回全掃。
+- 以前照舊版說明建過整表索引 `rt_memories_embedding_hnsw` 的：`drop index concurrently rt_memories_embedding_hnsw` 後照上面重建。
+
+### 回收桶保存期限
+
+`memory_update` 的改版舊稿（`memory_revision`）和 `memory_delete` 的刪除紀錄（`memory_trash`）都存在回收桶（`roundtable-archive` 區），
+2026-12-14 起每天凌晨跟舊留言封存一起清掉過期的：改版舊稿預設留 180 天、刪除紀錄留 365 天，一晚最多清 500 筆。
+天數用 `.env` 的 `RT_REVISION_KEEP_DAYS`、`RT_TRASH_KEEP_DAYS` 調，設 `0` 就永久保留；`MSG_ARCHIVE=0` 關掉排程時也不會清。
+Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來。
 
 ## 換 embedding 模型（不建議）
 

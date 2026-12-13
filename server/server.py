@@ -3689,8 +3689,16 @@ def _archive(m: dict, kind: str, reason: str, me: str) -> str:
     md = {"type": kind, "memory_id": m["id"], "project": md0.get("project") or "", "orig_type": md0.get("type") or "",
           "author": m.get("agent_id") or "", "by": me, "at": _now_tw(), "reason": reason,
           "base_version": _version(m.get("memory")), "sha256": sha}
-    _st_add(ARCHIVE_UID, me, text, md)
-    for a in _archive_list():
+    row = _st_add(ARCHIVE_UID, me, text, md)
+    # 讀回核對：有拿到新編號就只讀那一筆（回收桶越積越多時，每次改刪都整桶撈會線性變慢）；
+    # 後端沒回編號（Mem0 偶爾如此）、用編號讀不到或讀取出錯，才退回整桶比對。
+    rid = (row or {}).get("id")
+    try:
+        got = STORE.get(rid) if rid else None
+    except Exception:  # 單筆讀取出錯不算失敗，照舊整桶比對
+        got = None
+    cands = [got] if got else _archive_list()
+    for a in cands:
         am = a.get("metadata") or {}
         if (am.get("memory_id") == m["id"] and am.get("type") == kind and am.get("at") == md["at"]
                 and hashlib.sha256((a.get("memory") or "").encode("utf-8")).hexdigest() == sha):
@@ -3968,6 +3976,58 @@ def _archive_old_messages(now=None, limit: int = MSG_ARCHIVE_MAX) -> dict:
     return res
 
 
+# 回收桶保存期限（2026-12-14）：回收桶（改版舊稿 memory_revision、刪除紀錄 memory_trash）原本只進不出，
+# 越積越多會拖慢 memory_trash／memory_history／memory_restore。每天跟舊留言封存同一個時段，把超過期限的清掉。
+# 天數用環境變數調，設 0＝永久保留（回到改前行為）。Postgres 後端刪除時 rt_history 仍會留一份 DELETE 紀錄（含全文）。
+ARCHIVE_KEEP_DAYS = {"memory_revision": int(os.environ.get("RT_REVISION_KEEP_DAYS", "180") or 0),
+                     "memory_trash": int(os.environ.get("RT_TRASH_KEEP_DAYS", "365") or 0)}
+ARCHIVE_PURGE_MAX = 500     # 一晚最多清幾筆，剩下的隔天再清
+_purge_last: dict = {}
+
+
+def _archive_purge_due(rows: list, now) -> list:
+    """回收桶裡超過保存期限的紀錄，舊的在前。時間看封存當下記的 at；讀不懂的不清。"""
+    out = []
+    for a in rows:
+        am = a.get("metadata") or {}
+        keep = ARCHIVE_KEEP_DAYS.get(am.get("type"), 0)
+        if keep <= 0:
+            continue
+        try:
+            at = dt.datetime.fromisoformat(str(am.get("at") or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=LOCAL_TZ)
+        if now - at >= dt.timedelta(days=keep):
+            out.append((at, a))
+    out.sort(key=lambda x: x[0])
+    return [a for _, a in out]
+
+
+def _archive_purge(now=None, limit: int = ARCHIVE_PURGE_MAX) -> dict:
+    """清一輪：每批 MSG_ARCHIVE_BATCH 筆、最多 limit 筆，批跟批之間放開寫入鎖；出錯就停，隔天再試。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    gone, err = 0, ""
+    while gone < limit and not err:
+        with _write_lock:
+            due = _archive_purge_due(_archive_list(), now)[: min(MSG_ARCHIVE_BATCH, limit - gone)]
+            if not due:
+                break
+            for a in due:
+                try:
+                    _st_delete(a["id"])
+                except Exception as e:
+                    err = f"{a.get('id')}：{e}"
+                    break
+                gone += 1
+    res = {"at": _now_tw(), "purged": gone, "keep_days": ARCHIVE_KEEP_DAYS, "error": err}
+    _purge_last.clear()
+    _purge_last.update(res)
+    print("[回收桶清理] " + json.dumps(res, ensure_ascii=False), flush=True)
+    return res
+
+
 def _archive_loop() -> None:
     while True:
         now = dt.datetime.now(LOCAL_TZ)
@@ -3979,6 +4039,10 @@ def _archive_loop() -> None:
             _archive_old_messages()
         except Exception as e:  # 列整區失敗之類：記下來，隔天再試，不能讓排程停掉
             print(f"[舊留言封存] 這輪失敗：{e}", flush=True)
+        try:
+            _archive_purge()
+        except Exception as e:
+            print(f"[回收桶清理] 這輪失敗：{e}", flush=True)
 
 
 RICH_RE = re.compile(
