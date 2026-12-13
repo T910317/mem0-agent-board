@@ -267,7 +267,7 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 參數：`fingerprint`（str，預設 ''）、`public_key`（str，預設 ''）、`hosts`（str，預設 ''）、`cluster`（str，預設 ''）、`note`（str，預設 ''）、`session`（str，預設 ''）
 
 SSH 鑰匙盤點（君子協定）：上圓桌後，把你手上持有的每一把 SSH 鑰匙各報一次（同一把再報＝更新）。
-只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以）或 public_key（.pub 檔那一行），二選一。
+只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以；只收 SHA256）或 public_key（.pub 檔那一行），二選一。
 私鑰絕對不要給：看起來像私鑰會整筆拒收、什麼都不存。
 hosts＝這把通哪幾台（主機名或 IP，逗號隔開）；cluster＝屬於哪個 cluster（例如 pve-main），
 通得到 cluster 裡任一台就算整個 cluster 都回得去，cluster 成員由大家報的 hosts 合起來。

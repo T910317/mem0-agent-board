@@ -29,9 +29,10 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 _PRIVATE_MARKS = re.compile(
     r"PRIVATE\s+KEY|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|"
     r"Private-Lines|Private-MAC|PRIVATE-MAC", re.I)
-_LONG_B64 = re.compile(r"[A-Za-z0-9+/=]{120,}")  # 指紋欄、主機欄、備註欄不該有這麼長的 base64
+# 會被原樣存下來的欄位（hosts、cluster、note）：連續 24 個以上 base64／hex 字元就當成可能是鑰匙本體拒收。
+# ed25519 私鑰最短的寫法（32 位元組 base64 44 字、hex 64 字、PKCS#8 64 字）都會撞到；正常主機名、路徑、說明不會這麼長一串。
+_SECRETISH = re.compile(r"[A-Za-z0-9+/=]{24,}")
 SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
-MD5_RE = re.compile(r"MD5:((?:[0-9a-f]{2}:){15}[0-9a-f]{2})(?![0-9a-f:])", re.I)
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 主機名或 IP（不收帳號@、不收路徑）
 CLUSTER_RE = HOST_RE
 _ALGO_TAIL = re.compile(r"\(([A-Z0-9-]{2,12})\)\s*$")
@@ -49,10 +50,19 @@ def looks_private(s: str) -> bool:
     return bool(_PRIVATE_MARKS.search(s))
 
 
-def _guard(*fields: str, allow_long_b64: tuple = ()) -> None:
-    for i, f in enumerate(fields):
-        if looks_private(f) or (i not in allow_long_b64 and _LONG_B64.search(f or "")):
+def _guard(*fields: str) -> None:
+    """私鑰特徵：任何欄位都查。"""
+    for f in fields:
+        if looks_private(f):
             raise SshKeyError(PRIVATE_REFUSED)
+
+
+def _guard_stored(*fields: str) -> None:
+    """會原樣存下來、顯示在公告欄的欄位：再多擋一層「一長串 base64／hex」。"""
+    for f in fields:
+        if _SECRETISH.search(f or ""):
+            raise SshKeyError("hosts／cluster／note 裡有一長串像鑰匙內容的字（連續 24 個以上英數），整筆已拒收、沒有存；"
+                              "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
 
 
 def fp_from_public_key(line: str) -> tuple:
@@ -73,16 +83,13 @@ def fp_from_public_key(line: str) -> tuple:
 
 
 def parse_fingerprint(s: str) -> tuple:
-    """指紋（SHA256:… 或 MD5:aa:bb:…，也可以整行貼 ssh-keygen -lf 的輸出）→ (正規化指紋, 演算法短名或空)。"""
+    """指紋（SHA256:…，也可以整行貼 ssh-keygen -lf 的輸出）→ (正規化指紋, 演算法短名或空)。只收 SHA256（同一把不會因為格式不同變兩筆）。"""
     s = (s or "").strip()
-    m = SHA256_RE.search(s)
-    if m:
-        fp = "SHA256:" + m.group(1)
-    else:
-        m = MD5_RE.search(s)
-        if not m:
-            raise SshKeyError("fingerprint 要長得像 SHA256:（43 碼）或 MD5:aa:bb:…；用 ssh-keygen -lf 你的鑰匙.pub 可以印出來")
-        fp = "MD5:" + m.group(1).lower()
+    m = SHA256_RE.search(re.sub(r"(?i)\bsha256:", "SHA256:", s))
+    if not m:
+        raise SshKeyError("fingerprint 要長得像 SHA256:（後面 43 碼）；用 ssh-keygen -lf 你的鑰匙.pub 可以印出來"
+                          "（舊的 MD5 格式不收，請改用 SHA256）")
+    fp = "SHA256:" + m.group(1)
     tail = _ALGO_TAIL.search(s)
     algo = tail.group(1) if tail and tail.group(1) in ALGO_WORDS else ""
     return fp, algo
@@ -119,7 +126,10 @@ def clean_note(s: str) -> str:
 
 def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "") -> dict:
     """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
-    _guard(fingerprint, public_key, hosts, cluster, note, allow_long_b64=(1,))
+    _guard(fingerprint, public_key, hosts, cluster, note)
+    _guard_stored(hosts, cluster, note)
+    if (fingerprint or "").strip().split(" ", 1)[0] in KEY_ALGOS and not (public_key or "").strip():
+        fingerprint, public_key = "", fingerprint  # 把 .pub 那一行貼到 fingerprint 欄：當成 public_key 收
     if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
         raise SshKeyError("fingerprint 和 public_key 二選一給一個（只給公開的那部分）")
     if (public_key or "").strip():
@@ -135,12 +145,16 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
 
 
 def short(fp: str) -> str:
-    """顯示用前綴：SHA256:abcdefgh／MD5:aa:bb:cc:dd。"""
+    """顯示用前綴：SHA256:abcdefgh。"""
     if fp.startswith("SHA256:"):
         return fp[:7 + FP_SHOW]
-    if fp.startswith("MD5:"):
-        return fp[:4 + 11]
     return fp[:FP_SHOW]
+
+
+def norm_fp_prefix(s: str) -> str:
+    """移除用的前綴：SHA256: 大小寫不拘（後面的 base64 大小寫有分）。"""
+    s = (s or "").strip()
+    return "SHA256:" + s[7:] if s[:7].lower() == "sha256:" else s
 
 
 def clusters_of(entries: list) -> dict:

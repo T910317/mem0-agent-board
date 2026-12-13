@@ -96,10 +96,51 @@ def test_private_key_refused_nothing_stored_not_echoed(db, field, secret):
         assert piece not in msg
 
 
-def test_long_base64_in_other_fields_refused(db):
+_SEED = bytes(range(100, 132))  # 假的 32 位元組（模擬 ed25519 私鑰種子）
+
+
+@pytest.mark.parametrize("field", ["note", "hosts", "cluster"])
+@pytest.mark.parametrize("secret", [
+    base64.b64encode(_SEED).decode(),                                   # 原始種子 base64（44 字）
+    _SEED.hex(),                                                        # 原始種子 hex（64 字）
+    "MC4CAQAwBQYDK2VwBCIEI" + base64.b64encode(_SEED).decode()[:43],    # PKCS#8 DER base64（64 字）
+    "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gunVTLw",  # 私鑰本體中間一行
+    base64.b64encode(_SEED).decode()[:24].replace("+", "a").replace("/", "b"),  # 剛好 24 字也擋
+])
+def test_short_secret_forms_in_stored_fields_refused(db, field, secret):
+    """會原樣存下來的欄位：短格式私鑰（沒有標頭、比 120 字短）也要擋，錯誤訊息不引用原文。"""
+    args = {"fingerprint": FP, "hosts": "r740"}
+    args[field] = secret
+    with pytest.raises(ValueError) as e:
+        _as("codex", server.ssh_key_report, **args)
+    assert db == [] and secret not in str(e.value) and secret[:16] not in str(e.value)
+
+
+def test_normal_notes_and_hosts_still_ok(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740.lan, 192.168.1.20, pve-node-01",
+        cluster="pve-main", note="995 上的 /home/astra/.ssh/id_ed25519_cluster")
+    assert db[0]["metadata"]["note"] == "995 上的 /home/astra/.ssh/id_ed25519_cluster"
+
+
+def test_public_key_pasted_into_fingerprint_field_is_accepted(db):
+    out = _as("codex", server.ssh_key_report, fingerprint=PUB, hosts="r740")
+    assert out["fingerprint"] == FP and "995-secret-hostname" not in json.dumps(db, ensure_ascii=False)
+
+
+def test_only_sha256_and_case_insensitive_prefix(db):
     with pytest.raises(ValueError):
-        _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="A" * 130)
-    assert db == []
+        _as("codex", server.ssh_key_report, fingerprint="MD5:" + ":".join(["ab"] * 16), hosts="a")
+    out = _as("codex", server.ssh_key_report, fingerprint="sha256:" + FP[7:], hosts="a")
+    assert out["fingerprint"] == FP
+    assert _as("codex", server.ssh_key_remove, "sha256:" + FP[7:15])["removed"] == FP[:15]
+
+
+@pytest.mark.parametrize("bad", ["-----BEGIN OPENSSH PRIVATE KEY-----", base64.b64encode(_SEED).decode(), "a b", "../x"])
+def test_list_agent_validated_not_echoed(db, bad):
+    with pytest.raises(ValueError) as e:
+        _as("codex", server.ssh_key_list, agent=bad)
+    assert bad not in str(e.value)
+    assert _as("codex", server.ssh_key_list, agent="CODEX")["agent"] == "codex"
 
 
 @pytest.mark.parametrize("bad", [
@@ -113,7 +154,7 @@ def test_long_base64_in_other_fields_refused(db):
     dict(public_key="ssh-ed25519 notbase64!!", hosts="a"),
     dict(public_key="ssh-rsa " + base64.b64encode(_RAW).decode(), hosts="a"),  # 演算法對不上內容
     dict(public_key=PUB + "\n" + PUB, hosts="a"),
-    dict(fingerprint=FP, hosts="a", note="x" * 81),
+    dict(fingerprint=FP, hosts="a", note="x " * 41),
 ])
 def test_validation(db, bad):
     with pytest.raises(ValueError):
@@ -195,3 +236,20 @@ def test_tool_call_end_to_end_does_not_echo_private_key(db):
         server.current_agent.reset(tok)
     dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
     assert out.root.isError and "私鑰" in dump and "b3BlbnNzaC1rZXktdjE" not in dump and db == []
+
+
+def test_wrong_type_validation_error_not_echoed(db):
+    """參數型別不對（例如把私鑰包成清單）：框架的驗證錯誤會引用輸入，這裡要換成固定訊息。"""
+    from mcp import types
+    handler = server.mcp._mcp_server.request_handlers[types.CallToolRequest]
+    seed = base64.b64encode(_SEED).decode()
+    for args in ({"public_key": [seed], "hosts": "r740"}, {"fingerprint": {"k": seed}, "hosts": "r740"}):
+        req = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(name="ssh_key_report", arguments=args))
+        tok = server.current_agent.set("codex")
+        try:
+            out = asyncio.run(handler(req))
+        finally:
+            server.current_agent.reset(tok)
+        dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
+        assert out.root.isError and seed not in dump and seed[:20] not in dump and "參數型別不對" in dump
+    assert db == []

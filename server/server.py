@@ -2423,7 +2423,7 @@ def _sshkey_report(actor: str, fingerprint: str = "", public_key: str = "", host
 def _sshkey_remove(actor: str, fingerprint: str) -> dict:
     base = _canon(_sub(actor)[0])
     _sshk._guard(fingerprint)
-    key = (fingerprint or "").strip()
+    key = _sshk.norm_fp_prefix(fingerprint)
     if len(key) < 7 + 6:
         raise ValueError("fingerprint 至少給到 SHA256: 後面 6 碼（ssh_key_list 列出來的前綴就可以）")
     with _write_lock:
@@ -2455,8 +2455,10 @@ def _sshkey_list(agent: str = "", host: str = "") -> dict:
         return {"host": host, "clusters": in_cl, "who_can_reach": who,
                 "hint": "via_clusters＝通得到這個 cluster 的任一台，就能從那台跳回這台。" if who else
                         "沒有任何 AI 報過通得到這台；真的需要再問使用者。"}
-    agent = (agent or "").strip()
+    agent = (agent or "").strip().lower()
     if agent:
+        if not re.match(r"^[a-z0-9][a-z0-9._-]{0,39}(:[a-z0-9][a-z0-9._-]{0,39})?$", agent):
+            raise ValueError("agent 要是身分名稱（例如 codex-desk），或填 me 查自己")
         a = _canon(_sub(agent)[0])
         ents = by.get(a, [])
         return {"agent": a, "keys": [_sshkey_public(e) for e in ents], "reach": _sshk.reach(ents, clusters),
@@ -2485,7 +2487,7 @@ def _sshkey_board(items: list) -> dict:
 def ssh_key_report(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "",
                    session: str = "") -> dict:
     """SSH 鑰匙盤點（君子協定）：上圓桌後，把你手上持有的每一把 SSH 鑰匙各報一次（同一把再報＝更新）。
-    只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以）或 public_key（.pub 檔那一行），二選一。
+    只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以；只收 SHA256）或 public_key（.pub 檔那一行），二選一。
     私鑰絕對不要給：看起來像私鑰會整筆拒收、什麼都不存。
     hosts＝這把通哪幾台（主機名或 IP，逗號隔開）；cluster＝屬於哪個 cluster（例如 pve-main），
     通得到 cluster 裡任一台就算整個 cluster 都回得去，cluster 成員由大家報的 hosts 合起來。
@@ -2517,7 +2519,13 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅。
     - 只加一個文字區塊在最前面，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
     - 有結構化輸出（structuredContent）且是 dict 時，另加一個 bulletin 欄位，只看結構化結果的用戶端也看得到。"""
-    res = await _mcp_call_tool_orig(name, arguments)
+    try:
+        res = await _mcp_call_tool_orig(name, arguments)
+    except Exception as e:
+        # SSH 盤點工具：參數型別不對時，框架的驗證錯誤會引用輸入原文（可能是誤貼的私鑰），換成固定訊息、不串原例外
+        if name.startswith("ssh_key_") and "validation error" in str(e).lower():
+            raise ValueError("參數型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
+        raise
     if name in BULLETIN_SKIP_TOOLS:
         return res
     rows = _bulletin_rows_nowait()  # 不等儲存層、不佔任何執行緒（過期時背景重撈）
