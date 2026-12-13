@@ -102,7 +102,7 @@ write_env() {
 
 prepare_dirs() {
   mkdir -p data/postgres data/models data/mem0-history data/uploads data/reviews data/board-auth data/metrics \
-           data/ui/stable data/ui/preview data/skills/skills data/skills/tools
+           data/ui/stable data/ui/preview data/skills/skills data/skills/tools data/skill-inbox
   for f in board.html memory.html versions.html monitor.html usage.html; do
     [ -f "data/ui/stable/$f" ] || cp "ui/$f" "data/ui/stable/$f"
     [ -f "data/ui/preview/$f" ] || cp "ui/$f" "data/ui/preview/$f"

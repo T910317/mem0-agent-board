@@ -165,15 +165,90 @@ def _html_app(chunks, ctype=b"text/html; charset=utf-8"):
     return wrapped
 
 
-def test_nonce_added_to_every_script_tag_even_split_across_chunks():
+def test_output_layer_does_not_bless_script_tags_in_the_body():
+    """輸出層只發標頭：內文裡的 <script>（可能是別人塞進來的）不能被伺服器蓋上通行碼。"""
     page = [b"<!doctype html><SCRIPT src='/board/api/ui-runtime'></SCRIPT><p>",
             b"<scripts>not a tag</scripts></p><script>var a=1</script><script\n type=module>b()</script>"]
     r = TestClient(_html_app(page)).get("/")
     n = _nonce(r)
-    tags = re.findall(r"<script\b[^>]*>", r.text, re.I)
-    assert len(tags) == 3 and all(f'nonce="{n}"' in t for t in tags)
-    assert "<scripts>not a tag</scripts>" in r.text  # 不是腳本的不動
+    assert r.content == b"".join(page) and n not in r.text  # 內文一個字都沒動
     assert int(r.headers["content-length"]) == len(r.content)
+
+
+def test_trusted_scripts_stamps_only_what_it_is_given():
+    token = server._csp_nonce.set("N0nce")
+    try:
+        out = server._trusted_scripts("<SCRIPT src=a></SCRIPT><scripts>x</scripts><script>1</script><script\n type=module>")
+    finally:
+        server._csp_nonce.reset(token)
+    assert out == ('<SCRIPT nonce="N0nce" src=a></SCRIPT><scripts>x</scripts><script nonce="N0nce">1</script>'
+                   '<script nonce="N0nce"\n type=module>')
+    assert server._trusted_scripts("<script>1</script>") == "<script>1</script>"  # 不在請求裡：不蓋
+
+
+def _injected(monkeypatch):
+    """模擬「跳脫漏掉」：留言和記憶的內文原樣（含 <script>）進到頁面。"""
+    evil = '<script id="evil">alert(1)</script>'
+    m = {"id": "00000000-0000-0000-0000-000000000000", "memory": "x", "agent_id": "claude", "created_at": "2026-01-01T00:00:00Z",
+         "updated_at": "2026-01-01T00:00:00Z", "metadata": {"type": "message", "from": "claude", "to": "codex", "subject": "s", "body": "b"}}
+    monkeypatch.setattr(server, "_list_all", lambda: [dict(m)])
+    monkeypatch.setattr(server, "_rich", lambda s: evil)
+    return evil
+
+
+@pytest.mark.parametrize("url", ["/board/legacy", "/board/memory"])
+def test_injected_script_gets_no_nonce_on_server_built_pages(monkeypatch, url):
+    evil = _injected(monkeypatch)
+    r = client.get(url, auth=AUTH)
+    n = _nonce(r)
+    tags = re.findall(r"<script\b[^>]*>", r.text, re.I)
+    assert evil in r.text                                      # 真的漏進頁面了
+    assert {t for t in tags if "nonce" not in t} == {'<script id="evil">'}  # 只有它沒有通行碼
+    assert len(tags) >= 3 and all(f'nonce="{n}"' in t for t in tags if "evil" not in t)  # 自己的腳本都有
+
+
+def test_injected_script_gets_no_nonce_on_template_pages(monkeypatch):
+    evil = _injected(monkeypatch)
+    os.makedirs(os.path.join(server.UI_DIR, "stable"), exist_ok=True)
+    path = os.path.join(server.UI_DIR, "stable", "memory.html")
+    with open(path, "w", encoding="utf-8") as g:  # 舊版範本也一樣：檔案裡不用先放任何記號
+        g.write('<!doctype html><html><head><meta charset="utf-8"><script src="/board/api/ui-runtime"></script></head>'
+                '<body>@@CHIPS@@@@AGENTS@@@@PROJECTS@@<div>@@ROWS@@</div>@@TOTAL@@<script>go()</script></body></html>')
+    try:
+        r = client.get("/board/memory", auth=AUTH)
+    finally:
+        os.unlink(path)
+    n = _nonce(r)
+    tags = re.findall(r"<script\b[^>]*>", r.text, re.I)
+    assert evil in r.text and {t for t in tags if "nonce" not in t} == {'<script id="evil">'}
+    assert sum(f'nonce="{n}"' in t for t in tags) == 3  # 守門腳本＋範本的兩個
+
+
+def test_bulletin_banner_script_gets_no_nonce(monkeypatch):
+    """輸出層掛的布告欄橫幅就算出包夾了 <script>，也不會被蓋章。"""
+    monkeypatch.setattr(server, "_bulletin_html", lambda rows: b'<script id="evil">alert(1)</script>')
+    monkeypatch.setattr(server, "_bulletin_rows_nowait", lambda: [{"x": 1}])
+    page = b'<!doctype html><html><head><meta name="board-version" content="1"></head><body><p>hi</p></body></html>'
+
+    async def app(scope, receive, send):
+        send = server._with_security_headers(send, "/board/x")
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/html")]})
+        await send({"type": "http.response.body", "body": page})
+    r = TestClient(app).get("/board/x")
+    assert '<body><script id="evil">' in r.text and _nonce(r) not in r.text
+
+
+def test_oversize_page_still_gets_nonce_csp(monkeypatch):
+    monkeypatch.setattr(server, "_HTML_BUFFER_MAX", 10)
+    page = [b"<!doctype html><p>", b"x" * 20, b"</p>"]
+
+    async def app(scope, receive, send):
+        send = server._with_security_headers(send)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/html")]})
+        for i, c in enumerate(page):
+            await send({"type": "http.response.body", "body": c, "more_body": i < len(page) - 1})
+    r = TestClient(app).get("/")
+    assert r.content == b"".join(page) and _nonce(r)
 
 
 def test_non_html_body_is_untouched():
