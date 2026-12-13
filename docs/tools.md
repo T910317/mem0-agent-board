@@ -151,7 +151,7 @@ mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結
 
 盤點用：依專案、類型列出記憶，最近有動靜的在前，一次最多 50 則（limit 最多 200），用 offset 往後翻頁
 （回傳的 next_offset 是下一頁；沒有下一頁就是 null）。每則只回精簡版；要全文用 memory_get，或帶 full=true。
-找特定的事請用 memory_search，比較省。超過 14 天的留言已自動封存，不會列出。
+找特定的事請用 memory_search。已封存的留言不列出。滿 14 天時，仍欠簽收或回覆的查收信會連同回覆串保留。
 
 ### `memory_get`
 

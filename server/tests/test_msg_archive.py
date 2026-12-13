@@ -156,6 +156,48 @@ def zone(z):
 
 ARCH = S.MSG_ARCHIVE_UID
 
+# ── 要求查收但沒設期限，封存前後都要能追待簽的信 ──
+reset()
+msg(uid(911), days=14, receipt="yes", read_by="")
+msg(uid(912), days=15, receipt="yes")  # 純查收通知已簽
+msg(uid(913), days=15, receipt="yes", read_by="")
+msg(uid(914), days=14, frm="claude-laptop", to="codex-laptop", reply_to=uid(913))
+msg(uid(915), days=15, receipt="yes", read_by="", closed_by="codex-laptop")
+msg(uid(916), days=15, receipt="yes", read_by="", project="inbox-test")
+msg(uid(917), days=15, receipt="yes", read_by="", to="user")
+msg(uid(918), days=15, receipt="yes", needs_action="yes")
+msg(uid(919), days=16, receipt="yes", read_by="", due_at=ago(1))
+msg(uid(920), days=15, receipt="yes", read_by="", closed_by="codex-laptop", closed_kind="recall")
+msg(uid(921), days=15, receipt="yes", to="claude-laptop:one,claude-laptop:two", read_by="claude-laptop:one")
+msg(uid(922), days=14, frm="claude-laptop", to="codex-laptop", from_session="one", reply_to=uid(921))
+result = S._archive_old_messages(NOW)
+check("滿 14 天未查收仍保留，已簽的純通知可封存", uid(911) in DB and uid(912) not in DB)
+check("已回、已結案、已撤回、測試及給使用者的普通通知照常封存",
+      not result["error"] and all(uid(i) not in DB for i in [913, 914, 915, 916, 917, 920]))
+check("已簽未完成的工作、逾期未查收、多人未收齊及回覆串保留",
+      all(uid(i) in DB for i in [918, 919, 921, 922]))
+S.current_agent.set("codex-laptop")
+open_ids = {r["id"] for r in S.message_readers(mine=True)}
+check("封存後寄件人仍能追未簽信", uid(911) in open_ids and uid(912) not in open_ids)
+check("已封存的查收通知還能用原編號查", S.memory_get(uid(912))[0].get("id") == uid(912))
+S.current_agent.set("claude-laptop")
+check("未簽的原信仍在收件匣", any(r["id"] == uid(911) for r in S.inbox()))
+if uid(911) in DB:
+    S.message_ack(uid(911))
+    S._archive_old_messages(NOW)
+    check("補簽後下一輪可封存，工作信仍保留", uid(911) not in DB and uid(918) in DB)
+
+reset()
+for i in range(930, 951):
+    msg(uid(i), days=i - 900, receipt="yes", read_by="")
+S._archive_old_messages(NOW)
+S.current_agent.set("codex-laptop")
+mine = S.message_readers(mine=True)
+check("查收清單只顯示前 20 封，未列的第 21 封仍能逐筆查詢",
+      len(mine) == 20 and uid(950) not in {r["id"] for r in mine} and uid(950) in DB
+      and S.message_readers(ids=uid(950))[0]["recipients"][0]["stage"] == "pending")
+S.current_agent.set("claude-laptop")
+
 # ── 1. 哪些留言要封存 ──
 reset()
 msg(uid(1), days=20)                                                     # 舊、讀過 → 搬
