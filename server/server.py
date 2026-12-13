@@ -5294,6 +5294,8 @@ def _review_list() -> list:
         if not f.endswith(".json") or f.endswith((".refs.json", ".state.json")) or not REVIEW_ID_RE.match(rid):
             continue
         data = _review_read(rid, ".json", {}) or {}
+        if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
+            continue  # 不是審核清單（例如別的帳本檔）就不列
         state = _review_read(rid, ".state.json", {}) or {}
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
@@ -5639,7 +5641,7 @@ _quiz_lock = threading.Lock()
 
 def _quiz_state() -> dict:
     try:
-        with open(os.path.join(REVIEW_DIR, "quiz-state.json"), encoding="utf-8") as f:
+        with open(_curate_file("quiz-state.json"), encoding="utf-8") as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
@@ -5648,7 +5650,7 @@ def _quiz_state() -> dict:
 
 def _quiz_save(d: dict) -> None:
     os.makedirs(REVIEW_DIR, exist_ok=True)
-    p = os.path.join(REVIEW_DIR, "quiz-state.json")
+    p = _curate_file("quiz-state.json")
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False)
     os.replace(p + ".tmp", p)
@@ -6178,8 +6180,13 @@ CURATE_AT = (6, 5, 0)                                       # 週日 05:00（避
 CURATE_CATCHUP_SECONDS = 900                                # 伺服器起來時上一輪超過 7 天沒跑：15 分鐘後補跑
 
 
+CURATE_STATE_DIR = "state"  # 自動整理與抽問的帳本放子資料夾，不混進審核清單目錄
+
+
 def _curate_file(name: str) -> str:
-    return os.path.join(REVIEW_DIR, name)
+    d = os.path.join(REVIEW_DIR, CURATE_STATE_DIR)
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, name)
 
 
 def _curate_mode() -> dict:
@@ -6268,7 +6275,24 @@ def _curate_journal(data=None):
 def _curate_recover() -> str:
     """帳本裡有丟了但清單沒傳上去的：補進那週的清單（已丟回收桶分組），回補了哪一週；沒有要補的回空字串。"""
     j = _curate_journal()
-    if not j or j.get("uploaded") or not j.get("items"):
+    if not j or j.get("uploaded"):
+        return ""
+    # 帳本先記了「打算丟哪些」：刪成功但還沒來得及記回收桶編號就掛掉的，去封存區照原 id＋這輪的理由開頭找回來
+    got = {it.get("id") for it in j.get("items") or []}
+    want = [it for it in j.get("planned") or [] if it.get("id") not in got]
+    if want:
+        prefix = f"{_cur.AUTO_PREFIX} {j['run']}："
+        trash = {}
+        for a in _archive_list():
+            am = a.get("metadata") or {}
+            if am.get("type") == "memory_trash" and str(am.get("reason") or "").startswith(prefix):
+                trash[am.get("memory_id")] = a.get("id")
+        for it in want:
+            if it["id"] in trash:
+                j.setdefault("items", []).append({**it, "trash_id": trash[it["id"]]})
+    if not j.get("items"):
+        j["uploaded"] = True  # 什麼都沒丟成：帳本結清
+        _curate_journal(j)
         return ""
     rid = f"curate-{j['run']}"
     review = _review_read(rid, ".json") or {
@@ -6290,6 +6314,29 @@ def _curate_recover() -> str:
     return j["run"]
 
 
+def _curate_declined(versions: dict) -> set:
+    """以前幾週的整理清單裡，使用者按「不要」的記憶（而且內容沒變）：不再送去給人看，讓排隊的輪得到。"""
+    out = set()
+    if not os.path.isdir(REVIEW_DIR):
+        return out
+    for f in os.listdir(REVIEW_DIR):
+        if not (f.startswith("curate-") and f.endswith(".state.json")):
+            continue
+        rid = f[:-len(".state.json")]
+        try:
+            data = _review_read(rid, ".json", {}) or {}
+            state = _review_read(rid, ".state.json", {}) or {}
+        except ValueError:
+            continue
+        for _, g, it in _review_items(data):
+            if (state.get(it.get("id")) or {}).get("status") != "skipped":
+                continue
+            for o in it.get("originals") or []:
+                if o.get("id") and o.get("version") and versions.get(o["id"]) == o["version"]:
+                    out.add(o["id"])
+    return out
+
+
 def _curate_run(apply=None, now=None, force=False) -> dict:
     """跑一輪整理。apply=None 照模式決定；回這輪的摘要，並把清單上傳到記憶頁「審核」。
     同一個 ISO 週已經跑過就跳過（force=True 才重跑），免得補跑＋週日排程把清單整份換掉、或一週丟兩批。"""
@@ -6299,7 +6346,7 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
     y, w, _ = now.isocalendar()
     run_id = f"{y}-W{w:02d}"
     pending = _curate_journal()
-    if pending.get("items") and not pending.get("uploaded"):
+    if (pending.get("items") or pending.get("planned")) and not pending.get("uploaded"):
         recovered = _curate_recover()  # 上次丟了但清單沒傳成：先補，這週那批就不重挑
         if recovered == run_id:
             return {"skipped": True, "run": run_id, "reason": "補上這週上次沒傳成功的清單", "recovered": recovered}
@@ -6322,7 +6369,7 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
     do = (mode["mode"] == "auto") if apply is None else bool(apply)
     items = _list_all()
     versions = {m.get("id"): _version(m.get("memory")) for m in items}
-    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id)
+    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id, declined=_curate_declined(versions))
     def build(ro, applied):
         return {
             "id": f"curate-{run_id}", "title": f"記憶自動整理 {run_id}" + ("" if applied else "（演練）"),
@@ -6362,8 +6409,8 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         upload(review, False)
     done, failed, upload_failed = [], [], []
     if do:
-        journal = {"run": run_id, "at": _now_tw(), "uploaded": False, "items": []}
-        _curate_journal(journal)  # 寫不了帳本就不刪
+        journal = {"run": run_id, "at": _now_tw(), "uploaded": False, "items": [], "planned": p["auto"]}
+        _curate_journal(journal)  # 先記「打算丟哪些」；寫不了帳本就不刪
         token = current_agent.set(_cur.CURATOR)
         try:
             for it in p["auto"]:

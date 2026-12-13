@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import math
 import re
 import unicodedata
@@ -176,7 +177,7 @@ def _mem_only(items: list) -> list:
     return [m for m in items if (m.get("metadata") or {}).get("type") in ("decision", "note")]
 
 
-def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
+def plan(items: list, now: dt.datetime | None = None, run_id: str = "", declined: set | None = None) -> dict:
     """回 {"auto": [...], "human": [...], "carry": n, "rules": RULES}。每項：
     {"id", "rule", "reason", "keep"（重複時留下的那筆）, "label", "project", "author", "text"}。
     只挑 decision／note；status、留言、claim 不碰。"""
@@ -206,7 +207,8 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
             by_fp[((m.get("metadata") or {}).get("project") or "", fingerprint(m.get("memory") or ""))].append(m)
     for rows in by_fp.values():
         if len(rows) < 2 or any(restored(r) for r in rows):
-            continue  # 使用者從回收桶救回過其中一筆：這組整組不碰，免得救回來又刪掉它的雙胞胎
+            kept.update(r["id"] for r in rows if len(rows) > 1)  # 救回過其中一筆：整組受保護，後面的規則也不碰
+            continue
         rows.sort(key=order)
         keep = next((r for r in rows if labels[r["id"]] == "locked"), rows[0])
         kept.add(keep["id"])
@@ -272,7 +274,11 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
     for it in sorted(picked.values(), key=lambda x: (x["born"], x["id"])):
         if it["label"] == "locked":
             continue  # 伺服器控制的保護：連人看都不用排
-        (human if it["label"] == "claimed" or it["rule"] == "near_diff" else auto).append(it)
+        if it["label"] == "claimed" or it["rule"] == "near_diff":
+            if it["id"] not in (declined or set()):  # 你以前按過「不要」而且內容沒變的，不再問
+                human.append(it)
+        else:
+            auto.append(it)
     carry = max(0, len(auto) - RULES["max_auto"]) + max(0, len(human) - RULES["max_human"])
     for it in auto:
         it["run"] = run_id
@@ -328,6 +334,21 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
         if t and (p not in last or t > last[p]):
             last[p] = t
     trash = [a for a in archive if (a.get("metadata") or {}).get("type") == "memory_trash"]
+    # 曲線的「新增」要含後來被刪掉的：從回收桶快照找回它當初的寫入時間（救回來的已經在活的那邊算過，不重複）
+    for a in trash:
+        am = a.get("metadata") or {}
+        if am.get("restored_id") or am.get("orig_type") not in ("decision", "note"):
+            continue
+        try:
+            snap = json.loads(a.get("memory") or "{}")
+        except ValueError:
+            continue
+        t = parse_time(snap.get("created_at"))
+        if t:
+            k = _week(t, tz)
+            if k in curve:
+                curve[k][am["orig_type"]] += 1
+                by_agent[snap.get("agent_id") or am.get("author") or "（不明）"]["recent"][k] += 1
     auto_n = auto_undo = 0
     undo_since = now - dt.timedelta(weeks=RULES["undo_weeks"])  # 復原率只看最近幾週，舊帳不會讓它永遠回不到自動
     for a in trash:

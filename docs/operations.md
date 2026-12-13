@@ -236,7 +236,7 @@ docker compose exec -T postgres psql -U roundtable -d roundtable -c "create inde
 - 內文是決策或自稱「使用者決定」的，規則不敢自己丟，放進「要你決定」給人按。
 - 一輪最多自動丟 50 筆，多的留到下一輪。
 - 預設是**演練**（`CURATE_MODE=dry`）：只列出「會丟哪些」，什麼都不動。看了幾週覺得準，在 `.env` 加 `CURATE_MODE=auto` 再重啟，才會真的丟。
-- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式。
+- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/state/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式。
 - 不想要排程：`.env` 加 `CURATE=0`（報表照常）。
 
 ### 告示牌與進度卡提醒

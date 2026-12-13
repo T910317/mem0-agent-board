@@ -370,3 +370,70 @@ def test_upload_failure_recovered_next_round(db, monkeypatch):
     items = server._review_get(r["review_id"])["data"]["tabs"][0]["groups"][-1]["items"]
     assert [x["trash_id"] for x in items] == r["upload_failed_trash_ids"]
     assert server._curate_journal()["uploaded"] is True
+
+
+def test_bookkeeping_files_not_in_review_list(db):
+    _seed(db, "同一句話", days_ago=5)
+    _seed(db, "同一句話", days_ago=1)
+    server._curate_run()
+    with open(os.path.join(server.REVIEW_DIR, "stray.json"), "w") as f:
+        f.write("{}")
+    assert [x["id"] for x in server._review_list()] == [f"curate-{server._curate_last()['run']}"]
+
+
+def test_curve_counts_deleted_additions():
+    import json as _j
+    snap = {"id": "m1", "agent_id": "codex", "created_at": NOW.isoformat(), "memory": "x", "metadata": {}}
+    trash = [{"id": "t1", "memory": _j.dumps(snap), "metadata": {"type": "memory_trash", "orig_type": "note",
+                                                                 "at": NOW.isoformat(), "reason": "手動"}}]
+    s = C.stats([], trash, now=NOW, weeks=2)
+    assert s["curve"][-1]["note"] == 1 and s["curve"][-1]["deleted"] == 1 and s["total"] == 0
+
+
+def test_restored_group_protected_from_near_rule():
+    base = "轉送站 1.1.0 已經在 VM219 上線，快照 pre-relay110-20261213，測試信通過，路由表同步成本機版"
+    orig = mem(base, days_ago=3)
+    back = mem(base, days_ago=3, restored_from="t1", restored_by="codex")
+    newer = mem(base + "。", days_ago=1)
+    p = C.plan([orig, back, newer], now=NOW)
+    assert orig["id"] not in {x["id"] for x in p["auto"] + p["human"]}
+
+
+def test_declined_not_asked_again():
+    a = mem("使用者決定：同一句", days_ago=5)
+    b = mem("使用者決定：同一句", days_ago=1)
+    assert [x["id"] for x in C.plan([a, b], now=NOW)["human"]] == [b["id"]]
+    assert C.plan([a, b], now=NOW, declined={b["id"]})["human"] == []
+
+
+def test_declined_from_previous_review(db, monkeypatch):
+    monkeypatch.setattr(server, "CURATE_MODE", "auto")
+    _seed(db, "使用者決定：同一句", days_ago=5)
+    b = _seed(db, "使用者決定：同一句", days_ago=1)
+    r = server._curate_run()
+    data = server._review_get(r["review_id"])["data"]
+    iid = data["tabs"][0]["groups"][0]["items"][0]["id"]
+    server._review_write(r["review_id"], ".state.json", {iid: {"status": "skipped"}})
+    versions = {x["id"]: server._version(x["memory"]) for x in server._list_all()}
+    assert server._curate_declined(versions) == {b["id"]}
+
+
+def test_planned_deletion_recovered_after_crash(db, monkeypatch):
+    monkeypatch.setattr(server, "CURATE_MODE", "auto")
+    _seed(db, "同一句話", days_ago=5)
+    b = _seed(db, "同一句話", days_ago=1)
+    real = server._curate_journal
+
+    def crash(data=None):  # 第一筆刪成功後要追加帳本時掛掉
+        if data is not None and data.get("items"):
+            raise SystemExit("crash")
+        return real(data)
+    monkeypatch.setattr(server, "_curate_journal", crash)
+    with pytest.raises(SystemExit):
+        server._curate_run()
+    monkeypatch.setattr(server, "_curate_journal", real)
+    assert b["id"] not in {x["id"] for x in server._list_all()}
+    r2 = server._curate_run()
+    assert r2.get("recovered")
+    items = server._review_get(f"curate-{r2['run']}")["data"]["tabs"][0]["groups"][-1]["items"]
+    assert items and items[0]["memory_id"] == b["id"] and items[0]["trash_id"]

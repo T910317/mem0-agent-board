@@ -1315,11 +1315,13 @@ try{const r=await fetch('/board/api/memory/stats?weeks=12',{cache:'no-store',hea
 if(r.status===404){render({enabled:false,error:'伺服器還沒更新到有成長報表的版本'});return}render(await r.json().catch(()=>null))}
 catch(e){render({enabled:false,error:'讀不到成長報表，等一下再試'})}finally{busy=false}}
 // 自動整理丟掉的卡片（審核分頁的唯讀分組）補「還原」鈕
-let tids=null,tbusy=false;
-async function trashIds(){if(tids||tbusy)return tids;tbusy=true;try{const r=await fetch('/board/api/review/list',{cache:'no-store',headers:{Accept:'application/json'}});const l=await r.json();const m={};
-for(const x of (Array.isArray(l)?l:[]).filter(x=>/^curate-/.test(x.id)).slice(0,8)){const q=await fetch('/board/api/review/'+encodeURIComponent(x.id),{cache:'no-store'});const j=await q.json().catch(()=>null);
-for(const t of ((j&&j.data&&j.data.tabs)||[]))for(const g of t.groups||[])if(g.readonly)for(const it of g.items||[])if(it.trash_id)m[it.id]=it.trash_id}tids=m}catch(e){}finally{tbusy=false}return tids}
-async function addButtons(){const cards=[...document.querySelectorAll('#rvPanel .card[id^="card-a"]')].filter(c=>!c.querySelector('.cur-restore'));if(!cards.length)return;const m=await trashIds();if(!m)return;
+const tids={},tseen=new Set();let tbusy=false;
+// 需要時才載入：畫面上有還沒對到回收桶編號的卡片，就從新到舊一份一份讀自動整理清單，找齊就停（舊清單也找得到）
+async function trashIds(need){if(tbusy)return tids;tbusy=true;try{const r=await fetch('/board/api/review/list',{cache:'no-store',headers:{Accept:'application/json'}});const l=await r.json();
+for(const x of (Array.isArray(l)?l:[]).filter(x=>/^curate-/.test(x.id))){if(need.every(id=>tids[id]))break;if(tseen.has(x.id))continue;tseen.add(x.id);
+const q=await fetch('/board/api/review/'+encodeURIComponent(x.id),{cache:'no-store'});const j=await q.json().catch(()=>null);
+for(const t of ((j&&j.data&&j.data.tabs)||[]))for(const g of t.groups||[])if(g.readonly)for(const it of g.items||[])if(it.trash_id)tids[it.id]=it.trash_id}}catch(e){}finally{tbusy=false}return tids}
+async function addButtons(){const cards=[...document.querySelectorAll('#rvPanel .card[id^="card-a"]')].filter(c=>!c.querySelector('.cur-restore'));if(!cards.length)return;const need=cards.map(c=>c.id.slice(5));const m=need.every(id=>tids[id])?tids:await trashIds(need);
 for(const card of cards){const tid=m[card.id.slice(5)];if(!tid||card.querySelector('.cur-restore'))continue;
 const d=document.createElement('div');d.className='cur-restore';d.innerHTML='<button class="btn ghost" type="button">還原這筆</button>';
 d.firstChild.addEventListener('click',async ev=>{const bt=ev.currentTarget;bt.disabled=true;bt.textContent='還原中…';
