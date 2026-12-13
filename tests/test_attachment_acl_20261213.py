@@ -45,3 +45,16 @@ def test_acl_off_keeps_old_behaviour(setup, monkeypatch):
         assert server.attachment_get(FID) is not None
     finally:
         server.current_agent.reset(tok)
+
+
+def test_files_route_uses_same_acl(setup):
+    from starlette.testclient import TestClient
+    c = TestClient(server.app)
+    out = {"authorization": "Bearer test-token-claude-0123456789abcdef0123456789"}
+    assert c.get("/files/" + FID, headers=out).status_code == 200  # claude 是寄件人
+    server.TOKENS["test-token-outsider-0123456789abcdef012345"] = "hermes"
+    try:
+        r = c.get("/files/" + FID, headers={"authorization": "Bearer test-token-outsider-0123456789abcdef012345"})
+        assert r.status_code == 404
+    finally:
+        server.TOKENS.pop("test-token-outsider-0123456789abcdef012345", None)
