@@ -2150,7 +2150,6 @@ def message_ack(message_id: str, session: str = "") -> dict:
     raise ValueError("找不到這則留言")
 
 
-@mcp.tool()
 def _attachment_path(file_id: str, who: str) -> str:
     """附件路徑；留言權限開著時，只有讀得到「附這張圖的留言」的人拿得到，否則跟不存在一樣。
     attachment_get 和 /files/ 兩個入口都走這裡，不能只擋一邊。"""
@@ -2162,6 +2161,7 @@ def _attachment_path(file_id: str, who: str) -> str:
     return p
 
 
+@mcp.tool()
 def attachment_get(file_id: str) -> Image:
     """看留言附的圖片（例如使用者貼的截圖）。file_id 來自 inbox 回傳的 attachments。"""
     p = _attachment_path(file_id, current_agent.get())

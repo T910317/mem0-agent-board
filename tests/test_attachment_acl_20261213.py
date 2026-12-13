@@ -58,3 +58,11 @@ def test_files_route_uses_same_acl(setup):
         assert r.status_code == 404
     finally:
         server.TOKENS.pop("test-token-outsider-0123456789abcdef012345", None)
+
+
+def test_attachment_get_is_the_registered_tool():
+    """@mcp.tool() 要掛在 attachment_get 上；內部的 _attachment_path 帶 who 參數，掛成工具等於讓 AI 冒用別人身分查附件。"""
+    import asyncio
+    names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+    assert "attachment_get" in names
+    assert not any(n.startswith("_") for n in names)
