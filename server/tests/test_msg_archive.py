@@ -8,6 +8,7 @@ import sys
 import threading
 import types
 import uuid
+from unittest.mock import patch
 
 NEW_DIR = sys.argv[1]
 
@@ -352,6 +353,140 @@ finally:
 tpe = dt.timezone(dt.timedelta(hours=8))
 when = dt.datetime.now(tpe) + dt.timedelta(seconds=slept[0])
 check("下一輪排在台北時間 04:30、一天內", 0 < slept[0] <= 86400 and (when.hour, when.minute) in ((4, 30), (4, 29)))
+
+# ── 12. 同一封留言的撤回歷程，連同舊信與封存讀回 ──
+reset()
+S.current_agent.set("codex-laptop")
+mid = uid(500)
+original = msg(mid, from_session="writer")
+check("未撤回留言有空紀錄", S.memory_get(mid)[0]["recall_log"] == "")
+put(uid(501), "測試筆記", type="note")
+check("非留言不新增欄位", not ({"closed", "recall_log"} & S.memory_get(uid(501))[0].keys()))
+
+
+def events(i):
+    return [json.loads(line) for line in S.memory_get(i)[0]["recall_log"].splitlines()]
+
+
+why = "寄錯\n更正\u2028備註\u2029結尾\x85確認"
+with patch.object(S, "_now_tw", return_value="2026-01-01T00:00:00+08:00"):
+    for n in range(30):
+        S.message_recall(mid, why, session="writer")
+        if n == 0:
+            check("目前撤回與歷史同時可讀", S.memory_get(mid)[0]["closed"]["kind"] == "recall"
+                  and events(mid)[0]["reason"] == why)
+        S._recall("user", mid, "", undo=True)  # 公告欄沒有填取消原因
+history = events(mid)
+check("同秒反覆操作仍有 60 個獨立事件，保留最早原因", len({x["id"] for x in history}) == 60
+      and [x["kind"] for x in history] == ["撤回", "取消撤回"] * 30 and history[0]["reason"] == why
+      and history[0]["actor"] == "codex-laptop:writer" and history[-1]["actor"] == "user"
+      and history[-1]["reason"] == "" and all(x["at"] == "2026-01-01T00:00:00+08:00" for x in history))
+check("復原後只移除現況，保留原文", "closed" not in S.memory_get(mid)[0] and S.memory_get(mid)[0]["text"] == original["memory"])
+S.current_agent.set("claude-laptop")
+S.message_ack(mid)
+check("已讀不改歷史，全文列表與原編號讀回一致", events(mid) == history
+      and S.memory_list(type="message", full=True)["items"][0]["recall_log"] == S.memory_get(mid)[0]["recall_log"])
+S.current_agent.set("codex-laptop")
+S.message_close(mid, "已完成")
+S.message_close(mid, "取消", undo=True)
+check("一般結案與取消不改歷史", events(mid) == history)
+with patch.object(S, "_routes", return_value={}):
+    sent = S.message_send("user", "新主旨", session="writer", closes=f"{mid},{mid}")
+new_id = S._first_id(sent["result"])
+with patch.dict(os.environ, RT_MSG_ACL="on"):
+    S.current_agent.set("claude-laptop")
+    source, other = S.memory_get(f"{mid},{new_id}")
+    check("舊信收件人能查取代紀錄，不能讀新信或看到新主旨", "error" in other
+          and source["closed"]["reason"] == f"已由 {new_id} 取代" and "新主旨" not in source["recall_log"])
+S.current_agent.set("codex-laptop")
+S.message_close(mid, "取消結案", undo=True)
+entry = events(mid)[-1]
+check("同一舊信只記一次取代，取消結案也保留", sent["closed"] == [mid] and events(mid)[:-1] == history
+      and entry["kind"] == "被取代" and entry["superseded_by"] == new_id and "新主旨" not in entry["reason"])
+with patch.dict(os.environ, RT_MSG_ACL="on"):
+    S.current_agent.set("other-test")
+    check("未列為收寄件人不能讀歷程", "error" in S.memory_get(mid)[0] and not S.memory_list(type="message", full=True)["items"])
+    S.current_agent.set("codex-laptop")
+    before = S.memory_get(mid)[0]["recall_log"]
+    S._archive_msg(DB[mid])
+    check("封存後依原編號保留全部紀錄", S.memory_get(mid)[0]["recall_log"] == before and mid not in DB)
+    S.current_agent.set("other-test")
+    check("封存後仍不能跨信讀歷程", "error" in S.memory_get(mid)[0])
+S.current_agent.set("codex-laptop")
+
+reset()
+legacy = msg(uid(502), closed_kind="recall", closed_by="user", closed_reason="舊的撤回", closed_at="2025-01-02 03:04")
+old = events(uid(502))[0]
+check("只有舊現況也可讀，重讀不改資料或編號", old == events(uid(502))[0] and old["source"] == "legacy"
+      and old["at"] == "2025-01-02 03:04" and old["actor"] == "user" and "recall_log" not in legacy["metadata"])
+S.message_recall(uid(502), "確認恢復", undo=True)
+check("取消前保留舊事件", events(uid(502))[0] == old and events(uid(502))[1]["reason"] == "確認恢復")
+msg(uid(503), was_recalled="yes", closed_by="user", closed_reason="後來的結案")
+marker = events(uid(503))[0]
+check("只有舊標記就不推測原因、時間與操作者", marker["kind"] == "歷史待核對"
+      and not any(marker[k] for k in ("at", "actor", "reason")))
+msg(uid(504), closed_by="user", closed_reason="已由另一組接手")
+check("不從一般結案文案推斷取代", S.memory_get(uid(504))[0]["recall_log"] == "")
+msg(uid(507), closed_kind="recall", closed_by="user", recall_replies="未知", recall_log="舊格式")
+mixed = S.memory_get(f"{uid(507)},{uid(504)}")
+check("舊計數無法判讀仍能整批讀取", mixed[0]["closed"]["replies"] is None and mixed[1]["id"] == uid(504))
+S.message_recall(uid(507), "恢復", undo=True)
+check("既有文字照留，新事件另起一行", S.memory_get(uid(507))[0]["recall_log"].startswith("舊格式\n{"))
+
+# ── 13. 寫後讀回和封存重試的失敗情境 ──
+reset()
+msg(mid)
+S.message_recall(mid, "先撤回")
+real_update = S.STORE.update
+
+
+def omit_log(i, text, md):
+    real_update(i, text, {k: v for k, v in md.items() if k != "recall_log"})
+
+
+def failed(fn):
+    try:
+        fn()
+    except S.ShownError:
+        return True
+    return False
+
+
+with patch.object(S.STORE, "update", side_effect=omit_log):
+    check("後端漏存紀錄時取消不報成功，保留撤回狀態", failed(lambda: S.message_recall(mid, "取消", undo=True))
+          and S.memory_get(mid)[0]["closed"]["kind"] == "recall")
+    msg(uid(505))
+    with patch.object(S, "_routes", return_value={}):
+        sent = S.message_send("claude-laptop", "取代測試", closes=uid(505))
+    check("新信已寄出但舊信紀錄漏存，列出未確認的舊信並恢復原狀", sent["sent"] and sent["closed"] == []
+          and sent["failed_closes"] == [uid(505)] and S._first_id(sent["result"]) in DB
+          and "closed" not in S.memory_get(uid(505))[0])
+msg(uid(506))
+with patch.object(S, "_send", return_value={"results": [{"id": uid(999)}]}):
+    sent = S.message_send("claude-laptop", "缺新信", closes=uid(506))
+check("新信讀不到不結舊信", sent["failed_closes"] == [uid(506)] and "closed" not in S.memory_get(uid(506))[0])
+with patch.object(S.STORE, "get", side_effect=TimeoutError), patch.object(S.STORE, "update", wraps=real_update) as writes:
+    check("讀回逾時不重寫", failed(lambda: S.message_recall(uid(506), "正常撤回")) and writes.call_count == 1)
+check("逾時後仍以真正的儲存結果為準", events(uid(506))[0]["reason"] == "正常撤回")
+kept = S.memory_get(uid(506))[0]["recall_log"]
+
+
+def last_line(i, text, md):
+    real_update(i, text, dict(md, recall_log=md["recall_log"].splitlines()[-1]))
+
+
+with patch.object(S.STORE, "update", side_effect=last_line):
+    check("只剩最後一行也算失敗，取消前事件及撤回狀態均保留", failed(lambda: S.message_recall(uid(506), "復原", undo=True))
+          and S.memory_get(uid(506))[0]["recall_log"] == kept and S.memory_get(uid(506))[0]["closed"]["kind"] == "recall")
+
+reset()
+msg(mid)
+FAULT["delete_noop"] = True
+check("先模擬搬一半", failed(lambda: S._archive_msg(DB[mid])) and mid in DB)
+FAULT["delete_noop"] = False
+S.message_recall(mid, "搬到一半才撤回")
+check("舊封存副本不能蓋掉新事件", failed(lambda: S._archive_msg(DB[mid])) and mid in DB
+      and len(zone(ARCH)) == 1 and events(mid)[0]["reason"] == "搬到一半才撤回")
 
 print("\n全部通過" if not fails else "\n有 %d 項失敗：%s" % (len(fails), "、".join(fails)))
 sys.exit(1 if fails else 0)
