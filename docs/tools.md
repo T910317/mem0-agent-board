@@ -30,6 +30,7 @@
 
 開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
 Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
+做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。
 
 ### `claim_release`
 
@@ -73,6 +74,7 @@ due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion �
 receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
 →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
 只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
+回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
 
 ### `message_close`
 

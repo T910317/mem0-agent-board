@@ -800,6 +800,50 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
     return out
 
 
+# ---- 告示牌／進度卡軟提醒（不擋，只在回應多一個 nudge 欄位）----
+# 告示牌（claim）是開工鎖、進度卡是給別人查進度的地方；實查發現常被跳過，進度只寫在訊息裡，別人只好翻訊息。
+NUDGE_ON = os.environ.get("NUDGE", "1") != "0"
+CLAIM_HIDE_DAYS = 7          # 公告欄不顯示超過 7 天沒更新的舊牌子（資料還在，claim_check 照列、成長報表照算）
+CLAIM_PILE = 3               # 同身分同專案同時掛到這麼多張，提醒收牌
+STATUS_STALE_HOURS = 24      # 寄像進度的訊息時，進度卡超過這麼久沒更新就提醒
+PROGRESS_RE = re.compile(r"完成|做完|上線|已合|進度|回報|現況|結果|PASS|FAIL|done|修好|搞定", re.I)
+RECEIPT_RE = re.compile(r"已讀|已閱|收到|簽收")
+
+
+def _nudge_send(me: str, project: str, subject: str) -> list:
+    """寄訊息時的提醒：像進度回報、但專案進度卡沒有或很久沒更新；或在這個專案自己沒掛著有效的告示牌。"""
+    if not NUDGE_ON or not project or project == "general" or not PROGRESS_RE.search(subject or ""):
+        return []
+    out = []
+    items = _list_all()
+    card = next((m for m in items if _match(m, type="status", project=project)), None)
+    if card is None:
+        out.append(f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。")
+    elif _age_hours(card) > STATUS_STALE_HOURS:
+        out.append(f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。")
+    mine = [m for m in items if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)
+            and _age_hours(m) <= CLAIM_TTL_HOURS]
+    if not mine:
+        out.append(f"你在 {project} 沒有掛著有效的告示牌；開工前請 claim_create（像電閘上鎖），收工 claim_release。")
+    return out
+
+
+def _nudge_claim(me: str, project: str, summary: str) -> list:
+    if not NUDGE_ON:
+        return []
+    out = []
+    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    if len(mine) >= CLAIM_PILE:
+        out.append(f"你在 {project} 現在掛著 {len(mine)} 張告示牌；做完的請 claim_release，牌子堆太多大家就不看了。")
+    if RECEIPT_RE.search(summary or ""):
+        out.append("告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
+    return out
+
+
+def _claim_hidden(m: dict) -> bool:
+    return _age_hours(m) > CLAIM_HIDE_DAYS * 24
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_check(project: str = "", target: str = "") -> list:
     """查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。"""
@@ -818,7 +862,8 @@ def claim_check(project: str = "", target: str = "") -> list:
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_create(project: str, target: str, summary: str, session: str = "") -> dict:
     """開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
-    Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。"""
+    Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
+    做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。"""
     p, t = _proj(project), _clean(target, "target", 80).lower()
     me = current_agent.get()
     sess = _label(session)
@@ -846,6 +891,12 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
                                "代表你的另一個對話可能正在做，請先問使用者。"}
         res = _add(text, md)
     out = {"by": me, "result": res}
+    try:  # 只是提醒，出錯不能讓認領失敗
+        nudge = _nudge_claim(me, p, summary)
+        if nudge:
+            out["nudge"] = nudge
+    except Exception as e:
+        print(f"[提醒] 認領提醒失敗：{e!r}", flush=True)
     if stale:
         out["warning"] = "這個目標有別人已過期的 claim（見 stale_claims），你已接手，請告訴使用者。"
         out["stale_claims"] = stale
@@ -1504,7 +1555,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
     receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
     →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
-    只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。"""
+    只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
+    回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。"""
     me = current_agent.get()
     auto = None
     if (to or "").strip().lower() == "auto":
@@ -1539,6 +1591,12 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         out["report"] = report
     if auto:
         out["auto"] = auto
+    try:  # 信已寄出：提醒出錯不能讓寄信變成失敗
+        nudge = _nudge_send(me, _proj(project) if (project or "").strip() else "", subject)
+        if nudge:
+            out["nudge"] = nudge
+    except Exception as e:
+        print(f"[提醒] 寄信提醒失敗（信已寄出）：{e!r}", flush=True)
     if old:
         new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
         out["closed"] = [_close(by, mid, f"已由 {new_id or '新留言'} 取代：{_body(subject, 'subject')[:60]}")["id"] for mid in old]
@@ -4083,7 +4141,7 @@ def _board_html() -> str:
     items = _list_all()
     msgs = sorted([m for m in items if (m.get("metadata") or {}).get("type") == "message" and not _is_test(m)],
                   key=lambda m: str(m.get("created_at")), reverse=True)[:80]
-    claims = [m for m in items if (m.get("metadata") or {}).get("type") == "claim"]
+    claims = [m for m in items if (m.get("metadata") or {}).get("type") == "claim" and not _claim_hidden(m)]
     todo = [m for m in msgs if _is_todo(m)]
     agents = sorted({(m.get("metadata") or {}).get("from", "?") for m in msgs})
 
@@ -4319,16 +4377,18 @@ def _feed(limit: int, multi: bool = False) -> dict:
     # 不然「還沒完成」只篩得到最近 n 則，更舊的待辦會被說成「沒有待辦」。
     for m in [m for m in msgs[:-n] if _is_todo(m)] + msgs[-n:]:
         out.append(_message_feed(m, items, active))
-    claims = []
+    claims, hidden = [], 0
     for m in items:
         md = m.get("metadata") or {}
-        if md.get("type") == "claim":
+        if md.get("type") == "claim" and _claim_hidden(m):
+            hidden += 1  # 超過 7 天沒更新的舊牌子不上公告欄（資料還在，成長報表照算）
+        elif md.get("type") == "claim":
             ts = m.get("updated_at") or m.get("created_at")
             claims.append({"target": md.get("target") or "?", "agent": m.get("agent_id") or "?",
                            "who": _who(m.get("agent_id")), "when": _rel(ts), "old": _age_hours(m) > CLAIM_TTL_HOURS,
                            "text": _rich(CLAIM_PREFIX.sub("", m.get("memory") or ""))})
     statuses, research = _whiteboard(items)
-    return {"messages": out, "total": len(msgs), "todo": todo, "todo_by": todo_by, "claims": claims,
+    return {"messages": out, "total": len(msgs), "todo": todo, "todo_by": todo_by, "claims": claims, "claims_hidden": hidden,
             "recipients": sorted(_recipients() - {"user"}), "statuses": statuses, "research": research,
             "sessions": _session_names(),
             "aliases": {n: _canon(n) for s in ALIAS_SETS for n in s if _canon(n) != n},
