@@ -1348,7 +1348,10 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
             out.append(t)
             continue
         if lab.startswith("local_"):
-            full = next((k for k in by_id if k.startswith(lab)), None)
+            hits = [k for k in by_id if k.startswith(lab)]
+            if len(hits) > 1:
+                raise ValueError(f"{lab} 對到好幾個 App 編號（{'、'.join(sorted(hits)[:5])}），請寫完整編號或串名")
+            full = hits[0] if hits else None
             if full:
                 notes.append(f"{lab} 是 App 編號，已換成串名 {by_id[full]}")
                 lab = by_id[full]

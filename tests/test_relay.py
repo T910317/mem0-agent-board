@@ -134,7 +134,14 @@ check("錯誤文字壓成一行、最多 120 字", R.err_text(ValueError("a\n  b
 box[("tok-claude", "navigator")] = []
 # 9. 路由表讀不到：不當機、記錯誤
 rb = R.Relay(cfg_for("c9", ROUTES_FILE=str(tmp / "沒有.json")))
-check("路由表不見不當機", rb.poll_once(now=1000.0) == 0 and "路由表" in rb.last_error)
+rb.queue = [{"key": "board-ui:zz", "label": "board-ui", "id": "zz", "attempts": 0, "queued_at": 1.0}]
+seen9 = []
+_orig9 = R.call_inbox
+R.call_inbox = lambda url, tok, sess, proj: (seen9.append(tok), _orig9(url, tok, sess, proj))[1]
+check("路由表不見不當機", rb.poll_once(now=1000.0) >= 0 and "路由表" in rb.last_error)
+R.call_inbox = _orig9
+check("路由表不見：另外給權杖的身分（Codex）照看", seen9 == ["tok-codex"])
+check("路由表不見：路由表上的串排著的信不清掉", any(it["key"] == "board-ui:zz" for it in rb.queue))
 
 # 10. 每串一小時最多 3 封 AI 的信，多的留到下次；使用者的不受限
 rc = R.Relay(cfg_for("c10"))
@@ -568,10 +575,28 @@ check("/wait 會記最後一哩來的時間", r18.last_consumer > 0 and r18.heal
 r18.queue = [dict(it, lease_until=0) for it in [{"key": "board-ui:w2", "label": "board-ui", "id": "w2",
                                                  "queued_at": 20000.0, "attempts": 0}]]
 r18.last_consumer = 20000.0
+r18.consumers = {}  # 測試用假時鐘：上面 wait(0) 記的是真時間，清掉改看全域時間
 check("最後一哩有在來：不寄，且之前的警報狀態清掉", r18.watchdog_check(now=20100.0) == [] and "consumer" not in r18.alerts)
 check("恢復後再斷：不用等重寄間隔，過 900 秒立刻再寄", r18.watchdog_check(now=21000.0) == ["consumer"] and len(sent18) == 3)
 r18b = R.Relay(c18)
 check("看門狗狀態存檔，重開後還記得", r18b.alerts.get("consumer") == 21000.0 and r18b.last_consumer == 20000.0)
+# 分流：Claude 那條一直有來，Codex 那條斷了，Codex 的信還是要叫
+r18g = R.Relay(cfg_for("c18g", WATCHDOG_SECONDS="900"))
+r18g.started = 0.0
+r18g.queue = [{"key": "codex-laptop:c1", "label": "codex-laptop", "id": "c1", "is_codex": True, "attempts": 0,
+               "queued_at": 100.0, "lease_until": 0},
+              {"key": "board-ui:c2", "label": "board-ui", "id": "c2", "attempts": 0, "queued_at": 100.0, "lease_until": 0}]
+r18g.touch_consumer(now=1000.0, want={"only": "headless"})
+r18g.touch_consumer(now=5000.0, want={"only": "claude"})
+n18g = len(sent18)
+check("分流：只有 Codex 那條斷了也會叫，而且只列 Codex 的串",
+      r18g.watchdog_check(now=5100.0) == ["consumer"] and "codex-laptop" in sent18[-1][2]["body"]
+      and "board-ui" not in sent18[-1][2]["body"] and len(sent18) == n18g + 1)
+r18g.touch_consumer(now=5050.0, want={"only": "headless"})
+check("分流：Codex 那條回來就不再叫", r18g.watchdog_check(now=5200.0) == [] and "consumer" not in r18g.alerts)
+r18g.save()
+r18h = R.Relay(cfg_for("c18g"))
+check("分流的最後一哩時間有存檔", r18h.consumers.get("headless|", {}).get("t") == 5050.0)
 r18c = R.Relay(cfg_for("c18c", WATCHDOG_SECONDS="900"))
 r18c.started = 0.0
 check("佇列是空的：最後一哩再久沒來也不寄", r18c.watchdog_check(now=99999.0) == [])
@@ -682,6 +707,23 @@ check("18g 重啟後佇列裡的串號還在", any(it.get("session") == T1 for i
 it_route = R.make_item({"label": "board-ui", "session": "local_a", "is_codex": False},
                        msg(47, act=True, to=[f"claude-xxx:board-ui"]), "要動手", 5000.0)
 check("18h 路由表逐串收信的目標：串號照路由表，不受 to 影響", it_route["session"] == "local_a" and it_route["bounce"] == "")
+
+# 金魚盲審 T#1：交過、沒收到送達回報、租約過了，信又被處理掉 → 從佇列拿掉，不再重叫
+box.clear()
+rg = R.Relay(cfg_for("gf1"))
+rg.queue = [{"key": "codex-laptop:g1", "label": "codex-laptop", "id": "g1", "is_codex": True, "attempts": 2,
+             "lease_until": 50.0, "queued_at": 1.0},
+            {"key": "codex-laptop:g2", "label": "codex-laptop", "id": "g2", "is_codex": True, "attempts": 1,
+             "lease_until": 99999.0, "queued_at": 1.0}]
+rg.poll_once(now=100.0)
+check("租約過了、信已處理掉：拿掉；還在租約內的先留著", [it["id"] for it in rg.queue] == ["g2"])
+# stalled 的信 seen 被清掉也不重叫
+rs = R.Relay(cfg_for("gf2"))
+m9 = msg(901, act=True)
+rs.stalled["codex-laptop:" + m9["id"]] = {"label": "codex-laptop", "id": m9["id"]}
+box[("tok-codex", "")] = [m9]
+check("已放棄（stalled）的信：seen 沒了也不當新信重排", rs.poll_once(now=100.0) == 0 and rs.queue == [])
+box.clear()
 
 fail = [n for n, ok in results if not ok]
 for n, ok in results:

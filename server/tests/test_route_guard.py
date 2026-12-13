@@ -115,6 +115,13 @@ check("local_ 編號換成串名", to == "claude-laptop:demo-thread-a" and "rero
 res, to, _ = send("claude-laptop:local_00000001")
 check("local_ 換成預設收件人本人：不重複加", to == NAV)
 
+try:
+    send("claude-laptop:local_0000000")
+    amb = False
+except Exception as e:  # noqa: BLE001
+    amb = "好幾個" in str(e)
+check("local_ 編號寫太短、對到好幾個：擋下來，不猜", amb)
+
 res, to, _ = send("claude-laptop:local_ffffffff")
 check("local_ 路由表沒有：當沒登記加預設收件人", to.endswith(NAV) and "rerouted" in res)
 
