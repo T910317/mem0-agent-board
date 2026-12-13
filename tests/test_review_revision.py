@@ -177,7 +177,8 @@ def test_review_page_reread_and_interrupted_batch(web, monkeypatch):
         request = route.request
         url = urlsplit(request.url)
         if url.netloc != "testserver" or not (
-            url.path.startswith(API) or url.path in ("/board/preview/memory", "/board/api/ui-runtime")
+            url.path.startswith(API) or url.path in ("/board/preview/memory", "/board/api/ui-runtime",
+                                                       "/board/api/experience-notes.js")
         ):
             return route.fulfill(status=404, body="")
         headers = {k: v for k, v in request.headers.items() if k in ("origin", "content-type", "x-board-rev")}
