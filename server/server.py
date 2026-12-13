@@ -5728,7 +5728,9 @@ def _quiz_pick(today: dt.date | None = None) -> dict:
         r = rows.get(rid)
         if r is None:
             continue
-        items.append({"id": rid, "text": _foot_split(r.get("content") or "")[0], "category": r.get("category") or "",
+        text, feet = _foot_split(r.get("content") or "")
+        # 原文不改，更正寫在註腳：題目要連註腳一起給你看，不然你會一直更正同一句舊話
+        items.append({"id": rid, "text": text, "feet": feet, "category": r.get("category") or "",
                       "when": r.get("when") or "", "confidence": r.get("confidence") or "",
                       "done": day["done"].get(rid, "")})
     return {"date": key, "items": items, "enabled": True}
@@ -6398,7 +6400,10 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
     do = (mode["mode"] == "auto") if apply is None else bool(apply)
     items = _list_all()
     versions = {m.get("id"): _version(m.get("memory")) for m in items}
-    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id, declined=_curate_declined(versions))
+    prev_carry = _curate_last().get("carry_log") or {}  # 上一輪超過上限、留到這輪的流水帳：內容沒變才接著認
+    carried = {i for i, v in prev_carry.items() if v and versions.get(i) == v} if isinstance(prev_carry, dict) else set()
+    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id, declined=_curate_declined(versions),
+                  carried_log=carried)
     def build(ro, applied):
         return {
             "id": f"curate-{run_id}", "title": f"記憶自動整理 {run_id}" + ("" if applied else "（演練）"),
@@ -6465,7 +6470,8 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         else:
             upload_failed = [t for _, t in done]
     last = {"run": run_id, "at": _now_tw(), "mode": "auto" if do else "dry", "auto": len(done) if do else len(p["auto"]), "human": len(p["human"]),
-            "carry": p["carry"], "failed": len(failed)}
+            "carry": p["carry"], "failed": len(failed),
+            "carry_log": {i: versions.get(i, "") for i in p.get("carry_log") or []}}
     if upload_failed:
         last["upload_failed_trash_ids"] = upload_failed
     os.makedirs(REVIEW_DIR, exist_ok=True)

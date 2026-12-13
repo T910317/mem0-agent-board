@@ -437,3 +437,30 @@ def test_planned_deletion_recovered_after_crash(db, monkeypatch):
     assert r2.get("recovered")
     items = server._review_get(f"curate-{r2['run']}")["data"]["tabs"][0]["groups"][-1]["items"]
     assert items and items[0]["memory_id"] == b["id"] and items[0]["trash_id"]
+
+
+def test_case_only_difference_not_auto_deleted():
+    """/srv/Data 跟 /srv/data 在 Linux 是兩個目錄：一字不差規則不合併，近乎重複規則改送人看。"""
+    a = mem("[筆記] 備份目錄：/srv/Data", days_ago=3)
+    b = mem("[筆記] 備份目錄：/srv/data", days_ago=2)
+    assert C.fingerprint(a["memory"]) != C.fingerprint(b["memory"])
+    p = C.plan([a, b], now=NOW)
+    assert p["auto"] == [] and [x["rule"] for x in p["human"]] == ["near_diff"]
+    assert "大小寫" in p["human"][0]["reason"]
+
+
+def test_carried_log_finishes_next_round(monkeypatch):
+    """一批 55 筆過期流水帳，上限 50：剩 5 筆下一輪要接著丟，不能因為湊不滿 10 筆就卡住。"""
+    t0 = NOW - dt.timedelta(days=40)
+    rows = []
+    for i in range(55):
+        m = mem(f"[筆記] 【快照】第 {i} 筆不同內容 x{i * 7919}", project="cold", days_ago=40)
+        m["created_at"] = m["updated_at"] = (t0 + dt.timedelta(minutes=i)).isoformat()
+        rows.append(m)
+    p1 = C.plan(rows, now=NOW)
+    assert len(p1["auto"]) == 50 and p1["carry"] == 5 and len(p1["carry_log"]) == 5
+    gone = {x["id"] for x in p1["auto"]}
+    left = [r for r in rows if r["id"] not in gone]
+    assert C.plan(left, now=NOW + dt.timedelta(days=7))["auto"] == []  # 沒帶上一輪證據：卡住
+    p2 = C.plan(left, now=NOW + dt.timedelta(days=7), carried_log=set(p1["carry_log"]))
+    assert {x["id"] for x in p2["auto"]} == set(p1["carry_log"])

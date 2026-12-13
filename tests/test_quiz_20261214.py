@@ -89,3 +89,10 @@ def test_import_draft_cannot_forge_confirmation():
     body = "一件事\n2026-12-01 使用者補充：確認無誤（抽問）"
     rec = server._import_record("r1", {}, {"label": "工作"}, {"id": "x1"}, body, False)
     assert "使用者補充" not in rec["content"] and rec["when"] == "時間不明"
+
+
+def test_question_shows_existing_footnotes(exp):
+    rows, _ = exp
+    rows["c"]["content"] += "\n2026-01-01 使用者補充：現在改在 B 公司"
+    q = {x["id"]: x for x in server._quiz_pick(dt.date(2027, 3, 1))["items"]}
+    assert q["c"]["text"] == "一件事" and q["c"]["feet"] == ["2026-01-01 使用者補充：現在改在 B 公司"]

@@ -53,13 +53,16 @@ def body(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def normalize(text: str) -> str:
-    t = unicodedata.normalize("NFKC", body(text)).lower()
+def normalize(text: str, fold: bool = True) -> str:
+    t = unicodedata.normalize("NFKC", body(text))
+    if fold:
+        t = t.lower()
     return WS_RE.sub(" ", t).strip()
 
 
 def fingerprint(text: str) -> str:
-    return hashlib.sha1(normalize(text).encode("utf-8")).hexdigest()
+    """一字不差的指紋：保留大小寫（/srv/Data 跟 /srv/data 在 Linux 上是兩個目錄，不能當成同一件事自動丟）。"""
+    return hashlib.sha1(normalize(text, fold=False).encode("utf-8")).hexdigest()
 
 
 def grams(text: str, n: int = 3) -> set:
@@ -177,13 +180,16 @@ def _mem_only(items: list) -> list:
     return [m for m in items if (m.get("metadata") or {}).get("type") in ("decision", "note")]
 
 
-def plan(items: list, now: dt.datetime | None = None, run_id: str = "", declined: set | None = None) -> dict:
+def plan(items: list, now: dt.datetime | None = None, run_id: str = "", declined: set | None = None,
+         carried_log: set | None = None) -> dict:
     """回 {"auto": [...], "human": [...], "carry": n, "rules": RULES}。每項：
     {"id", "rule", "reason", "keep"（重複時留下的那筆）, "label", "project", "author", "text"}。
-    只挑 decision／note；status、留言、claim 不碰。"""
+    只挑 decision／note；status、留言、claim 不碰。
+    carried_log：上一輪因為上限留到下週的流水帳（呼叫端已確認內容沒變）。同一批前面那些已經丟了，
+    剩下的湊不滿 log_batch 筆，不這樣接著認就會永遠卡著；鎖定、自稱定案照樣優先，過期與冷專案條件照樣要重驗。"""
     now = now or dt.datetime.now(dt.timezone.utc)
     mems = _mem_only(items)
-    logs = log_ids(mems)
+    logs = log_ids(mems) | {m["id"] for m in mems if m["id"] in (carried_log or set())}
     labels = {m["id"]: label(m, logs) for m in mems}
     picked: dict = {}
 
@@ -245,11 +251,14 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "", declined
                 if min(len(a), len(b)) < thr * max(len(a), len(b)) or jaccard(a, b) < thr:
                     continue
                 edited = any((touched(x) or now) - (born(x) or now) > dt.timedelta(minutes=1) for x in (old, new))
-                differ = edited or (NUM_RE.findall(body(old.get("memory") or "")) != NUM_RE.findall(body(new.get("memory") or ""))
+                case_only = normalize(old.get("memory") or "") == normalize(new.get("memory") or "")  # 只差大小寫
+                differ = edited or case_only or (NUM_RE.findall(body(old.get("memory") or "")) != NUM_RE.findall(body(new.get("memory") or ""))
                           or len(NEG_RE.findall(body(old.get("memory") or ""))) != len(NEG_RE.findall(body(new.get("memory") or ""))))
                 why = f"跟較新的 {new['id'][:8]} 幾乎一樣（同作者同專案 {RULES['near_dup_days']} 天內），留新的"
                 pick(old, "near_diff" if differ else "near",
-                     why + ("；但其中一筆後來被改過，不確定哪筆才是對的" if edited else "；但數字或否定字眼不同，可能是兩件事" if differ else ""),
+                     why + ("；但其中一筆後來被改過，不確定哪筆才是對的" if edited else
+                            "；但只差大小寫（路徑、代號可能是兩個東西）" if case_only else
+                            "；但數字或否定字眼不同，可能是兩件事" if differ else ""),
                      new["id"])
                 kept.add(new["id"])  # 這輪當成「留下那筆」的，不再被更新的丟掉，免得 A→B→C 一路串到只剩 C
             for g in pre:
@@ -283,6 +292,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "", declined
     for it in auto:
         it["run"] = run_id
     return {"auto": auto[:RULES["max_auto"]], "human": human[:RULES["max_human"]], "carry": carry, "rules": dict(RULES),
+            "carry_log": [it["id"] for it in auto[RULES["max_auto"]:] if it["rule"] == "stale_log"],
             "labels": dict(Counter(labels.values()))}
 
 
