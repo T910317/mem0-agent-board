@@ -4685,6 +4685,32 @@ ITEM_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
 REVIEW_UNDO_SECONDS = 60  # 頁面只給 5 秒的復原鈕；伺服器多留一點，網路慢也復原得了
 REVIEW_FINAL = ("done", "skipped")
 _review_lock = threading.Lock()
+_REVIEW_NO_REV = object()
+
+
+class _ReviewRevisionConflict(ShownError):
+    """清單已更新，這次沒有執行任何決定。"""
+
+
+def _review_rev(data: dict, refs=None) -> str:
+    """整份清單與參考資料的內容指紋。重傳時間、上傳者及逐項處理進度不影響同一批決定。"""
+    content = data.copy()
+    content.pop("uploaded_at", None)
+    content.pop("uploaded_by", None)
+    canonical = json.dumps([content, refs], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _review_check_revision(rid, data, rev):
+    # 和決定、復原、上傳共用同一把鎖。相容期只放行完全省略欄位的舊客戶端。
+    if rev is _REVIEW_NO_REV:
+        strict = os.environ.get("REVIEW_REV_STRICT", "").strip() not in ("", "0")
+        print(f"[審核] 清單 {rid} 缺少修訂版，{'已拒絕' if strict else '相容模式'}", flush=True)
+        if strict:
+            raise _ReviewRevisionConflict("缺少清單修訂版，請重新載入頁面再決定。")
+        return
+    if not data or rev != _review_rev(data, _review_read(rid, ".refs.json")):
+        raise _ReviewRevisionConflict("審核清單已更新。這次操作沒有執行，請重新讀取清單並確認內容。")
 
 
 def _review_path(rid: str, ext: str) -> str:
@@ -4725,6 +4751,21 @@ def _review_items(data: dict) -> list:
     return out
 
 
+def _review_inputs(data, refs):
+    """重傳時只沿用內容、操作條件和相關引用都沒變的項目。"""
+    index = (refs or {}).get("refs") or {}
+    inputs = {}
+    for tab, group, item in _review_items(data):
+        keys = set(re.findall(r"\b[0-9a-f]{8}\b", json.dumps(item, ensure_ascii=False)))
+        keys.update(o.get("short") for o in item.get("originals") or [] if o.get("short"))
+        keys.update(str(o.get("id") or "")[:8] for o in item.get("ops") or [] if o.get("id"))
+        inputs[item["id"]] = (item, {k: v for k, v in tab.items() if k != "groups"},
+                              {k: v for k, v in group.items() if k != "items"},
+                              bool(data.get("dry_run")), data.get("executor"),
+                              {k: index[k] for k in keys if k in index})
+    return inputs
+
+
 def _review_list() -> list:
     out = []
     if not os.path.isdir(REVIEW_DIR):
@@ -4733,8 +4774,9 @@ def _review_list() -> list:
         rid = f[:-5]
         if not f.endswith(".json") or f.endswith((".refs.json", ".state.json")) or not REVIEW_ID_RE.match(rid):
             continue
-        data = _review_read(rid, ".json", {}) or {}
-        state = _review_read(rid, ".state.json", {}) or {}
+        with _review_lock:
+            data = _review_read(rid, ".json", {}) or {}
+            state = _review_read(rid, ".state.json", {}) or {}
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
         out.append({"id": rid, "title": data.get("title") or rid, "created": data.get("created") or "",
@@ -4745,10 +4787,12 @@ def _review_list() -> list:
 
 
 def _review_get(rid: str) -> dict:
-    data = _review_read(rid, ".json")
-    if not data:
-        raise ValueError("找不到這份審核")
-    state = _review_read(rid, ".state.json", {}) or {}
+    with _review_lock:
+        data = _review_read(rid, ".json")
+        if not data:
+            raise ValueError("找不到這份審核")
+        refs = _review_read(rid, ".refs.json")
+        state = _review_read(rid, ".state.json", {}) or {}
     view = {k: {x: y for x, y in v.items() if x != "undo"} for k, v in state.items()}  # 復原步驟只留在伺服器
     asked = {v["asked"]: k for k, v in view.items() if v.get("asked") and v.get("status") == "waiting"}
     if asked:  # 問過的人用 reply_to 回了，就把回答帶到卡片上
@@ -4763,7 +4807,7 @@ def _review_get(rid: str) -> dict:
     cur = {m.get("id"): m.get("memory") or "" for m in _list_all()}
     feet = {o["id"]: _foot_split(cur[o["id"]])[1] for _, _, it in _review_items(data)
             for o in it.get("originals") or [] if o.get("id") in cur}  # 原文底下現在有哪些註腳（清單做好之後加的也算）
-    return {"data": data, "refs": _review_read(rid, ".refs.json"), "state": view, "names": names,
+    return {"data": data, "refs": refs, "rev": _review_rev(data, refs), "state": view, "names": names,
             "feet": feet, "dry_run": bool(data.get("dry_run")),
             "import_target": "experience"}  # 匯入草稿寫到哪裡；舊伺服器沒有這欄（寫 user-profile），頁面就不讓按
 
@@ -5401,7 +5445,7 @@ def _review_decide(rid: str, data: dict, tab: dict, group: dict, item: dict, cho
     return {"status": "done", "note": _review_steps_text(steps)}, steps
 
 
-def _review_act(rid: str, iid: str, choice: str, text: str = "") -> dict:
+def _review_act(rid: str, iid: str, choice: str, text: str = "", rev=_REVIEW_NO_REV) -> dict:
     if choice not in ("do", "skip", "change"):
         raise ValueError("choice 只能是 do／skip／change")
     if not ITEM_ID_RE.match(iid or ""):
@@ -5413,6 +5457,7 @@ def _review_act(rid: str, iid: str, choice: str, text: str = "") -> dict:
         data = _review_read(rid, ".json")
         if not data:
             raise ValueError("找不到這份審核")
+        _review_check_revision(rid, data, rev)
         hit = [x for x in _review_items(data) if x[2].get("id") == iid]
         if not hit:
             raise ValueError("這份審核沒有這一項，或這一項不用你決定")
@@ -5434,8 +5479,9 @@ def _review_act(rid: str, iid: str, choice: str, text: str = "") -> dict:
     return {"item": iid, "status": st["status"], "note": st["note"], "undo_token": token}
 
 
-def _review_undo(rid: str, iid: str, token: str) -> dict:
+def _review_undo(rid: str, iid: str, token: str, rev=_REVIEW_NO_REV) -> dict:
     with _review_lock:
+        _review_check_revision(rid, _review_read(rid, ".json"), rev)
         state = _review_read(rid, ".state.json", {}) or {}
         st = state.get(iid) or {}
         u = st.get("undo") or {}
@@ -5460,7 +5506,7 @@ def _review_undo(rid: str, iid: str, token: str) -> dict:
 
 
 def _review_upload(agent: str, payload: dict) -> dict:
-    """記憶整理人／每週排程上傳清單（MCP 權杖，只收 claude-*）。同一個 id 再傳會換掉清單，已經按過的狀態保留；
+    """記憶整理人／每週排程上傳清單（MCP 權杖，只收 claude-*）。同一個 id 再傳會換掉清單，保留未改項目的決定；
     results 可以把記憶整理人做完的項目標成完成（交給它做的那些）。"""
     review = payload.get("review") if isinstance(payload, dict) else None
     if not isinstance(review, dict) or not isinstance(review.get("tabs"), list):
@@ -5474,16 +5520,22 @@ def _review_upload(agent: str, payload: dict) -> dict:
     review.update({"uploaded_by": agent, "uploaded_at": _now_tw(), "dry_run": bool(payload.get("dry_run"))})
     os.makedirs(REVIEW_DIR, exist_ok=True)
     with _review_lock:
-        _review_write(rid, ".json", review)
-        if payload.get("refs") is not None:
-            _review_write(rid, ".refs.json", payload["refs"])
         state = _review_read(rid, ".state.json", {}) or {}
+        if state:
+            old_refs = _review_read(rid, ".refs.json")
+            refs = old_refs if payload.get("refs") is None else payload["refs"]
+            before = _review_inputs(_review_read(rid, ".json") or {}, old_refs)
+            after = _review_inputs(review, refs)
+            state = {k: v for k, v in state.items() if k in before and before[k] == after.get(k)}
         marked = 0
         for k, v in (payload.get("results") or {}).items():
             if k in ids and isinstance(v, dict) and v.get("status") in ("done", "skipped", "waiting", "failed") \
                     and (state.get(k) or {}).get("status") not in REVIEW_FINAL:
                 state[k] = {"status": v["status"], "note": str(v.get("note") or "")[:500], "at": _now_tw(), "by": agent}
                 marked += 1
+        _review_write(rid, ".json", review)
+        if payload.get("refs") is not None:
+            _review_write(rid, ".refs.json", payload["refs"])
         _review_write(rid, ".state.json", state)
         _review_log(rid, {"upload": agent, "items": len(ids), "results": marked, "dry_run": review["dry_run"]})
     return {"id": rid, "items": len(ids), "results": marked, "dry_run": review["dry_run"]}
@@ -5838,11 +5890,13 @@ async def board_app(scope, receive, send):
                 return await Response("too large", status_code=413)(scope, receive, send)
             form = json.loads(body.decode("utf-8") or "{}")
             rid, _, verb = path[len("/board/api/review/"):].rpartition("/")
+            rev = form.get("rev", _REVIEW_NO_REV)
             if verb == "act":
                 result = await run_in_threadpool(_as_user, _review_act, rid, str(form.get("item") or ""),
-                                                 str(form.get("choice") or ""), str(form.get("text") or ""))
+                                                 str(form.get("choice") or ""), str(form.get("text") or ""), rev)
             else:
-                result = await run_in_threadpool(_as_user, _review_undo, rid, str(form.get("item") or ""), str(form.get("token") or ""))
+                result = await run_in_threadpool(_as_user, _review_undo, rid, str(form.get("item") or ""),
+                                                 str(form.get("token") or ""), rev)
             return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path.startswith("/board/api/memory/") and path.endswith(("/footnote", "/footnote/undo")):
             if not request.headers.get("origin"):  # 加註腳會改記憶：一定要是公告欄頁面自己送的
@@ -5963,6 +6017,9 @@ async def board_app(scope, receive, send):
             if page is None:
                 return await Response("還沒有額度頁" + ("預覽版" if which == "preview" else "正式版"), status_code=404)(scope, receive, send)
             return await HTMLResponse(_rev_guard(page, which), headers={"Cache-Control": "no-store"})(scope, receive, send)
+    except _ReviewRevisionConflict as e:
+        return await JSONResponse({"error": str(e), "code": "review_revision_conflict"}, status_code=409,
+                                  headers={"Cache-Control": "no-store"})(scope, receive, send)
     except Exception as e:
         if _shown(e):  # 輸入不對、找不到、讀回不一致：後端自己寫的白話訊息，照給
             msg = str(e)
