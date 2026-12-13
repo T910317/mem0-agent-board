@@ -57,6 +57,11 @@ try:  # U11「誰寫了多少」：寫入紀錄（write_log.py）；模組沒帶
 except Exception as _e:
     _write_log, WRITES = None, None
     print(f"[寫入紀錄] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
+try:  # 記憶自動整理＋成長報表（curation.py）；載入失敗只停用 memory_stats 和每週整理
+    import curation as _cur
+except Exception as _e:
+    _cur = None
+    print(f"[記憶整理] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
 try:  # U05 找收件人（session_lookup.py）；同上，載入失敗只停用 session_lookup 和 to="auto"
     import session_lookup as _lookup
 except Exception as _e:
@@ -788,6 +793,77 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
     return out
 
 
+# ---- 告示牌／進度卡提醒（預設不擋，只在回應多一個 nudge 欄位；NUDGE=block 改成直接擋）----
+# 告示牌（claim）是開工鎖、進度卡是給別人查進度的地方；實查發現常被跳過，進度只寫在訊息裡，別人只好翻訊息。
+# 提醒只放在工具回應（對話尾端），不改工具說明或任何固定前綴，所以不會讓提示快取失效。
+_NUDGE_ENV = os.environ.get("NUDGE", "1").strip().lower()
+NUDGE_ON = _NUDGE_ENV != "0"
+NUDGE_BLOCK = _NUDGE_ENV == "block"  # 直接擋：進度卡沒有／太舊不給寄進度、牌子堆太多或拿牌子當簽收不給掛
+CLAIM_HIDE_DAYS = 7          # 公告欄不顯示超過 7 天沒更新的舊牌子（資料還在，claim_check 照列、成長報表照算）
+CLAIM_PILE = 3               # 同身分同專案同時掛到這麼多張，提醒收牌
+STATUS_STALE_HOURS = 24      # 寄像進度的訊息時，進度卡超過這麼久沒更新就提醒
+PROGRESS_RE = re.compile(r"完成|做完|上線|已合|進度|回報|現況|結果|PASS|FAIL|done|修好|搞定", re.I)
+RECEIPT_RE = re.compile(r"已讀|已閱|收到|簽收")
+
+
+def _nudge_card(project: str, items: list) -> list:
+    card = next((m for m in items if _match(m, type="status", project=project)), None)
+    if card is None:
+        return [f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。"]
+    if _age_hours(card) > STATUS_STALE_HOURS:
+        return [f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
+    return []
+
+
+def _nudge_gate_send(project: str, subject: str) -> None:
+    """NUDGE=block：像進度回報、但進度卡沒有或太舊，就先不寄，請對方更新進度卡再寄。沒掛告示牌只提醒不擋（事情已做完，擋信只會丟進度）。"""
+    if not NUDGE_BLOCK or not project or project == "general" or not PROGRESS_RE.search(subject or ""):
+        return
+    hit = _nudge_card(project, _list_all())
+    if hit:
+        raise ValueError("（直接擋模式）" + hit[0] + " 更新後再寄一次。")
+
+
+def _nudge_gate_claim(me: str, project: str, target: str, summary: str) -> None:
+    """NUDGE=block：拿告示牌當簽收單、或同專案已堆 CLAIM_PILE 張以上（續期自己同一張不算），就不給掛。"""
+    if not NUDGE_BLOCK:
+        return
+    if RECEIPT_RE.search(summary or ""):
+        raise ValueError("（直接擋模式）告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
+    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    if len(mine) >= CLAIM_PILE and not any(_norm((m.get("metadata") or {}).get("target")) == _norm(target) for m in mine):
+        raise ValueError(f"（直接擋模式）你在 {project} 已掛著 {len(mine)} 張告示牌；先把做完的 claim_release 再掛新的。")
+
+
+def _nudge_send(me: str, project: str, subject: str) -> list:
+    """寄訊息時的提醒：像進度回報、但專案進度卡沒有或很久沒更新；或在這個專案自己沒掛著有效的告示牌。"""
+    if not NUDGE_ON or not project or project == "general" or not PROGRESS_RE.search(subject or ""):
+        return []
+    items = _list_all()
+    out = _nudge_card(project, items)
+    mine = [m for m in items if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)
+            and _age_hours(m) <= CLAIM_TTL_HOURS]
+    if not mine:
+        out.append(f"你在 {project} 沒有掛著有效的告示牌；開工前請 claim_create（像電閘上鎖），收工 claim_release。")
+    return out
+
+
+def _nudge_claim(me: str, project: str, summary: str) -> list:
+    if not NUDGE_ON:
+        return []
+    out = []
+    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    if len(mine) >= CLAIM_PILE:
+        out.append(f"你在 {project} 現在掛著 {len(mine)} 張告示牌；做完的請 claim_release，牌子堆太多大家就不看了。")
+    if RECEIPT_RE.search(summary or ""):
+        out.append("告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
+    return out
+
+
+def _claim_hidden(m: dict) -> bool:
+    return _age_hours(m) > CLAIM_HIDE_DAYS * 24
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_check(project: str = "", target: str = "") -> list:
     """查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。"""
@@ -806,11 +882,13 @@ def claim_check(project: str = "", target: str = "") -> list:
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_create(project: str, target: str, summary: str, session: str = "") -> dict:
     """開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
-    Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。"""
+    Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
+    做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。"""
     p, t = _proj(project), _clean(target, "target", 80).lower()
     me = current_agent.get()
     sess = _label(session)
     text = "[進行中] " + _body(summary, "summary")
+    _nudge_gate_claim(me, p, t, summary)
     md = {"project": p, "type": "claim", "target": t}
     if sess:
         md["session"] = sess
@@ -834,6 +912,12 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
                                "代表你的另一個對話可能正在做，請先問使用者。"}
         res = _add(text, md)
     out = {"by": me, "result": res}
+    try:  # 只是提醒，出錯不能讓認領失敗
+        nudge = _nudge_claim(me, p, summary)
+        if nudge:
+            out["nudge"] = nudge
+    except Exception as e:
+        print(f"[提醒] 認領提醒失敗：{e!r}", flush=True)
     if stale:
         out["warning"] = "這個目標有別人已過期的 claim（見 stale_claims），你已接手，請告訴使用者。"
         out["stale_claims"] = stale
@@ -1495,7 +1579,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
     receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
     →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
-    只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。"""
+    只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
+    回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。"""
     me = current_agent.get()
     auto = None
     if (to or "").strip().lower() == "auto":
@@ -1510,6 +1595,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
             raise ValueError(f"closes 只能結你自己寄的留言，{mid} 不是")
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
+    _nudge_gate_send(_proj(project) if (project or "").strip() else "", subject)
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
                 ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to,
                 receipt=receipt)
@@ -1530,6 +1616,12 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         out["report"] = report
     if auto:
         out["auto"] = auto
+    try:  # 信已寄出：提醒出錯不能讓寄信變成失敗
+        nudge = _nudge_send(me, _proj(project) if (project or "").strip() else "", subject)
+        if nudge:
+            out["nudge"] = nudge
+    except Exception as e:
+        print(f"[提醒] 寄信提醒失敗（信已寄出）：{e!r}", flush=True)
     if old:
         new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
         out["closed"] = [_close(by, mid, f"已由 {new_id or '新留言'} 取代：{_body(subject, 'subject')[:60]}")["id"] for mid in old]
@@ -4183,7 +4275,7 @@ def _board_html() -> str:
     items = _list_all()
     msgs = sorted([m for m in items if (m.get("metadata") or {}).get("type") == "message" and not _is_test(m)],
                   key=lambda m: str(m.get("created_at")), reverse=True)[:80]
-    claims = [m for m in items if (m.get("metadata") or {}).get("type") == "claim"]
+    claims = [m for m in items if (m.get("metadata") or {}).get("type") == "claim" and not _claim_hidden(m)]
     todo = [m for m in msgs if _is_todo(m)]
     agents = sorted({(m.get("metadata") or {}).get("from", "?") for m in msgs})
 
@@ -4419,16 +4511,18 @@ def _feed(limit: int, multi: bool = False) -> dict:
     # 不然「還沒完成」只篩得到最近 n 則，更舊的待辦會被說成「沒有待辦」。
     for m in [m for m in msgs[:-n] if _is_todo(m)] + msgs[-n:]:
         out.append(_message_feed(m, items, active))
-    claims = []
+    claims, hidden = [], 0
     for m in items:
         md = m.get("metadata") or {}
-        if md.get("type") == "claim":
+        if md.get("type") == "claim" and _claim_hidden(m):
+            hidden += 1  # 超過 7 天沒更新的舊牌子不上公告欄（資料還在，成長報表照算）
+        elif md.get("type") == "claim":
             ts = m.get("updated_at") or m.get("created_at")
             claims.append({"target": md.get("target") or "?", "agent": m.get("agent_id") or "?",
                            "who": _who(m.get("agent_id")), "when": _rel(ts), "old": _age_hours(m) > CLAIM_TTL_HOURS,
                            "text": _rich(CLAIM_PREFIX.sub("", m.get("memory") or ""))})
     statuses, research = _whiteboard(items)
-    return {"messages": out, "total": len(msgs), "todo": todo, "todo_by": todo_by, "claims": claims,
+    return {"messages": out, "total": len(msgs), "todo": todo, "todo_by": todo_by, "claims": claims, "claims_hidden": hidden,
             "recipients": sorted(_recipients() - {"user"}), "statuses": statuses, "research": research,
             "sessions": _session_names(),
             "aliases": {n: _canon(n) for s in ALIAS_SETS for n in s if _canon(n) != n},
@@ -5348,6 +5442,8 @@ def _review_list() -> list:
         if not f.endswith(".json") or f.endswith((".refs.json", ".state.json")) or not REVIEW_ID_RE.match(rid):
             continue
         data = _review_read(rid, ".json", {}) or {}
+        if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
+            continue  # 不是審核清單（例如別的帳本檔）就不列
         state = _review_read(rid, ".state.json", {}) or {}
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
@@ -5656,13 +5752,136 @@ def _experience_footnote_undo(token: str) -> dict:
     return {"id": u["id"], "feet": _foot_split(u["old"])[1]}
 
 
+# ---- 本人記憶抽問：記憶頁每天問 1～2 題「這筆還對嗎？」----
+# 只挑「一般」類、不是偏好的；敏感、高度敏感、偏好一律不抽。答案一律寫成使用者補充（只有伺服器能寫），AI 冒充不了。
+QUIZ_PER_DAY = int(os.environ.get("QUIZ_PER_DAY", "2"))   # 設 0 關掉
+QUIZ_SKIP_DAYS = 30        # 按「跳過」後幾天內不再問
+QUIZ_RECHECK_DAYS = 180    # 確認過的，過這麼久才可能再問
+QUIZ_CONF_ORDER = {"摘要待核查": 0, "自述": 1, "計畫": 2, "查證": 3}
+QUIZ_MARK = "（抽問）"
+_quiz_lock = threading.Lock()
+
+
+def _quiz_state() -> dict:
+    try:
+        with open(_curate_file("quiz-state.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _quiz_save(d: dict) -> None:
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    p = _curate_file("quiz-state.json")
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+
+
+def _quiz_eligible(r: dict) -> bool:
+    return (r.get("sensitivity") == "一般" and r.get("record_kind") != "preference"
+            and "偏好" not in str(r.get("category") or ""))
+
+
+def _quiz_last_check(r: dict) -> str:
+    """最近一次抽問確認或更正的日期（從使用者補充讀，抽問寫的才算）。"""
+    days = [x[:10] for x in _foot_split(r.get("content") or "")[1] if QUIZ_MARK in x]
+    return max(days) if days else ""
+
+
+def _quiz_pick(today: dt.date | None = None) -> dict:
+    """今天的題目：同一天固定同幾題；已答的標 done。挑選順序：有矛盾 > 信心低 > 沒補充過 > 最久沒人確認。"""
+    today = today or dt.datetime.now(LOCAL_TZ).date()
+    key = today.isoformat()
+    if QUIZ_PER_DAY <= 0:
+        return {"date": key, "items": [], "enabled": False}
+    with _quiz_lock:
+        st = _quiz_state()
+        rows = {r["record_id"]: r for r in _exp_rows() if _quiz_eligible(r)}
+        day = st.get("days", {}).get(key)
+        if day is None:
+            skip = st.get("skip", {})
+            recheck = (today - dt.timedelta(days=QUIZ_RECHECK_DAYS)).isoformat()
+
+            def ok(r):
+                last = _quiz_last_check(r)
+                return (skip.get(r["record_id"], "") <= key) and (not last or last < recheck)
+
+            def rank(r):
+                feet = _foot_split(r.get("content") or "")[1]
+                return (0 if r.get("unresolved_conflict") else 1, QUIZ_CONF_ORDER.get(r.get("confidence"), 9),
+                        len(feet), _quiz_last_check(r), str(r.get("reported_at") or r.get("sort_date") or ""), r["record_id"])
+            pool = sorted((r for r in rows.values() if ok(r)), key=rank)
+            day = {"ids": [r["record_id"] for r in pool[:QUIZ_PER_DAY]], "done": {}}
+            st.setdefault("days", {})[key] = day
+            st["days"] = {k: v for k, v in st["days"].items() if k >= (today - dt.timedelta(days=60)).isoformat()}
+            _quiz_save(st)
+    items = []
+    for rid in day["ids"]:
+        r = rows.get(rid)
+        if r is None:
+            continue
+        text, feet = _foot_split(r.get("content") or "")
+        # 原文不改，更正寫在註腳：題目要連註腳一起給你看，不然你會一直更正同一句舊話
+        items.append({"id": rid, "text": text, "feet": feet, "category": r.get("category") or "",
+                      "when": r.get("when") or "", "confidence": r.get("confidence") or "",
+                      "done": day["done"].get(rid, "")})
+    return {"date": key, "items": items, "enabled": True}
+
+
+def _quiz_answer(record_id: str, verdict: str, text: str = "") -> dict:
+    """使用者在記憶頁回答：yes＝確認、fix＝更正（text 必填）、skip＝30 天內不再問。只能答今天的題目。"""
+    today = dt.datetime.now(LOCAL_TZ).date()
+    key = today.isoformat()
+    day = _quiz_state().get("days", {}).get(key) or {}
+    if record_id not in (day.get("ids") or []):
+        raise ValueError("這題不是今天的題目，請重新整理")
+    if verdict == "yes":
+        out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
+    elif verdict == "fix":
+        note = " ".join((text or "").split())
+        if not note:
+            raise ValueError("更正要寫哪裡不對")
+        out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
+    elif verdict == "skip":
+        out = {"id": record_id}
+    else:
+        raise ValueError("回答只能是 yes、fix、skip")
+    with _quiz_lock:
+        st = _quiz_state()
+        d = st.setdefault("days", {}).setdefault(key, {"ids": day.get("ids") or [], "done": {}})
+        d.setdefault("done", {})[record_id] = verdict
+        if verdict == "skip":
+            st.setdefault("skip", {})[record_id] = (today + dt.timedelta(days=QUIZ_SKIP_DAYS)).isoformat()
+        _quiz_save(st)
+    return {**out, "verdict": verdict}
+
+
+def _quiz_summary() -> dict:
+    """給成長報表：一般類幾筆、抽問確認過幾筆、更正過幾筆、今天還有幾題沒答（只有數字，不帶內容）。"""
+    try:
+        rows = [r for r in _exp_rows() if _quiz_eligible(r)]
+    except Exception:
+        return {"enabled": False}
+    conf = fix = 0
+    for r in rows:
+        feet = [x for x in _foot_split(r.get("content") or "")[1] if QUIZ_MARK in x]
+        conf += any("確認無誤" in x for x in feet)
+        fix += any("更正" in x for x in feet)
+    day = _quiz_state().get("days", {}).get(dt.datetime.now(LOCAL_TZ).date().isoformat()) or {}
+    left = len([i for i in day.get("ids") or [] if i not in (day.get("done") or {})]) if day else None
+    return {"enabled": QUIZ_PER_DAY > 0, "eligible": len(rows), "confirmed": conf, "corrected": fix, "today_left": left}
+
+
 def _import_record(rid: str, tab: dict, group: dict, item: dict, body: str, own_words: bool) -> dict:
     """匯入審核的一條草稿 → 經歷區一筆。分類、敏感度、時間照清單寫的；沒寫就用分組名稱和「一般」。"""
     sens = str(item.get("sensitivity") or ("敏感" if group.get("sensitive") else "一般"))
     kind = str(item.get("kind") or "")
     sort = str(item.get("sort_date") or "")
     rec = {"record_id": re.sub(r"[^a-z0-9._-]", "-", f"rv-{rid}-{item.get('id')}".lower())[:120],
-           "content": body.strip(), "when": str(item.get("when") or "時間不明"),
+           # 草稿裡像「使用者補充」的行拿掉：AI 寫的草稿不能冒充本人確認
+           "content": _foot_strip(body).strip(), "when": str(item.get("when") or "時間不明"),
            "sort_date": sort if re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", sort) else None,
            "category": str(item.get("category") or group.get("label") or "其他"),
            "sensitivity": sens if sens in ("一般", "敏感", "高度敏感") else "敏感",
@@ -6076,6 +6295,318 @@ def _review_upload(agent: str, payload: dict) -> dict:
         _review_write(rid, ".state.json", state)
         _review_log(rid, {"upload": agent, "items": len(ids), "results": marked, "dry_run": review["dry_run"]})
     return {"id": rid, "items": len(ids), "results": marked, "dry_run": review["dry_run"]}
+
+# ---- 記憶自動整理＋成長報表（規則在 curation.py）----
+# 每週一輪：照規則挑出重複／過期流水帳，演練模式只列清單；自動模式把有把握的丟回收桶（可還原），拿不準的照審核清單給人按。
+# 永遠不合併、不改內文；有使用者註腳、user 寫的、還原過的記憶，自動規則碰都不碰。
+CURATE_ON = os.environ.get("CURATE", "1") != "0"         # 設 0 就不排程（memory_stats 照常）
+CURATE_MODE = os.environ.get("CURATE_MODE", "dry")         # dry＝演練（只列不做）；auto＝自動丟回收桶
+CURATE_AT = (6, 5, 0)                                       # 週日 05:00（避開週一 02:00 盤點、03:30 備份、每天 04:30 封存）
+CURATE_CATCHUP_SECONDS = 900                                # 伺服器起來時上一輪超過 7 天沒跑：15 分鐘後補跑
+
+
+CURATE_STATE_DIR = "state"  # 自動整理與抽問的帳本放子資料夾，不混進審核清單目錄
+
+
+def _curate_file(name: str) -> str:
+    d = os.path.join(REVIEW_DIR, CURATE_STATE_DIR)
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, name)
+
+
+def _curate_mode() -> dict:
+    """目前模式。curate-mode.json（復原率太高時自動寫的）優先於環境變數；刪掉那個檔才會回到環境變數。"""
+    try:
+        with open(_curate_file("curate-mode.json"), encoding="utf-8") as f:
+            forced = json.load(f)
+        if isinstance(forced, dict) and forced.get("mode") in ("dry", "auto"):
+            return {"mode": forced["mode"], "forced": True, "reason": str(forced.get("reason") or "")}
+    except (FileNotFoundError, ValueError):
+        pass
+    return {"mode": "auto" if CURATE_MODE == "auto" else "dry", "forced": False, "reason": ""}
+
+
+def _curate_last() -> dict:
+    try:
+        with open(_curate_file("curate-last.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _curate_stats(weeks=12) -> dict:
+    if _cur is None:
+        return {"enabled": False, "error": "記憶整理模組沒有載入"}
+    try:
+        weeks = int(weeks)
+    except (TypeError, ValueError):
+        weeks = 12
+    cap = getattr(STORE, "cap", None)
+    items = _list_all()
+    data = _cur.stats(items, _archive_list(), weeks=weeks, tz=LOCAL_TZ, archive_cap=cap)
+    data["ops"] = _cur.ops_stats(items)
+    data["quiz"] = _quiz_summary()
+    data.update({"enabled": True, "mode": _curate_mode(), "last_run": _curate_last()})
+    return data
+
+
+@mcp.tool()
+def memory_stats(weeks: int = 12) -> dict:
+    """記憶成長報表：最近幾週（預設 12、最多 52）每週新增／刪除、誰在寫（單週暴增會標 spike）、前 10 大專案與冷專案比例、
+    重複率、可信度分布（鎖定／自稱定案／流水帳／隨手記）、封存區離上限多遠、自動整理成績單（自動丟了幾筆、使用者救回幾筆）；
+    ops＝交流層健康度：各類佔比、訊息種類與誰在寫、告示牌（claim）新舊與堆積、最近有動靜卻沒有新進度卡的專案。
+    red 有字代表要人注意。只讀，不改任何記憶。"""
+    return _curate_stats(weeks)
+
+
+def _curate_item(prefix: str, it: dict, versions: dict, readonly: bool, trash_id: str = "") -> dict:
+    txt = _cur.body(it["text"]).replace("\n", " ")
+    rule = {"exact": "一字不差的重複", "near": "幾乎一樣的重複", "near_diff": "像但數字不同",
+            "stale_log": "過期流水帳"}.get(it["rule"], it["rule"])
+    out = {"id": prefix + it["id"].replace("-", "")[:31], "kind": rule, "title": txt[:80] + ("…" if len(txt) > 80 else ""),
+           "reason": it["reason"] + ("" if readonly or it["rule"] == "near_diff" else "；這筆自稱是定案或引用使用者，規則不敢自己丟，請你決定"),
+           "lose": "不會：丟進回收桶，隨時可還原" + (f"；留下的是 {it['keep'][:8]}" if it.get("keep") else ""),
+           "originals": [{"id": it["id"], "text": it["text"], "version": versions.get(it["id"], "")}]}
+    if readonly:
+        out["memory_id"] = it["id"]
+        if trash_id:
+            out["trash_id"] = trash_id
+            out["suggestion"] = "已丟進回收桶；按「還原」就救回來"
+        else:
+            out["suggestion"] = "演練模式：只是列出來，還沒動"
+    else:
+        out["ops"] = [{"op": "delete", "id": it["id"], "version": versions.get(it["id"], "")}]
+    return out
+
+
+def _curate_journal(data=None):
+    """自動模式的帳本：刪之前先寫、每丟一筆追加回收桶編號、清單上傳成功才標 uploaded。
+    程序中途掛掉或上傳一直失敗，下一輪先照帳本把那批的卡片和還原鈕補上，不會變成只能去翻回收桶。"""
+    path = _curate_file("curate-journal.json")
+    if data is None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                j = json.load(f)
+            return j if isinstance(j, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def _curate_recover() -> str:
+    """帳本裡有丟了但清單沒傳上去的：補進那週的清單（已丟回收桶分組），回補了哪一週；沒有要補的回空字串。"""
+    j = _curate_journal()
+    if not j or j.get("uploaded"):
+        return ""
+    # 帳本先記了「打算丟哪些」：刪成功但還沒來得及記回收桶編號就掛掉的，去封存區照原 id＋這輪的理由開頭找回來
+    got = {it.get("id") for it in j.get("items") or []}
+    want = [it for it in j.get("planned") or [] if it.get("id") not in got]
+    if want:
+        prefix = f"{_cur.AUTO_PREFIX} {j['run']}："
+        trash = {}
+        for a in _archive_list():
+            am = a.get("metadata") or {}
+            if am.get("type") == "memory_trash" and str(am.get("reason") or "").startswith(prefix):
+                trash[am.get("memory_id")] = a.get("id")
+        for it in want:
+            if it["id"] in trash:
+                j.setdefault("items", []).append({**it, "trash_id": trash[it["id"]]})
+    if not j.get("items"):
+        j["uploaded"] = True  # 什麼都沒丟成：帳本結清
+        _curate_journal(j)
+        return ""
+    rid = f"curate-{j['run']}"
+    review = _review_read(rid, ".json") or {
+        "id": rid, "title": f"記憶自動整理 {j['run']}", "created": _now_tw(), "executor": {"name": "記憶自動整理"},
+        "tabs": [{"key": "curate", "label": "自動整理", "intro": ["這週的清單是事後補上的（上次整理時沒傳成功）。"],
+                  "groups": [{"label": "要你決定", "items": []}]}]}
+    tab = review["tabs"][0]
+    ro = next((g for g in tab.get("groups") or [] if g.get("readonly")), None)
+    if ro is None:
+        ro = {"label": "已自動丟回收桶（可還原）", "readonly": True, "collapsed": True, "items": []}
+        tab.setdefault("groups", []).append(ro)
+    ro["label"] = "已自動丟回收桶（可還原）"
+    ro["items"] = [x for x in ro.get("items") or [] if x.get("trash_id")]
+    have = {x.get("trash_id") for x in ro["items"]}
+    ro["items"] += [_curate_item("a", it, {}, True, it["trash_id"]) for it in j["items"] if it.get("trash_id") not in have]
+    _review_upload(_cur.CURATOR, {"review": review, "dry_run": False})
+    j["uploaded"] = True
+    _curate_journal(j)
+    return j["run"]
+
+
+def _curate_declined(versions: dict) -> set:
+    """以前幾週的整理清單裡，使用者按「不要」的記憶（而且內容沒變）：不再送去給人看，讓排隊的輪得到。"""
+    out = set()
+    if not os.path.isdir(REVIEW_DIR):
+        return out
+    for f in os.listdir(REVIEW_DIR):
+        if not (f.startswith("curate-") and f.endswith(".state.json")):
+            continue
+        rid = f[:-len(".state.json")]
+        try:
+            data = _review_read(rid, ".json", {}) or {}
+            state = _review_read(rid, ".state.json", {}) or {}
+        except ValueError:
+            continue
+        for _, g, it in _review_items(data):
+            if (state.get(it.get("id")) or {}).get("status") != "skipped":
+                continue
+            for o in it.get("originals") or []:
+                if o.get("id") and o.get("version") and versions.get(o["id"]) == o["version"]:
+                    out.add(o["id"])
+    return out
+
+
+def _curate_run(apply=None, now=None, force=False) -> dict:
+    """跑一輪整理。apply=None 照模式決定；回這輪的摘要，並把清單上傳到記憶頁「審核」。
+    同一個 ISO 週已經跑過就跳過（force=True 才重跑），免得補跑＋週日排程把清單整份換掉、或一週丟兩批。"""
+    if _cur is None:
+        raise ValueError("記憶整理模組沒有載入")
+    now = now or dt.datetime.now(LOCAL_TZ)
+    y, w, _ = now.isocalendar()
+    run_id = f"{y}-W{w:02d}"
+    pending = _curate_journal()
+    if (pending.get("items") or pending.get("planned")) and not pending.get("uploaded"):
+        recovered = _curate_recover()  # 上次丟了但清單沒傳成：先補，這週那批就不重挑
+        if recovered == run_id:
+            return {"skipped": True, "run": run_id, "reason": "補上這週上次沒傳成功的清單", "recovered": recovered}
+    if not force and _curate_last().get("run") == run_id:
+        return {"skipped": True, "run": run_id, "reason": "這週已經跑過"}
+    st = _curate_stats()
+    mode = _curate_mode()
+    rate = (st.get("curation") or {}).get("undo_rate")
+    if rate is not None and rate > _cur.RULES["undo_rate_red"] and mode["mode"] == "auto":
+        reason = f"自動整理被使用者救回 {rate:.0%}，超過 {_cur.RULES['undo_rate_red']:.0%}，自動退回演練"
+        os.makedirs(REVIEW_DIR, exist_ok=True)
+        with open(_curate_file("curate-mode.json"), "w", encoding="utf-8") as f:
+            json.dump({"mode": "dry", "reason": reason, "at": _now_tw()}, f, ensure_ascii=False)
+        mode = _curate_mode()
+        try:
+            _send(_cur.CURATOR, "user", reason[:80], "刪掉 curate-mode.json 才會回到 CURATE_MODE 設定的模式。",
+                  False, "general", "")
+        except Exception as e:
+            print(f"[記憶整理] 通知使用者失敗：{e!r}", flush=True)
+    do = (mode["mode"] == "auto") if apply is None else bool(apply)
+    items = _list_all()
+    versions = {m.get("id"): _version(m.get("memory")) for m in items}
+    prev_carry = _curate_last().get("carry_log") or {}  # 上一輪超過上限、留到這輪的流水帳：內容沒變才接著認
+    carried = {i for i, v in prev_carry.items() if v and versions.get(i) == v} if isinstance(prev_carry, dict) else set()
+    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id, declined=_curate_declined(versions),
+                  carried_log=carried)
+    def build(ro, applied):
+        return {
+            "id": f"curate-{run_id}", "title": f"記憶自動整理 {run_id}" + ("" if applied else "（演練）"),
+            "created": _now_tw(), "executor": {"name": "記憶自動整理"},
+            "stats": {"red": bool(st.get("red")), "red_reason": "；".join(st.get("red") or []), "checked_at": _now_tw(),
+                      "total": st.get("total"), "dup_ratio": st.get("dup_ratio")},
+            "tabs": [{"key": "curate", "label": "自動整理", "intro": [
+                f"這輪{'已自動' if applied else '演練：會'}丟回收桶 {len(ro)} 筆" + (f"，還有 {p['carry']} 筆留到下週" if p["carry"] else "")
+                + f"；要你決定 {len(p['human'])} 筆。",
+                "自動規則只丟回收桶、不合併、不改內文；有你的註腳、你寫的、你救回來過的記憶，規則碰都不碰。"],
+                "groups": [
+                    {"label": "要你決定", "desc": "規則抓到了，但內文自稱是定案、引用你的話，或數字不一樣", "items":
+                        [_curate_item("h", it, versions, False) for it in p["human"]]},
+                    {"label": "已自動丟回收桶（可還原）" if applied else "演練：照規則會丟回收桶", "readonly": True,
+                     "collapsed": True, "items": ro},
+                ]}],
+        }
+
+    def upload(review, applied):
+        """同一週重跑（force）時，上一輪已自動丟掉的卡片留著，還原鈕才不會不見。"""
+        prev = _review_read(review["id"], ".json") or {}
+        if applied:
+            have = {x["id"] for x in review["tabs"][0]["groups"][1]["items"]}
+            for t in prev.get("tabs") or []:
+                for g in t.get("groups") or []:
+                    if g.get("readonly"):
+                        review["tabs"][0]["groups"][1]["items"] += [x for x in g.get("items") or []
+                                                                     if x.get("trash_id") and x.get("id") not in have]
+        _review_upload(_cur.CURATOR, {"review": review, "dry_run": not applied})
+
+    # 刪之前先在本地驗清單格式（id、重複），驗不過就什麼都不刪
+    review = build([_curate_item("a", it, versions, True) for it in p["auto"]], False)
+    ids = [x["id"] for t in review["tabs"] for g in t["groups"] for x in g["items"]]
+    if len(ids) != len(set(ids)) or not all(ITEM_ID_RE.match(i) for i in ids):
+        raise ValueError("整理清單的項目編號不合格，這輪不動")
+    if not do:
+        upload(review, False)
+    done, failed, upload_failed = [], [], []
+    if do:
+        journal = {"run": run_id, "at": _now_tw(), "uploaded": False, "items": [], "planned": p["auto"]}
+        _curate_journal(journal)  # 先記「打算丟哪些」；寫不了帳本就不刪
+        token = current_agent.set(_cur.CURATOR)
+        try:
+            for it in p["auto"]:
+                try:
+                    r = memory_delete(it["id"], _cur.auto_reason(run_id, it), versions.get(it["id"], ""))
+                    done.append((it, r["trash_id"]))
+                    journal["items"].append({**it, "trash_id": r["trash_id"]})
+                    _curate_journal(journal)
+                except Exception as e:  # 剛被改過、已被刪：跳過，下一輪再看
+                    failed.append({"id": it["id"], "error": str(e)[:200]})
+        finally:
+            current_agent.reset(token)
+        review = build([_curate_item("a", it, versions, True, tid) for it, tid in done], True)
+        for attempt in range(2):
+            try:
+                upload(review, True)
+                journal["uploaded"] = True
+                _curate_journal(journal)
+                break
+            except Exception as e:  # 已經丟了但清單沒傳上去：回收桶編號記進 log 和 curate-last.json，回收桶照樣救得回來
+                print(f"[記憶整理] 已丟回收桶但清單上傳失敗（第 {attempt + 1} 次）：{e!r}；trash_id={[t for _, t in done]}", flush=True)
+                time.sleep(1)
+        else:
+            upload_failed = [t for _, t in done]
+    last = {"run": run_id, "at": _now_tw(), "mode": "auto" if do else "dry", "auto": len(done) if do else len(p["auto"]), "human": len(p["human"]),
+            "carry": p["carry"], "failed": len(failed),
+            "carry_log": {i: versions.get(i, "") for i in p.get("carry_log") or []}}
+    if upload_failed:
+        last["upload_failed_trash_ids"] = upload_failed
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    with open(_curate_file("curate-last.json"), "w", encoding="utf-8") as f:
+        json.dump(last, f, ensure_ascii=False)
+    return {**last, "review_id": review["id"], "errors": failed[:10]}
+
+
+def _curate_loop() -> None:
+    try:
+        parse = dt.datetime.fromisoformat(str(_curate_last().get("at") or ""))
+        late = dt.datetime.now(LOCAL_TZ) - parse > dt.timedelta(days=7)
+    except Exception:  # 沒跑過、檔案壞掉、時區對不上：都當作要補跑
+        late = True
+    if late:
+        time.sleep(CURATE_CATCHUP_SECONDS)  # 上一輪錯過了（重開機之類）：補跑；同一週跑過的 _curate_run 自己會跳過
+        try:
+            print(f"[記憶整理] 補跑：{_curate_run()}", flush=True)
+        except Exception as e:
+            print(f"[記憶整理] 補跑失敗：{e!r}", flush=True)
+    while True:
+        now = dt.datetime.now(LOCAL_TZ)
+        wd, hh, mm = CURATE_AT
+        nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0) + dt.timedelta(days=(wd - now.weekday()) % 7)
+        if nxt <= now:
+            nxt += dt.timedelta(days=7)
+        time.sleep((nxt - now).total_seconds())
+        try:
+            print(f"[記憶整理] {_curate_run()}", flush=True)
+        except Exception as e:  # 這輪失敗就等下週，不能讓排程停掉
+            print(f"[記憶整理] 這輪失敗：{e!r}", flush=True)
+
+
+def _curate_restore(trash_id: str) -> dict:
+    """記憶頁「已自動丟回收桶」卡片的還原鈕：只還原自動整理丟的，用 user 身分（成績單才算得到）。"""
+    a = next((x for x in _archive_list() if x.get("id") == trash_id), None)
+    am = (a or {}).get("metadata") or {}
+    if not a or am.get("type") != "memory_trash" or not str(am.get("reason") or "").startswith(_cur.AUTO_PREFIX):
+        raise ValueError("這不是自動整理丟的，請從回收桶處理")
+    return _as_user(memory_restore, trash_id, "記憶頁：使用者救回自動整理丟掉的")
+
 
 COOKIE = "rt_board"
 COOKIE_DAYS = 30
@@ -6565,6 +7096,23 @@ async def board_app(scope, receive, send):
             return await JSONResponse(_message_feed(m, items), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path == "/board/api/review/list":
             return await JSONResponse(await run_in_threadpool(_review_list), headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/memory/stats":  # 記憶頁「成長」報表
+            data = await run_in_threadpool(_curate_stats, request.query_params.get("weeks", "12"))
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path == "/board/api/memory/restore":  # 救回自動整理丟掉的
+            if not request.headers.get("origin"):
+                return await Response("bad origin", status_code=403)(scope, receive, send)
+            body = await request.body()
+            if len(body) > 4096:
+                return await Response("too large", status_code=413)(scope, receive, send)
+            try:
+                form = json.loads(body.decode("utf-8") or "{}")
+                if not isinstance(form, dict):
+                    raise ValueError("格式不對")
+                result = await run_in_threadpool(_curate_restore, str(form.get("trash_id") or ""))
+            except Exception as e:
+                return await JSONResponse({"error": str(e)[:300] if _shown(e) else "還原失敗"}, status_code=400)(scope, receive, send)
+            return await JSONResponse(result)(scope, receive, send)
         if request.method == "GET" and path == "/board/api/memory-writes":  # 記憶頁「誰寫了多少」（U11）
             data = await run_in_threadpool(_writes_summary, request.query_params.get("days", "7"))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -6654,6 +7202,24 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path == "/board/api/experience":
             return await JSONResponse(await run_in_threadpool(_as_user, _experience_browse),
                                       headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/experience/quiz":  # 本人記憶抽問：今天的題目
+            return await JSONResponse(await run_in_threadpool(_quiz_pick),
+                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path == "/board/api/experience/quiz/answer":
+            if not request.headers.get("origin"):  # 回答會寫補充：一定要是公告欄頁面自己送的
+                return await Response("bad origin", status_code=403)(scope, receive, send)
+            body = await request.body()
+            if len(body) > 16384:
+                return await Response("too large", status_code=413)(scope, receive, send)
+            try:
+                form = json.loads(body.decode("utf-8") or "{}")
+                if not isinstance(form, dict):
+                    raise ValueError("格式不對")
+                result = await run_in_threadpool(_quiz_answer, str(form.get("id") or ""), str(form.get("verdict") or ""),
+                                                 str(form.get("text") or ""))
+            except Exception as e:
+                return await JSONResponse({"error": str(e)[:300] if _shown(e) else "回答沒存成"}, status_code=400)(scope, receive, send)
+            return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path.startswith("/board/api/experience/") and path.endswith(("/footnote", "/footnote/undo")):
             if not request.headers.get("origin"):  # 補充會改經歷區：一定要是公告欄頁面自己送的
                 return await Response("bad origin", status_code=403)(scope, receive, send)
@@ -7120,5 +7686,7 @@ if __name__ == "__main__":
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
     if ESCALATE_ON:
         threading.Thread(target=_escalate_loop, name="overdue-escalate", daemon=True).start()
+    if CURATE_ON and _cur is not None:
+        threading.Thread(target=_curate_loop, name="memory-curate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
     uvicorn.run(app, host="0.0.0.0", port=8890)

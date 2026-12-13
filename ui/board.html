@@ -757,7 +757,7 @@ let lp=null;c.onpointerdown=e=>{if(e.pointerType!=='touch')return;const x=e.clie
 tb.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const r=tb.getBoundingClientRect();pcOpenMenu(p,c,h,r.left+16,r.bottom,r.top)}};
 return c}
 function renderClaims(){const ae=document.activeElement,fk=ae&&ae.dataset?ae.dataset.wbk||'':'',b=$('claimList'),fl=$('clFilter'),cs=data.claims||[],nOld=cs.filter(c=>c.old).length;
-b.textContent='';fl.textContent='';$('clMeta').textContent=cs.length?'共 '+cs.length+' 台':'';if(!nOld)clF='on';
+b.textContent='';fl.textContent='';$('clMeta').textContent=(cs.length?'共 '+cs.length+' 台':'')+(data.claims_hidden?'（另有 '+data.claims_hidden+' 張超過 7 天的舊牌子收起來了）':'');if(!nOld)clF='on';
 if(nOld)[['on','進行中',c=>!c.old],['old','已過期',c=>c.old]].forEach(([k,name,fn])=>{const x=el('button','',name);x.type='button';x.dataset.wbk='c-'+k;x.setAttribute('aria-pressed',k===clF);x.prepend(swEl(k==='on'?'run':'old'));x.append(el('small','',cs.filter(fn).length));x.onclick=()=>{clF=k;renderClaims()};fl.append(x)});
 const show=cs.filter(c=>clF==='old'?c.old:!c.old);
 if(!show.length)b.append(el('div','cnt',!cs.length?'沒有人認領機器':clF==='old'?'沒有過期的認領':'沒有進行中的認領'));
