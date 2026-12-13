@@ -5753,7 +5753,8 @@ def _import_record(rid: str, tab: dict, group: dict, item: dict, body: str, own_
     kind = str(item.get("kind") or "")
     sort = str(item.get("sort_date") or "")
     rec = {"record_id": re.sub(r"[^a-z0-9._-]", "-", f"rv-{rid}-{item.get('id')}".lower())[:120],
-           "content": body.strip(), "when": str(item.get("when") or "時間不明"),
+           # 草稿裡像「使用者補充」的行拿掉：AI 寫的草稿不能冒充本人確認
+           "content": _foot_strip(body).strip(), "when": str(item.get("when") or "時間不明"),
            "sort_date": sort if re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", sort) else None,
            "category": str(item.get("category") or group.get("label") or "其他"),
            "sensitivity": sens if sens in ("一般", "敏感", "高度敏感") else "敏感",

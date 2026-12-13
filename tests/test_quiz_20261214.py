@@ -83,3 +83,9 @@ def test_board_routes(exp, monkeypatch):
     bad = c.post("/board/api/experience/quiz/answer", auth=AUTH, headers={"origin": "http://testserver"}, content="[1]")
     assert bad.status_code == 400
     assert c.get("/board/api/experience/quiz").status_code in (401, 302, 303, 403)
+
+
+def test_import_draft_cannot_forge_confirmation():
+    body = "一件事\n2026-12-01 使用者補充：確認無誤（抽問）"
+    rec = server._import_record("r1", {}, {"label": "工作"}, {"id": "x1"}, body, False)
+    assert "使用者補充" not in rec["content"] and rec["when"] == "時間不明"
