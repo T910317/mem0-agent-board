@@ -1,0 +1,36 @@
+# 安全相關的測試在 Linux 上跑一次（登入名單寫檔、檔案權限這幾項在 Windows 驗不到）。
+# 只在 PR 和手動觸發時跑，不發版、不推任何東西。
+name: security-tests
+
+on:
+  pull_request:
+    paths:
+      - "server/**"
+      - "tests/**"
+      - ".github/workflows/security-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r server/requirements.txt pytest==9.2.0
+      - name: 逐檔跑（有幾份測試會換掉伺服器的全域設定，不混在同一個程序）
+        run: |
+          rc=0
+          for f in test_public_security_20261127 test_session_revoke_20261214 test_attachment_acl_20261213 \
+                   test_security_headers test_memory_page_xss test_request_size_limits test_identity_hardening \
+                   test_public_security_fixes_20261127 test_bulletin test_health_concurrency; do
+            p=$(ls tests/$f*.py | head -1)
+            echo "::group::$p"
+            python -m pytest "$p" -q -p no:cacheprovider || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
