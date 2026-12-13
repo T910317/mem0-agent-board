@@ -13,6 +13,7 @@
   --tokscale "bunx tokscale@latest"   tokscale 怎麼叫（預設 tokscale；沒裝可以用 bunx／npx）
   --machine 名字                       這台電腦在對帳單上的名字（預設主機名稱，小寫英數、_、-）
   RT_URL／RT_TOKEN                     圓桌連線，同 rt_client.py
+日期以這台電腦的本地時間切（tokscale 也是）；圓桌那邊以台北時間（UTC+8）當「今天」，電腦不在 UTC+8 時日界會差幾小時。
 tokscale 只在本機讀檔，這支不會把對話內容送出去，只送每個模型的 token 數、訊息數和費用。
 """
 import argparse

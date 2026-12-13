@@ -1334,7 +1334,7 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
 PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prices.json")
 _prices = {"key": None, "data": None}
 # 注意（金魚 12/14）：不收 fast-mode（Claude 快速模式是另一個價）、不收 4 碼尾巴（Mistral 的 -2505 是版本、各版價不同）
-_MODE_TAIL = re.compile(r"-(thinking|reasoning|non-reasoning|high|low|medium|xhigh|minimal|preview|exp|experimental)$")
+_MODE_TAIL = re.compile(r"-(thinking|reasoning|non-reasoning|high|low|medium|xhigh|minimal)$")  # 預覽／實驗版跟正式版常不同價，不拿掉（金魚 12/14 第 3 輪）
 _DATE_TAIL = re.compile(r"-(20\d{6}|20\d{2}-\d{2}-\d{2}|v\d+(:\d+)?)$")
 
 
@@ -1392,7 +1392,8 @@ def _price_row(p):
 
 
 def _price_candidates(model: str):
-    """回 [(候選名, 是否算「同一個模型」)]：去前綴、日期、-latest 的還算同一個；拿掉模式尾巴（思考強度等）的算近似。"""
+    """回 [(候選名, 是否算「同一個模型」)]：只去前綴、[1m] 尾巴的算同一個；拿掉日期、-latest（快照常不同價，例如 gpt-4o-2024-05-13）
+    或模式尾巴（思考強度）的都算近似，頁面會標「照 xxx 的價」。"""
     m = (model or "").strip().lower()
     m = re.sub(r"\[[^\]]*\]$", "", m)
     seen, approx = [], []
@@ -1411,7 +1412,7 @@ def _price_candidates(model: str):
         if m2 == m:
             break
         m = m2
-        add(m)
+        add(m, close=False)
     # 只拿掉「模式」尾巴（思考強度、預覽版…），不碰 mini／pro／版本號這種會換價錢的段（金魚 12/14：截斷會套到別的模型的價）
     for _ in range(3):
         m2 = _MODE_TAIL.sub("", m)
@@ -1514,6 +1515,7 @@ def invoice(month: str = "", now: float = None) -> dict:
 # 所以多台電腦（995、Mini、Max…）各送各的，看的時候加總。費用缺的照 server/prices.json 補算。
 RC_KEEP_DAYS = 400
 RC_MAX_ENTRIES = 300
+RC_MAX_MACHINES = 20
 _RC_MACHINE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
@@ -1527,8 +1529,15 @@ def _receipt_put(receipt, agent="", now=None):
         return {"error": "receipt 要是物件"}
     day = _txt(receipt.get("day"), 10)
     machine = _txt(receipt.get("machine"), 32).lower() or "default"
-    if not _DAY.match(day):
-        return {"error": "day 要是 YYYY-MM-DD"}
+    try:
+        dday = dt.date.fromisoformat(day) if _DAY.match(day) else None
+    except ValueError:
+        dday = None
+    today = dt.datetime.fromtimestamp(now, _tz()).date()
+    if dday is None:
+        return {"error": "day 要是 YYYY-MM-DD（真的日期）"}
+    if dday > today + dt.timedelta(days=1) or dday < today - dt.timedelta(days=RC_KEEP_DAYS):
+        return {"error": f"day 只收最近 {RC_KEEP_DAYS} 天到明天（時區差一天以內）"}
     if not _RC_MACHINE.match(machine):
         return {"error": "machine 只能用小寫英數、_、-（最多 32 字）"}
     ents = receipt.get("entries")
@@ -1550,6 +1559,9 @@ def _receipt_put(receipt, agent="", now=None):
     info = {"entries": rows, "agent": _txt(agent, 64), "source": _txt(receipt.get("source"), 40) or "tokscale"}
     with _lock:
         c = _conn()
+        others = [r[0] for r in c.execute("SELECT machine FROM receipt WHERE day = ?", (day,))]
+        if machine not in others and len(others) >= RC_MAX_MACHINES:
+            return {"error": f"同一天最多 {RC_MAX_MACHINES} 台電腦"}
         c.execute("INSERT OR REPLACE INTO receipt VALUES (?, ?, ?, ?)", (day, machine, json.dumps(info, ensure_ascii=False), now))
         cut = (dt.datetime.fromtimestamp(now, _tz()) - dt.timedelta(days=RC_KEEP_DAYS)).strftime("%Y-%m-%d")
         c.execute("DELETE FROM receipt WHERE day < ?", (cut,))
@@ -1601,7 +1613,9 @@ def receipt(day: str = "", now: float = None, _memo: dict = None) -> dict:
     now = time.time() if now is None else now
     today = dt.datetime.fromtimestamp(now, _tz()).date()
     day = _txt(day, 10) or today.isoformat()
-    if not _DAY.match(day):
+    try:
+        dt.date.fromisoformat(day) if _DAY.match(day) else int("x")
+    except ValueError:
         return {"error": "day 要是 YYYY-MM-DD"}
     memo = {} if _memo is None else _memo  # 同一次產生多天時共用，不重算
     with _lock:
@@ -1660,11 +1674,17 @@ def receipt(day: str = "", now: float = None, _memo: dict = None) -> dict:
 
 def receipts_recent(now: float = None, n: int = 14) -> list:
     """給額度頁：最近 n 天有資料的日子各一張對帳單（頁面左右切換）。"""
+    now = time.time() if now is None else now
+    top = (dt.datetime.fromtimestamp(now, _tz()).date() + dt.timedelta(days=1)).isoformat()
     with _lock:
-        days = [r[0] for r in _conn().execute("SELECT DISTINCT day FROM receipt ORDER BY day DESC LIMIT ?", (n,))]
+        days = [r[0] for r in _conn().execute(
+            "SELECT DISTINCT day FROM receipt WHERE day <= ? ORDER BY day DESC LIMIT ?", (top, n))]
     out, memo = [], {}
     for d in days:
-        r = receipt(d, now=now, _memo=memo)
+        try:  # 一天壞掉不拖垮整區
+            r = receipt(d, now=now, _memo=memo)
+        except Exception:
+            continue
         if "error" not in r:
             out.append(r)
     return out

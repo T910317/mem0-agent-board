@@ -456,7 +456,7 @@ def test_goldfish_invoice_round2():
         assert k != m.rsplit("-", 1)[0] or p is None or p.get("exact"), m  # 不會套到別的版本／快速模式的價
         assert not (k and k != m and not m.endswith(k)), (m, k)
     k, p = usage.price_for("claude-opus-5-5-20261101")
-    assert k == "claude-opus-5-5" and p["exact"] is True  # 只差日期還算同一個
+    assert k == "claude-opus-5-5" and p["exact"] is False  # 快照常不同價（gpt-4o-2024-05-13），只差日期也標近似
     k, p = usage.price_for("claude-opus-5-5[1m]")
     assert p["exact"] is True and p["long_context"] is True
     assert usage._price_row({"in": 3, "out": 15})["cr_assumed"] is True
@@ -530,3 +530,21 @@ def test_collect_tokscale_parses(monkeypatch):
     assert seen["args"][:2] == ["bunx", "tokscale@latest"] and "--since" in seen["args"] and "client,model" in seen["args"]
     assert ents == [{"client": "codex", "model": "m", "input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 0, "messageCount": 4, "cost": 0.5}]
     assert collect_tokscale.machine_name("My Mac.local") == "my-mac-local"
+
+
+def test_goldfish_receipt_round3(db):
+    """金魚第 3 輪：假日期／遠未來日期不收、一天電腦數有上限、預覽版不套正式版價。"""
+    now = time.time()
+    today = usage.dt.datetime.fromtimestamp(now, usage._tz()).date()
+    ent = [{"client": "codex", "model": "gpt-5.4", "input": 10, "output": 1, "cost": 1.0}]
+    for bad in ("2026-99-99", "9999-12-31", (today + usage.dt.timedelta(days=3)).isoformat(), "2001-01-01"):
+        assert "error" in usage.receipt_put({"day": bad, "machine": "a", "entries": ent}, now=now), bad
+    d = today.isoformat()
+    for i in range(usage.RC_MAX_MACHINES):
+        assert usage.receipt_put({"day": d, "machine": f"m{i}", "entries": ent}, now=now).get("ok")
+    assert "error" in usage.receipt_put({"day": d, "machine": "extra", "entries": ent}, now=now)
+    assert usage.receipt_put({"day": d, "machine": "m0", "entries": ent}, now=now).get("ok")  # 舊的那台照樣能覆蓋
+    assert "error" in usage.receipt("2026-99-99", now=now)
+    assert [r["day"] for r in usage.receipts_recent(now=now)] == [d]
+    k, p = usage.price_for("gemini-2.5-flash-preview")
+    assert k != "gemini-2.5-flash"
