@@ -91,7 +91,7 @@ def _result(raw):
 def test_post_list_clear_and_banner(db):
     out = _as("claude", server.bulletin_post, "W680 下線", "玄武岩相關服務暫停", "critical", 24, "", "ops-thread")
     bid = out["posted"]["id"]
-    assert out["posted"]["posted_by"] == "claude:ops-thread"
+    assert out["posted"]["posted_by"] == "claude"  # 只顯示身分，自填的串名不上橫幅
     assert "W680 下線" in out["banner"] and "玄武岩相關服務暫停" in out["banner"]
     assert [r["id"] for r in _as("codex", server.bulletin_list)] == [bid]
     with pytest.raises(ValueError):
@@ -129,18 +129,68 @@ def test_expiry_and_validation(db):
     assert out["posted"]["id"]
 
 
-def test_max_active_and_replaces(db):
-    ids = [_as("claude", server.bulletin_post, f"公告{i}")["posted"]["id"] for i in range(server.BULLETIN_MAX_ACTIVE)]
-    with pytest.raises(ValueError):
-        _as("claude", server.bulletin_post, "第六則")
+def test_ai_cap_user_room_and_replaces(db):
+    ids = [_as("claude", server.bulletin_post, f"公告{i}")["posted"]["id"] for i in range(server.BULLETIN_MAX_AI)]
+    with pytest.raises(ValueError):  # AI 發的滿了
+        _as("codex", server.bulletin_post, "第四則")
     with pytest.raises(ValueError):  # 別人的公告不能取代
         _as("codex", server.bulletin_post, "搶", replaces=ids[0])
-    new = _as("claude", server.bulletin_post, "公告0 延長", hours=48, replaces=ids[0][:8])["posted"]  # 滿了也能取代
+    new = _as("claude", server.bulletin_post, "公告0 改版", hours=12, replaces=ids[0][:8])["posted"]  # 滿了也能取代
     active = {r["id"] for r in server._bulletins_active()}
-    assert new["id"] in active and ids[0] not in active and len(active) == server.BULLETIN_MAX_ACTIVE
+    assert new["id"] in active and ids[0] not in active and len(active) == server.BULLETIN_MAX_AI
     assert new["replaces"] == ids[0]
+    for i in range(server.BULLETIN_MAX_ACTIVE - server.BULLETIN_MAX_AI):  # 使用者永遠還有位子
+        server._bulletin_post("user", f"使用者{i}")
+    with pytest.raises(ValueError):
+        server._bulletin_post("user", "超過總上限")
     banner = server._bulletin_banner(server._bulletins_active())
-    assert "另有 2 則" in banner
+    assert f"另有 {server.BULLETIN_MAX_ACTIVE - 3} 則" in banner
+
+
+def test_hours_limits_by_poster(db):
+    with pytest.raises(ValueError):
+        _as("claude", server.bulletin_post, "AI 不能掛超過一天", hours=25)
+    with pytest.raises(ValueError):
+        _as("claude", server.bulletin_post, "太短", hours=0.1)
+    assert server._bulletin_post("user", "使用者可以掛一週", hours=168)["posted"]
+
+
+def test_session_cannot_impersonate_user(db):
+    _as("codex", server.bulletin_post, "假冒", session="user")
+    banner = server._bulletin_banner(server._bulletins_active())
+    assert "AI codex 發布" in banner and "使用者 發布" not in banner
+
+
+def test_cache_does_not_resurrect_after_invalidate(db, monkeypatch):
+    """讀到一半有人發布／解除：舊的讀取結果不能寫回快取。"""
+    real = server._bulletin_all
+    def slow():
+        rows = real()
+        server._bulletin_invalidate()  # 模擬讀取途中有人寫入
+        return rows
+    monkeypatch.setattr(server, "_bulletin_all", slow)
+    server._bulletins_active(use_cache=False)
+    assert server._bulletin_cached() is None
+
+
+def test_store_failure_keeps_last_rows_and_backs_off(db, monkeypatch):
+    _as("claude", server.bulletin_post, "W680 下線")
+    assert len(server._bulletins_active(use_cache=False)) == 1
+    calls = []
+    def boom():
+        calls.append(1)
+        raise RuntimeError("store down")
+    monkeypatch.setattr(server, "_bulletin_all", boom)
+    with server._bulletin_cache_lock:
+        server._bulletin_cache["at"] = -1e9  # 快取過期
+    assert len(server._bulletin_safe_rows()) == 1  # 沿用上一份
+    assert len(server._bulletin_safe_rows()) == 1 and len(calls) == 1  # 退避：不會每次都重撈
+
+
+def test_memory_page_skips_bulletins(db):
+    _as("claude", server.bulletin_post, "不該出現在記憶頁的公告標題")
+    out = server._memory_html(False, True)
+    assert "不該出現在記憶頁的公告標題" not in json.dumps(out, ensure_ascii=False)
 
 
 def test_posters_env(db, monkeypatch):

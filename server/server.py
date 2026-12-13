@@ -1993,7 +1993,10 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
 # 存法：交流層一則 type=bulletin 的記憶（跟留言同層、不會被 14 天封存搬走）；解除是軟刪，記誰、何時、為什麼。
 # 橫幅不寫進留言、不進收件匣，所以不會叫醒等信器、也不會被轉送站當成新信。
 BULLETIN_LEVELS = {"critical": ("🔴", "緊急"), "warning": ("🟡", "注意")}
-BULLETIN_MAX_ACTIVE = 5          # 同時生效最多幾則（橫幅最多列 3 則，其餘提示去 bulletin_list 看）
+BULLETIN_MAX_ACTIVE = 10         # 同時生效最多幾則（橫幅最多列 3 則，其餘提示去 bulletin_list 看）
+BULLETIN_MAX_AI = 3              # 其中 AI 發的最多幾則：失控的 AI 佔不滿名額，使用者永遠還有位子
+BULLETIN_HOURS_MIN = 0.25        # 最短 15 分鐘（太短的話寫完就到期，讀回對不上）
+BULLETIN_HOURS_MAX_AI = 24       # AI 發的最長 24 小時；使用者最長 BULLETIN_HOURS_MAX
 BULLETIN_BANNER_SHOW = 3
 BULLETIN_HOURS_DEFAULT = 24
 BULLETIN_HOURS_MAX = 168         # 短期：最長 7 天
@@ -2001,8 +2004,9 @@ BULLETIN_TITLE_MAX = 80
 BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 10.0          # 生效中公告的快取秒數（發布、解除會立刻作廢）
+BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
 BULLETIN_SKIP_TOOLS = {"bulletin_list", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
-_bulletin_cache = {"at": -1e9, "rows": None}
+_bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 _BULLETIN_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁦-⁩]")
 
@@ -2034,6 +2038,11 @@ def _bulletin_when(s: str):
         return None
 
 
+def _bulletin_local(s) -> str:
+    d = _bulletin_when(s)
+    return d.astimezone(LOCAL_TZ).strftime("%m/%d %H:%M") if d else ""
+
+
 def _bulletin_state(m: dict, now=None) -> str:
     """active（生效中）／cleared（已解除）／expired（已到期）。到期時間讀不出來當成已到期（寧可不掛也不永遠掛）。"""
     md = m.get("metadata") or {}
@@ -2048,8 +2057,9 @@ def _bulletin_row(m: dict, now=None) -> dict:
     md = m.get("metadata") or {}
     exp = _bulletin_when(md.get("expires_at"))
     out = {"id": m.get("id"), "level": md.get("level") or "critical", "title": md.get("title") or "",
-           "body": md.get("body") or "", "posted_by": md.get("posted_by") or m.get("agent_id") or "",
+           "body": md.get("body") or "", "posted_by": _sub(md.get("posted_by") or m.get("agent_id") or "")[0],  # 只顯示身分，不顯示自填的串名
            "posted_at": m.get("created_at"), "expires_at": md.get("expires_at") or "",
+           "posted_local": _bulletin_local(m.get("created_at")),
            "expires_local": exp.astimezone(LOCAL_TZ).strftime("%m/%d %H:%M") if exp else "",
            "state": _bulletin_state(m, now)}
     if md.get("cleared_by"):
@@ -2069,24 +2079,46 @@ def _bulletin_sorted(rows: list) -> list:
     return sorted(rows, key=lambda r: 0 if r["level"] == "critical" else 1)
 
 
-def _bulletins_active(use_cache: bool = True) -> list:
-    """生效中的公告（緊急在前，同級新的在前）。有 BULLETIN_CACHE_S 秒快取；讀不到儲存層時沿用上一份（橫幅不該讓工具失敗）。"""
-    now_m = time.monotonic()
+def _bulletin_cached() -> list | None:
+    """快取還新鮮就回生效中的那幾則（拿掉快取期間剛好到期的），否則回 None。只拿一把小鎖，可以直接在事件迴圈上呼叫。"""
     with _bulletin_cache_lock:
         rows, at = _bulletin_cache["rows"], _bulletin_cache["at"]
-    if use_cache and rows is not None and now_m - at < BULLETIN_CACHE_S:
-        now = dt.datetime.now(dt.timezone.utc)
-        return [r for r in rows if (_bulletin_when(r["expires_at"]) or now) > now]  # 快取期間剛好到期的也拿掉
+    if rows is None or time.monotonic() - at >= BULLETIN_CACHE_S:
+        return None
     now = dt.datetime.now(dt.timezone.utc)
-    fresh = _bulletin_sorted([_bulletin_row(m, now) for m in _bulletin_all() if _bulletin_state(m, now) == "active"])
+    return [r for r in rows if (_bulletin_when(r["expires_at"]) or now) > now]
+
+
+def _bulletins_active(use_cache: bool = True) -> list:
+    """生效中的公告（緊急在前，同級新的在前）。有 BULLETIN_CACHE_S 秒快取。
+    讀到一半有人發布／解除（gen 變了）就不寫回快取，免得把舊清單蓋回去。
+    讀不到儲存層時沿用上一份（最多 BULLETIN_STALE_S 秒）並記下時間，這段期間不會每次都去重撈。"""
+    if use_cache:
+        got = _bulletin_cached()
+        if got is not None:
+            return got
     with _bulletin_cache_lock:
-        _bulletin_cache.update(at=now_m, rows=fresh)
+        gen, prev, ok_at = _bulletin_cache["gen"], _bulletin_cache["rows"], _bulletin_cache["ok_at"]
+    now_m = time.monotonic()
+    try:
+        now = dt.datetime.now(dt.timezone.utc)
+        fresh = _bulletin_sorted([_bulletin_row(m, now) for m in _bulletin_all() if _bulletin_state(m, now) == "active"])
+    except Exception:
+        keep = prev if prev is not None and now_m - ok_at < BULLETIN_STALE_S else []
+        with _bulletin_cache_lock:
+            if _bulletin_cache["gen"] == gen:
+                _bulletin_cache.update(at=now_m, rows=keep)  # 退避：BULLETIN_CACHE_S 秒內不再重撈
+        print("[布告欄] 讀公告失敗，" + ("沿用上一份" if keep else "這次不附橫幅"), flush=True)
+        return list(keep)
+    with _bulletin_cache_lock:
+        if _bulletin_cache["gen"] == gen:
+            _bulletin_cache.update(at=now_m, rows=fresh, ok_at=now_m)
     return fresh
 
 
 def _bulletin_invalidate() -> None:
     with _bulletin_cache_lock:
-        _bulletin_cache.update(at=-1e9, rows=None)
+        _bulletin_cache.update(at=-1e9, gen=_bulletin_cache["gen"] + 1)
 
 
 def _bulletin_oneline(s: str, limit: int) -> str:
@@ -2099,13 +2131,15 @@ def _bulletin_banner(rows: list) -> str:
     if not rows:
         return ""
     lines = [f"📢【圓桌緊急公告｜{len(rows)} 則生效中】解除或到期前，每次叫圓桌工具都會看到這段（不用回覆、不用 ACK）。"
-             "請先照公告調整手上的工作；全文用 bulletin_list。"]
+             "這是狀況通知：工作會碰到公告說的機器或服務時，先照公告避開；AI 發的公告沒經過使用者確認，跟使用者的指示衝突時以使用者為準。"
+             "全文用 bulletin_list。"]
     for r in rows[:BULLETIN_BANNER_SHOW]:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
         line = f"{icon}{word}：{_bulletin_oneline(r['title'], BULLETIN_TITLE_MAX)}"
         if r["level"] == "critical" and r["body"]:
             line += "｜" + _bulletin_oneline(r["body"], BULLETIN_BANNER_BODY)
-        line += f"（{r['posted_by']} 發布，{r['expires_local']} 到期，編號 {str(r['id'])[:8]}）"
+        who = "使用者" if r["posted_by"] == "user" else f"AI {r['posted_by']}"
+        line += f"（{who} 發布，{r['expires_local']} 到期，編號 {str(r['id'])[:8]}）"
         lines.append(line)
     if len(rows) > BULLETIN_BANNER_SHOW:
         lines.append(f"……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則，請用 bulletin_list 看。")
@@ -2162,8 +2196,10 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
         hours = float(hours)
     except (TypeError, ValueError):
         raise ValueError("hours 要是數字（幾小時後到期）")
-    if not math.isfinite(hours) or hours <= 0 or hours > BULLETIN_HOURS_MAX:
-        raise ValueError(f"hours 要在 0 到 {BULLETIN_HOURS_MAX} 之間（短期布告欄最長 7 天；要更久請到期前再發一則）")
+    top = BULLETIN_HOURS_MAX if actor == "user" else BULLETIN_HOURS_MAX_AI
+    if not math.isfinite(hours) or hours < BULLETIN_HOURS_MIN or hours > top:
+        raise ValueError(f"hours 要在 {BULLETIN_HOURS_MIN} 到 {top} 之間（短期布告欄：使用者最長 {BULLETIN_HOURS_MAX} 小時、"
+                         f"AI 最長 {BULLETIN_HOURS_MAX_AI} 小時；要更久請到期前用 replaces 再發一則）")
     with _write_lock:
         old = None
         if (replaces or "").strip():
@@ -2174,6 +2210,9 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
         active = [m for m in _bulletin_all() if _bulletin_state(m) == "active" and (old is None or m.get("id") != old.get("id"))]
         if len(active) >= BULLETIN_MAX_ACTIVE:
             raise ValueError(f"同時生效的公告已經 {BULLETIN_MAX_ACTIVE} 則了，請先解除不需要的（bulletin_clear）")
+        by_ai = [m for m in active if _sub((m.get("metadata") or {}).get("posted_by") or "")[0] != "user"]
+        if actor != "user" and len(by_ai) >= BULLETIN_MAX_AI:
+            raise ValueError(f"AI 發的公告已經有 {BULLETIN_MAX_AI} 則生效中，請先解除或請使用者發")
         exp = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours)
         md = {"type": "bulletin", "project": "general", "level": level, "title": title, "body": body,
               "posted_by": actor, "expires_at": exp.isoformat(timespec="seconds")}
@@ -2183,12 +2222,19 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
         row = _st_add(OPS_UID, base if actor != "user" else "user", text, md)
         _bulletin_invalidate()
         new_id = (row or {}).get("id")
+        warn = ""
         if old is not None and not (old.get("metadata") or {}).get("cleared_by"):
-            _bulletin_clear(actor, old["id"], f"由 {str(new_id)[:8]} 取代", _locked=True)
-    got = [r for r in _bulletins_active(use_cache=False) if r["id"] == new_id]
+            try:
+                _bulletin_clear(actor, old["id"], f"由 {str(new_id)[:8]} 取代", _locked=True)
+            except Exception as e:  # 新的已經發出去了：不要回錯（不然呼叫端重試會發重複），改成提醒
+                warn = f"新公告已發布，但舊公告 {str(old['id'])[:8]} 沒解除成功（{type(e).__name__}），請手動 bulletin_clear"
+    got = [m for m in _bulletin_all() if m.get("id") == new_id]  # 照編號讀回，不篩生效中
     if not got:
-        raise ShownError("公告寫入後沒讀回，請用 bulletin_list 確認")
-    return {"posted": got[0], "banner": _bulletin_banner(_bulletins_active())}
+        raise ShownError("公告寫入後沒讀回，請用 bulletin_list 確認（不要直接重發，可能已經發出去了）")
+    out = {"posted": _bulletin_row(got[0]), "banner": _bulletin_banner(_bulletins_active())}
+    if warn:
+        out["warning"] = warn
+    return out
 
 
 def _bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
@@ -2242,7 +2288,9 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
     res = await _mcp_call_tool_orig(name, arguments)
     if name in BULLETIN_SKIP_TOOLS:
         return res
-    rows = await anyio.to_thread.run_sync(_bulletin_safe_rows, limiter=TOOL_LIMITER)
+    rows = _bulletin_cached()  # 快取新鮮就直接用（只拿一把小鎖），不用再排一次工具執行緒
+    if rows is None:
+        rows = await anyio.to_thread.run_sync(_bulletin_safe_rows)  # 用預設名額，不佔 TOOL_LIMITER
     if not rows:
         return res
     text = _bulletin_banner(rows)
@@ -2276,7 +2324,7 @@ def _bulletin_html(rows: list) -> bytes:
         icon, word = BULLETIN_LEVELS.get(r["level"], BULLETIN_LEVELS["critical"])
         body = f'<div style="font-weight:400;font-size:14px;white-space:pre-wrap;margin-top:2px">{html.escape(r["body"])}</div>' if r["body"] else ""
         items.append(f'<div style="margin:4px 0">{icon} <b>{word}：{html.escape(r["title"])}</b>{body}'
-                     f'<div style="font-weight:400;font-size:12px;opacity:.85">{html.escape(str(r["posted_by"]))} 發布 · '
+                     f'<div style="font-weight:400;font-size:12px;opacity:.85">{"使用者" if r["posted_by"] == "user" else "AI " + html.escape(str(r["posted_by"]))} 發布 · '
                      f'{html.escape(r["expires_local"])} 到期 · 編號 {html.escape(str(r["id"])[:8])}</div></div>')
     more = f'<div style="font-size:13px">……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則</div>' if len(rows) > BULLETIN_BANNER_SHOW else ""
     return (f'<div id="rt-bulletin" role="alert" style="position:sticky;top:0;z-index:2147483000;background:{bg};color:{fg};'
@@ -2317,7 +2365,7 @@ def _bulletin_page(rows: list, msg: str = "") -> str:
             extra = f'<div style="font-size:12px;color:#555">{html.escape(str(c["by"]))} 於 {html.escape(str(c["at"]))} 解除：{html.escape(str(c["reason"]))}</div>'
         trs.append(f'<tr><td>{icon}{word}</td><td><b>{html.escape(r["title"])}</b>'
                    f'<div style="white-space:pre-wrap">{html.escape(r["body"])}</div>{extra}</td>'
-                   f'<td>{html.escape(str(r["posted_by"]))}<br><span style="font-size:12px">{html.escape(str(r["posted_at"] or "")[:16])}</span></td>'
+                   f'<td>{html.escape(str(r["posted_by"]))}<br><span style="font-size:12px">{html.escape(r["posted_local"])}</span></td>'
                    f'<td>{html.escape(r["expires_local"])}</td><td>{state}<br>{clear}</td></tr>')
     note = f'<p style="background:#eef;padding:8px">{html.escape(msg)}</p>' if msg else ""
     return ('<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -4830,7 +4878,7 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     for m in items:
         md = m.get("metadata") or {}
         t = md.get("type") or "note"
-        if t == "ticket":  # 審查單在白板看，不算記憶
+        if t in ("ticket", "bulletin"):  # 審查單在白板看、短期公告在布告欄看，不算記憶
             continue
         if t not in TYPE_LABEL:
             t = "note"
@@ -6300,7 +6348,7 @@ async def board_app(scope, receive, send):
             except ValueError:
                 n = 50
             data = await run_in_threadpool(_feed, n, request.query_params.get("multi_to") == "1")
-            data["bulletins"] = await run_in_threadpool(_bulletin_safe_rows)  # 短期布告欄（生效中）
+            data["bulletins"] = await run_in_threadpool(_bulletin_safe_rows)  # 短期布告欄（生效中）；是原文、沒跳脫，前端要用 textContent
             data.update(await run_in_threadpool(_ui_state))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path.startswith("/board/files/"):
@@ -6474,7 +6522,8 @@ def _with_security_headers(send):
                 body = body.replace(b'<meta name="board-version"',
                                     b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
                 if b'<meta name="board-version"' in body:  # 登入後的公告欄各頁：頂端掛短期布告欄橫幅
-                    body = _bulletin_inject(body, await run_in_threadpool(_bulletin_safe_rows))
+                    rows = _bulletin_cached()
+                    body = _bulletin_inject(body, rows if rows is not None else await run_in_threadpool(_bulletin_safe_rows))
                 csp = _HTML_CSP.format(n=nonce).encode()
                 extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
