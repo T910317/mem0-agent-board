@@ -253,3 +253,46 @@ def test_wrong_type_validation_error_not_echoed(db):
         dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
         assert out.root.isError and seed not in dump and seed[:20] not in dump and "參數型別不對" in dump
     assert db == []
+
+
+@pytest.mark.parametrize("note", [
+    "priv: 64:65:66:67:68:69:6a:6b:6c:6d:6e:6f",            # openssl pkey -text 的樣子
+    "Private-Key: (256 bit)",
+    "-----BEGIN PRIVATE KEY----- x",
+    " ".join(_SEED.hex()[i:i + 16] for i in range(0, 64, 16)),  # 空白分段 hex
+    '{"kty":"OKP","d":"abc"}',                                 # JWK
+])
+def test_split_or_labelled_private_forms_refused(db, note):
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note=note)
+    assert db == []
+
+
+def test_hex_split_across_hosts_refused(db):
+    h = _SEED.hex()
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP, hosts=f"{h[:22]},{h[22:44]},{h[44:]}")
+    assert db == []
+
+
+@pytest.mark.parametrize("note", ["private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙",
+                                  "C:\\Users\\LH317\\.ssh\\id_ed25519", "backup key 2026-12-13", "MyServerName key"])
+def test_plain_notes_not_misflagged(db, note):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740, 192.168.100.97, nas-ds920plus", note=note)
+    assert db[0]["metadata"]["note"] == note
+
+
+def test_cluster_reach_is_transitive():
+    clusters = ssh_keys.clusters_of([{"hosts": ["h1"], "cluster": "c1"}, {"hosts": ["h1", "h2"], "cluster": "c2"},
+                                     {"hosts": ["h2", "h3"], "cluster": "c3"}])
+    r = ssh_keys.reach([{"hosts": [], "cluster": "c1"}], clusters)
+    assert r["all"] == ["h1", "h2", "h3"] and list(r["clusters"]) == ["c1", "c2", "c3"]
+
+
+def test_renamed_identity_still_owns_old_reports(db, monkeypatch):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve1")
+    db[0]["metadata"]["agent"] = "codex-old"  # 模擬改名前報的
+    monkeypatch.setattr(server, "_canon", lambda n: ("codex" + n[len("codex-old"):]) if (n or "").startswith("codex-old") else n)
+    assert list(server._feed(50)["ssh_keys"]) == ["codex"]
+    assert _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve2")["action"] == "updated" and len(db) == 1
+    assert _as("codex", server.ssh_key_remove, FP[:15])["removed"] == FP[:15] and db == []

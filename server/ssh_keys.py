@@ -7,6 +7,9 @@
 - 只收「指紋」或「公鑰那一行」（.pub 檔），公鑰會在這裡當場算成 SHA256 指紋，公鑰本體與註解一律不存。
 - 任何欄位看起來像私鑰（PEM 標頭、OpenSSH／PuTTY 私鑰格式、很長一段 base64）整筆拒收、什麼都不存，
   錯誤訊息也不引用使用者給的內容（不會把私鑰抄進回應、紀錄或錯誤）。
+- 防的是「不小心貼錯」（整塊私鑰、整行、整串 base64／hex，或拆成一段段的常見寫法）。
+  手上有私鑰的 AI 存心把它切成很碎的小片段偷渡，這裡擋不完（它用 message_send 也一樣送得出去），
+  那是信任問題，不在君子協定的範圍；指紋欄格式本身也無法分辨「43 碼的指紋」和「43 碼的別的東西」。
 """
 import base64
 import binascii
@@ -26,12 +29,35 @@ ALGO_SHORT = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA",
 ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 
 # 私鑰的長相：PEM 標頭、OpenSSH 私鑰檔（base64 開頭 openssh-key-v1）、PuTTY 私鑰檔、PKCS#8 等
+# 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
-    r"PRIVATE\s+KEY|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|"
-    r"Private-Lines|Private-MAC|PRIVATE-MAC", re.I)
+    r"-----\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-----|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|"
+    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:|\bpriv\s*:|"
+    r"privateExponent|\bprime[12]\b|\"d\"\s*:|\"kty\"", re.I)
 # 會被原樣存下來的欄位（hosts、cluster、note）：連續 24 個以上 base64／hex 字元就當成可能是鑰匙本體拒收。
 # ed25519 私鑰最短的寫法（32 位元組 base64 44 字、hex 64 字、PKCS#8 64 字）都會撞到；正常主機名、路徑、說明不會這麼長一串。
 _SECRETISH = re.compile(r"[A-Za-z0-9+/=]{24,}")
+_HEX_PAIRS = re.compile(r"(?:\b[0-9a-fA-F]{2}[:\s-]){6,}")  # aa:bb:cc… 或 aa bb cc…（openssl 印私鑰的樣子）
+_TOKEN = re.compile(r"[A-Za-z0-9]+")
+RANDOM_BUDGET = 24  # 所有存下來的欄位加起來，「像亂碼」的英數片段總長到這個數就拒收
+
+
+def _classes(tok: str) -> int:
+    """字元類別（數字／大寫／小寫）切換幾次：亂碼切得很頻繁，正常字（pve-node01、MyServer、id_ed25519）切得少。"""
+    k = [0 if c.isdigit() else 1 if c.isupper() else 2 for c in tok]
+    return sum(1 for a, b in zip(k, k[1:]) if a != b)
+
+
+def _randomish_len(text: str) -> int:
+    """把私鑰拆碎（夾冒號、空白、-、_、逗號）塞進主機名／備註也算：看每個英數片段像不像亂碼，總長加起來。"""
+    total = 0
+    for tok in _TOKEN.findall(text or ""):
+        n, sw = len(tok), _classes(tok)
+        hexy = n >= 4 and all(c in "0123456789abcdefABCDEF" for c in tok) and any(c.isdigit() for c in tok) \
+            and any(c.isalpha() for c in tok)
+        if (n >= 10 and sw >= 5) or (5 <= n < 10 and sw >= 3) or (3 <= n < 5 and sw >= 2) or (hexy and sw >= 2):
+            total += n
+    return total
 SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 主機名或 IP（不收帳號@、不收路徑）
 CLUSTER_RE = HOST_RE
@@ -59,10 +85,10 @@ def _guard(*fields: str) -> None:
 
 def _guard_stored(*fields: str) -> None:
     """會原樣存下來、顯示在公告欄的欄位：再多擋一層「一長串 base64／hex」。"""
-    for f in fields:
-        if _SECRETISH.search(f or ""):
-            raise SshKeyError("hosts／cluster／note 裡有一長串像鑰匙內容的字（連續 24 個以上英數），整筆已拒收、沒有存；"
-                              "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
+    if any(_SECRETISH.search(f or "") or _HEX_PAIRS.search(f or "") for f in fields) \
+            or sum(_randomish_len(f) for f in fields) >= RANDOM_BUDGET:
+        raise SshKeyError("hosts／cluster／note 裡有像鑰匙內容的亂碼（一長串英數、或拆成一段段的 hex／base64），整筆已拒收、沒有存；"
+                          "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
 
 
 def fp_from_public_key(line: str) -> tuple:
@@ -169,17 +195,23 @@ def clusters_of(entries: list) -> dict:
 
 def reach(entries: list, clusters: dict) -> dict:
     """某身分的鑰匙清單 → {"hosts": 直接寫的主機, "clusters": {名: 成員}, "all": 全部通得到的主機}。
-    只要通得到 cluster 裡任一台，就算整個 cluster 都回得去（使用者的實際用法）。"""
+    只要通得到 cluster 裡任一台，就算整個 cluster 都回得去（使用者的實際用法）；會一路推下去
+    （通到 c1 的某台，那台也在 c2 裡，c2 也算），直到不再多出主機。"""
     direct, cl = set(), {}
     for e in entries:
         direct.update(e.get("hosts") or [])
         c = e.get("cluster") or ""
         if c:
             cl[c] = clusters.get(c, [])
-    for c, members in clusters.items():  # 直接通的主機剛好屬於某個 cluster：整個 cluster 都算
-        if c not in cl and direct.intersection(members):
-            cl[c] = members
     allh = set(direct)
     for members in cl.values():
         allh.update(members)
+    grew = True
+    while grew:
+        grew = False
+        for c, members in clusters.items():
+            if c not in cl and allh.intersection(members):
+                cl[c] = members
+                allh.update(members)
+                grew = True
     return {"hosts": sorted(direct), "clusters": {k: cl[k] for k in sorted(cl)}, "all": sorted(allh)}

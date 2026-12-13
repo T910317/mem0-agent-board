@@ -2371,7 +2371,7 @@ def _sshkey_rows(items: list | None = None) -> list:
 
 def _sshkey_entry(m: dict) -> dict:
     md = m.get("metadata") or {}
-    return {"id": m.get("id"), "agent": md.get("agent") or "?", "fingerprint": md.get("fingerprint") or "",
+    return {"id": m.get("id"), "agent": _canon(md.get("agent") or "?"), "fingerprint": md.get("fingerprint") or "",
             "short": _sshk.short(md.get("fingerprint") or ""), "algo": md.get("algo") or "",
             "hosts": [h for h in str(md.get("hosts") or "").split(",") if h], "cluster": md.get("cluster") or "",
             "note": md.get("note") or "", "reported_by": md.get("reported_by") or "",
@@ -2404,7 +2404,7 @@ def _sshkey_report(actor: str, fingerprint: str = "", public_key: str = "", host
     where = "、".join(k["hosts"]) + (f"（cluster {k['cluster']}）" if k["cluster"] else "")
     text = f"[SSH 鑰匙] {base} 持有 {_sshk.short(k['fp'])}… 通 {where or '?'}"
     with _write_lock:
-        mine = [m for m in _sshkey_rows() if (m.get("metadata") or {}).get("agent") == base]
+        mine = [m for m in _sshkey_rows() if _canon((m.get("metadata") or {}).get("agent") or "") == base]  # 改名前報的也算自己的
         same = [m for m in mine if (m.get("metadata") or {}).get("fingerprint") == k["fp"]]
         if same:
             _st_update(same[0]["id"], text, md)
@@ -2427,7 +2427,7 @@ def _sshkey_remove(actor: str, fingerprint: str) -> dict:
     if len(key) < 7 + 6:
         raise ValueError("fingerprint 至少給到 SHA256: 後面 6 碼（ssh_key_list 列出來的前綴就可以）")
     with _write_lock:
-        hits = [m for m in _sshkey_rows() if (m.get("metadata") or {}).get("agent") == base
+        hits = [m for m in _sshkey_rows() if _canon((m.get("metadata") or {}).get("agent") or "") == base
                 and str((m.get("metadata") or {}).get("fingerprint") or "").startswith(key)]
         if not hits:
             raise ValueError("你的盤點裡沒有這把（只能移除自己身分報的；用 ssh_key_list 看自己的）")
