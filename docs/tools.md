@@ -220,7 +220,7 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 
 參數：`record_id`（str，必填）、`patch`（dict，必填）、`base_version`（str，必填）
 
-修正一筆經歷，先讀回 version 再修改；完整舊版先保存，保留來源與修改者。
+修正經歷前先讀回 version。可只送第一條使用者補充前的正文，或逐字保留從第一條補充到文末的全部內容。只有本人能在公告欄追加或拿掉補充。修改前先保存舊版、來源與修改者。
 
 ### `experience_history`
 

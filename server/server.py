@@ -4961,7 +4961,7 @@ def _memory_footnote_undo(token: str) -> dict:
 # 補充跟共用記憶的註腳一樣：原文不動，最後面接「YYYY-MM-DD 使用者補充：…」；經歷區的舊版由 experience_update 自己封存。
 EXPERIENCE = None  # 檔案最後面載入經歷區工具時設定
 EXP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
-_exp_undo = {}  # 復原權杖 → {id, version, old, until}；只放在伺服器記憶體
+_exp_undo = {}  # 復原只記剛才追加的行、位置、版次和時限
 
 
 def _exp_store():
@@ -4992,79 +4992,95 @@ def _exp_error(e: Exception) -> str:
         return "這一條剛被改過，請重新整理再補"
     if "too large" in s:
         return "這一條加起來太長了，沒辦法再補"
-    if _shown(e):
-        return s[:200]
-    print(f"[經歷區] 出錯：{e!r}", flush=True)  # 儲存層或程式的原文不給網頁看，進伺服器紀錄
-    return "經歷區出錯了，請看伺服器紀錄"
+    if "Note mismatch" in s:
+        return "找不到這一條補充，請重新整理"
+    return "經歷區出錯了，請重新整理後核對"
+
+
+def _exp_card(r):
+    """保留舊頁用的 feet，另給新頁顯示欄位與移除需要的原行。"""
+    main, notes = experience_parts(r["content"])
+    return {"id": r["record_id"], "version": r["version"], "revision": r["record_revision"],
+            "text": main, "feet": [n["line"].strip() for n in notes], "notes": notes}
 
 
 def _experience_browse() -> dict:
     items = []
     for r in _exp_rows():
-        main, feet = _foot_split(r.get("content") or "")
-        items.append({"id": r["record_id"], "text": main, "feet": feet, "category": r.get("category") or "",
+        items.append({**_exp_card(r), "category": r.get("category") or "",
                       "sensitivity": r.get("sensitivity") or "", "kind": r.get("record_kind") or "",
                       "confidence": r.get("confidence") or "", "when": r.get("when") or "",
-                      "sort_date": r.get("sort_date") or "", "revision": r.get("record_revision") or 1,
-                      "version": r.get("version") or ""})
+                      "sort_date": r.get("sort_date") or ""})
     items.sort(key=lambda x: x["sort_date"] or "", reverse=True)  # 有日期的新到舊，不知道日期的排最後
     return {"items": items, "total": len(items)}
 
 
-def _experience_footnote(record_id: str, text: str) -> dict:
-    note = " ".join((text or "").split())
-    if not EXP_ID_RE.match(record_id or ""):
-        raise ValueError("經歷代號不對")
-    if not note:
-        raise ValueError("補充不能是空的")
-    if len(note) > FOOT_ONE_MAX:
-        raise ValueError(f"補充太長（一次最多 {FOOT_ONE_MAX} 字）")
-    _memory_busy()
-    line = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d") + " 使用者補充：" + note
+def _exp_edit(r, revision, line, index=None):
     try:
-        r = _exp_find(record_id)
-        old = r.get("content") or ""
-        if sum(len(x) + 1 for x in _foot_split(old)[1]) + len(line) > FOOT_TOTAL_MAX:
-            raise ValueError(f"這一條的補充加起來超過 {FOOT_TOTAL_MAX} 字了，沒辦法再加")
-        new = old.rstrip() + "\n" + line
-        try:
-            out = _as_user(_exp_store().update, record_id, {"content": new}, r["version"])
-        except (ValueError, KeyError, RuntimeError) as e:
-            raise ValueError(_exp_error(e)) from None
-        if (out.get("content") or "") != new:
-            raise ShownError("加完讀回內容不一致；舊版在經歷歷史裡")
+        out = _as_user(_exp_store().edit_note, r["record_id"], r["version"], revision, line, index)
     except Exception as e:
-        _review_log("footnotes", {"act": "exp-add", "id": record_id, "ok": False, "err": str(e)[:120]})
-        raise
+        raise ShownError(_exp_error(e)) from None
+    return _exp_card(out)
+
+
+def _experience_footnote(record_id: str, text: str, revision=None) -> dict:
+    note = " ".join(text.split())
+    if not note:
+        raise ShownError("補充不能是空的")
+    if len(note) > FOOT_ONE_MAX:
+        raise ShownError(f"補充太長（一次最多 {FOOT_ONE_MAX} 字）")
+    r = _exp_find(record_id)
+    line = dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d") + " 使用者補充：" + note
+    _, notes = experience_parts(r["content"])
+    if sum(len(n["line"].strip()) + 1 for n in notes) + len(line) > FOOT_TOTAL_MAX:
+        raise ShownError(f"這一條的補充加起來超過 {FOOT_TOTAL_MAX} 字了，沒辦法再加")
+    # 舊頁未送版次仍可追加，讀取與真正寫入間仍會檢查是否有人先改過。
+    card = _exp_edit(r, r["record_revision"] if revision is None else revision, line)
     token = secrets.token_hex(12)
     with _review_lock:
         now = time.time()
         for k in [k for k, v in _exp_undo.items() if v["until"] < now]:
             del _exp_undo[k]
-        _exp_undo[token] = {"id": record_id, "version": out["version"], "old": old, "until": now + REVIEW_UNDO_SECONDS}
-    _review_log("footnotes", {"act": "exp-add", "id": record_id, "ok": True})
-    return {"id": record_id, "version": out["version"], "feet": _foot_split(new)[1], "undo_token": token}
+        _exp_undo[token] = {"id": record_id, "version": card["version"], "revision": card["revision"],
+                            "line": line, "index": len(notes), "until": now + REVIEW_UNDO_SECONDS}
+    return {**card, "undo_token": token}
 
 
 def _experience_footnote_undo(token: str) -> dict:
-    """五秒內按了復原：把那一條改回補充之前的內容（又是一次 experience_update，舊版照樣封存）。"""
     with _review_lock:
-        u = _exp_undo.pop(token or "", None)
+        u = _exp_undo.pop(token, None)
     if not u or u["until"] < time.time():
-        raise ValueError("超過可以復原的時間了；要拿掉這條補充，請跟記憶整理人說")
+        raise ShownError("超過可以復原的時間了，請在經歷卡上按「拿掉」")
+    r = _exp_find(u["id"])
+    if r["version"] != u["version"]:
+        raise ShownError("這一條之後又被改過，沒有拿掉補充")
+    return _exp_edit(r, u["revision"], u["line"], u["index"])
+
+
+def _exp_post(action, record_id, form):
+    """只接受公告欄的三種操作，錯誤與日誌都不帶補充或底層例外原文。"""
+    if not isinstance(form, dict) or any(k in form and not isinstance(form[k], str)
+                                        for k in ("text", "line", "token")):
+        raise ShownError("補充請求格式不對")
+    if action != "undo" and not EXP_ID_RE.fullmatch(record_id):
+        raise ShownError("經歷代號不對")
+    if action == "remove" and (type(form.get("index")) is not int or type(form.get("revision")) is not int):
+        raise ShownError("請重新整理後再拿掉補充")
     try:
-        r = _exp_find(u["id"])
-        if r["version"] != u["version"]:
-            raise ValueError("這一條之後又被改過，沒有拿掉補充")
-        try:
-            _as_user(_exp_store().update, u["id"], {"content": u["old"]}, r["version"])
-        except (ValueError, KeyError, RuntimeError) as e:
-            raise ValueError(_exp_error(e)) from None
+        _memory_busy()
+        if action == "undo":
+            card = _experience_footnote_undo(form.get("token", ""))
+        elif action == "remove":
+            card = _exp_edit(_exp_find(record_id), form["revision"], form.get("line", ""), form["index"])
+        else:
+            card = _experience_footnote(record_id, form.get("text", ""), form.get("revision"))
     except Exception as e:
-        _review_log("footnotes", {"act": "exp-undo", "id": u["id"], "ok": False, "err": str(e)[:120]})
-        raise
-    _review_log("footnotes", {"act": "exp-undo", "id": u["id"], "ok": True})
-    return {"id": u["id"], "feet": _foot_split(u["old"])[1]}
+        _review_log("footnotes", {"act": "exp-" + action, "id": record_id, "ok": False})
+        if isinstance(e, ShownError):
+            raise
+        raise ShownError("經歷暫時無法修改，請重新整理後核對") from None
+    _review_log("footnotes", {"act": "exp-" + action, "id": card["id"], "ok": True})
+    return card
 
 
 def _import_record(rid: str, tab: dict, group: dict, item: dict, body: str, own_words: bool) -> dict:
@@ -5355,6 +5371,7 @@ def _review_decide(rid: str, data: dict, tab: dict, group: dict, item: dict, cho
             raise ValueError("這一條沒有內容")
         try:
             validate_experience(rec)
+            check_experience_body(rec["content"])
         except ValueError as e:
             raise ValueError(_exp_error(e)) from None
         where = f"經歷區「{rec['category']}」（{rec['sensitivity']}）"
@@ -5362,7 +5379,7 @@ def _review_decide(rid: str, data: dict, tab: dict, group: dict, item: dict, cho
             return {"status": "done", "note": test + f"會寫進{where}：" + rec["content"][:60]}, []
         _memory_busy()
         same = next((r["record_id"] for r in _exp_rows() if r["record_id"] != rec["record_id"]
-                     and _foot_split(r.get("content") or "")[0].strip() == rec["content"]), "")
+                     and experience_parts(r["content"])[0].strip() == rec["content"]), "")
         if same:  # 一字不差的已經在經歷區：不再寫一份
             return {"status": "skipped", "note": f"經歷區已經有一樣的（{same}），沒有再寫"}, []
         try:
@@ -5888,22 +5905,36 @@ async def board_app(scope, receive, send):
                     raise
                 return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
-        if request.method == "GET" and path == "/board/api/experience":
-            return await JSONResponse(await run_in_threadpool(_as_user, _experience_browse),
+        if request.method == "GET" and path == "/board/api/experience-notes.js":
+            return await FileResponse(os.path.join(os.path.dirname(__file__), "experience-notes.js"),
+                                      media_type="application/javascript",
                                       headers={"Cache-Control": "no-store"})(scope, receive, send)
-        if request.method == "POST" and path.startswith("/board/api/experience/") and path.endswith(("/footnote", "/footnote/undo")):
-            if not request.headers.get("origin"):  # 補充會改經歷區：一定要是公告欄頁面自己送的
-                return await Response("bad origin", status_code=403)(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/experience":
+            try:
+                result = await run_in_threadpool(_as_user, _experience_browse)
+            except Exception:
+                raise ShownError("暫時讀不到經歷，請稍後重新整理") from None
+            return await JSONResponse(result, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path.startswith("/board/api/experience/"):
+            # board_app 已統一驗過登入、同源與頁面版號。
+            subpath = path.removeprefix("/board/api/experience/")
+            if subpath == "footnote/undo":
+                record_id, action = "", "undo"
+            elif subpath.endswith("/footnote/remove"):
+                record_id, action = subpath.removesuffix("/footnote/remove"), "remove"
+            elif subpath.endswith("/footnote"):
+                record_id, action = subpath.removesuffix("/footnote"), "add"
+            else:
+                return await Response("not found", status_code=404)(scope, receive, send)
             body = await request.body()
             if len(body) > 16384:
                 return await Response("too large", status_code=413)(scope, receive, send)
-            form = json.loads(body.decode("utf-8") or "{}")
-            if path == "/board/api/experience/footnote/undo":
-                result = await run_in_threadpool(_experience_footnote_undo, str(form.get("token") or ""))
-            else:
-                result = await run_in_threadpool(_experience_footnote, urllib.parse.unquote(
-                    path[len("/board/api/experience/"):-len("/footnote")]), str(form.get("text") or ""))
-            return await JSONResponse(result)(scope, receive, send)
+            try:
+                form = json.loads(body.decode("utf-8"))
+            except (ValueError, RecursionError):
+                raise ShownError("補充請求格式不對") from None
+            result = await run_in_threadpool(_exp_post, action, record_id, form)
+            return await JSONResponse(result, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "POST" and path == "/board/upload":
             fid = await run_in_threadpool(_save_upload, await request.body(), request.headers.get("content-type", ""))
             return await JSONResponse({"id": fid})(scope, receive, send)
@@ -6178,7 +6209,8 @@ class AuthMiddleware:
             current_agent.reset(token)
 
 
-from experience_store import register as register_experience_tools, validate as validate_experience
+from experience_store import (register as register_experience_tools, validate as validate_experience,
+                              experience_parts, check_body as check_experience_body)
 class _ExpToolProxy:
     """登記經歷區工具時包一層：experience_add 新增成功記一筆寫入紀錄、回傳多 week_count，可帶 session；
     其他工具照原樣登記（experience_store.py 不用改）。"""
