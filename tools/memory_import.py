@@ -75,13 +75,14 @@ def normalize(row: dict, default_project: str) -> dict:
     text = C.TAG_RE.sub("", text).strip()
     if date and DATE_RE.match(date) and not DATE_RE.match(text):
         text = f"{date} {text}"
-    if row.get("source"):
-        text += f"（來源：{str(row['source'])[:80]}）"
-    return {"line": row.get("line"), "type": typ, "project": proj, "text": text}
+    # 結尾標「匯入）」：自動整理看到就不套流水帳與近乎重複（一批匯入的寫入時間全擠在一起）；比重複時不算這段
+    mark = f"（來源：{str(row['source'])[:80]}，匯入）" if row.get("source") else "（匯入）"
+    return {"line": row.get("line"), "type": typ, "project": proj, "text": text + mark, "core": text}
 
 
 def triage(rows: list, existing: list, default_project: str = "imported") -> list:
-    seen = {((m.get("metadata") or {}).get("project") or "", C.fingerprint(m.get("memory") or "")): m.get("id")
+    seen = {((m.get("metadata") or {}).get("project") or "",
+             C.fingerprint(re.sub(r"（(?:來源：[^（）]*，)?匯入）\s*$", "", m.get("memory") or ""))): m.get("id")
             for m in existing}
     out = []
     for row in rows:
@@ -89,8 +90,9 @@ def triage(rows: list, existing: list, default_project: str = "imported") -> lis
             out.append(row)
             continue
         r = normalize(row, default_project)
-        key = (r["project"], C.fingerprint(r["text"]))
-        if not C.normalize(r["text"]):
+        core = r.pop("core")
+        key = (r["project"], C.fingerprint(core))
+        if not C.normalize(core):
             r.update(lane="bad", why="內容是空的")
         elif any(x.search(r["text"]) for x in SECRET_RES):
             r.update(lane="blocked", why="看起來帶密碼、金鑰或權杖；拿掉再匯")

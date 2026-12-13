@@ -57,7 +57,8 @@ def test_near_duplicate_same_author_within_window():
     far = mem(base + "！", days_ago=20)
     p = C.plan([old, new, far], now=NOW)
     ids = {x["id"] for x in p["auto"]}
-    assert new["id"] in ids and old["id"] not in ids
+    assert old["id"] in ids and new["id"] not in ids and far["id"] not in ids  # 留新的（多半是更正版），丟舊的
+    assert p["auto"][0]["keep"] == new["id"]
     other = mem(base + "。", agent="claude", days_ago=1)
     assert C.plan([old, other], now=NOW)["auto"] == []  # 不同作者不算近乎重複
 
@@ -189,15 +190,21 @@ def test_auto_mode_trashes_and_restore_button_brings_back(db, monkeypatch):
     assert trash[0]["deleted_by"] == C.CURATOR
     data = server._review_get(r["review_id"])["data"]
     tid = data["tabs"][0]["groups"][1]["items"][0]["trash_id"]
-    with TestClient(server.app) as c:
-        res = c.post("/board/api/memory/restore", auth=AUTH, headers={"origin": "http://testserver"},
+    c = TestClient(server.app)  # 不用 with：不啟動 MCP 的 lifespan（只能跑一次，會害到別的測試）
+    bad = c.post("/board/api/memory/restore", auth=AUTH, headers={"origin": "http://testserver"}, content="{壞")
+    assert bad.status_code == 400
+    nologin = c.post("/board/api/memory/restore", headers={"origin": "http://testserver"},
                      content=json.dumps({"trash_id": tid}))
-        assert res.status_code == 200, res.text
-        st = c.get("/board/api/memory/stats", auth=AUTH).json()
+    assert nologin.status_code in (401, 403)
+    res = c.post("/board/api/memory/restore", auth=AUTH, headers={"origin": "http://testserver"},
+                 content=json.dumps({"trash_id": tid}))
+    assert res.status_code == 200, res.text
+    st = c.get("/board/api/memory/stats", auth=AUTH).json()
     assert st["enabled"] and st["curation"]["user_restored"] == 1
     back = [x for x in server._list_all() if (x["metadata"] or {}).get("restored_from") == tid]
     assert len(back) == 1
-    r2 = server._curate_run()  # 救回來的那筆下一輪不再碰
+    assert server._curate_run()["skipped"] is True  # 同一週不跑第二次
+    r2 = server._curate_run(force=True)  # 救回來的那筆（和它的雙胞胎）下一輪不再碰
     assert r2["auto"] == 0
 
 
@@ -263,3 +270,53 @@ def test_import_triage(tmp_path):
     assert rows[0]["text"].startswith("2026-01-02 喜歡") and rows[0]["project"] == "my-prefs"
     assert rows[0]["operation_id"] == M.triage(M.read_rows(str(f)), [])[0]["operation_id"]  # 重跑同一個 id
     assert "直接匯入：1 筆" in M.report(rows)
+
+
+def test_decision_batch_never_auto():
+    rows = [mem(f"【會議結論 {i}】使用者決定第 {i} 件事", project="m", type_="decision", days_ago=40) for i in range(12)]
+    for i, m in enumerate(rows):
+        m["created_at"] = m["updated_at"] = (NOW - dt.timedelta(days=40, minutes=i)).isoformat()
+    p = C.plan(rows, now=NOW)
+    assert p["auto"] == []
+
+
+def test_near_duplicate_with_different_numbers_goes_to_human():
+    base = "資料庫連線設定：主機 db，使用者 roundtable，資料庫 roundtable，逾時三十秒，重試三次，連接埠 {}"
+    old = mem(base.format(5432), days_ago=3)
+    new = mem(base.format(5433), days_ago=1)
+    p = C.plan([old, new], now=NOW)
+    assert p["auto"] == [] and [x["id"] for x in p["human"]] == [old["id"]]
+
+
+def test_imported_batch_not_log_or_near():
+    rows = [mem(f"【筆記】第 {i} 件往事（來源：ChatGPT，匯入）", project="imported", days_ago=60) for i in range(12)]
+    for m in rows:
+        m["created_at"] = m["updated_at"] = (NOW - dt.timedelta(days=60)).isoformat()
+    assert C.plan(rows, now=NOW)["auto"] == []
+
+
+def test_ai_restored_not_locked():
+    m = mem("x", restored_from="t", restored_by="codex")
+    assert not C.locked(m)
+    assert C.locked(mem("x", restored_from="t", restored_by="user"))
+
+
+def test_plan_fast_enough():
+    import time
+    rows = [mem(f"第 {i} 筆：伺服器 VM{i % 97} 的狀態檢查結果 {i * 7}", days_ago=(i % 600) / 100) for i in range(5000)]
+    t = time.time()
+    C.plan(rows, now=NOW)
+    assert time.time() - t < 15
+
+
+def test_ops_stats():
+    msg = lambda subj, agent="codex", project="p": mem("x", agent=agent, project=project, type_="message", subject=subj)
+    rows = [msg("鯨鯨快照 12-14"), msg("測試信"), msg("轉送站已上線"), msg("想問一件事"), msg("想問", project="q")]
+    old_claim = mem("做 A", type_="claim", days_ago=10)
+    rows += [old_claim] + [mem(f"做 {i}", agent="hermes", type_="claim", days_ago=0) for i in range(3)]
+    rows.append(mem("名稱：p 現在：做中", type_="status", days_ago=20))
+    o = C.ops_stats(rows, now=NOW)
+    assert o["share"]["message"] == 5 and o["messages"]["kinds"] == {"auto": 1, "ack": 1, "progress": 1, "other": 2}
+    assert o["claims"]["open"] == 4 and o["claims"]["stale_7d"] == 1 and o["claims"]["piled"][0]["agent"] == "hermes"
+    st = {x["project"]: x["card"] for x in o["status"]["examples"]}
+    assert st == {"p": "超過 7 天沒更新", "q": "沒有"}

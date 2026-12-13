@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -26,6 +27,7 @@ RULES = {
     "max_auto": 50,             # 每輪自動做的上限；超過的留到下一輪，不丟給人
     "undo_min_sample": 20,      # 算復原率至少要這麼多筆
     "undo_rate_red": 0.10,      # 使用者復原超過 10% → 亮紅燈、退回演練
+    "undo_weeks": 8,            # 復原率只算最近 8 週自動丟的
 }
 AUTO_PREFIX = "自動整理"  # 自動丟回收桶的 reason 固定開頭：「自動整理 <輪次>：…」，成績單靠它認
 CURATOR = "curator-auto"   # 自動整理寫紀錄用的身分
@@ -34,7 +36,9 @@ TAG_RE = re.compile(r"^(\s*\[(狀態|進行中|決策|筆記|訊息)\]\s*)+")
 STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\s*")
 FOOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} 使用者補充：")
 CLAIM_RE = re.compile(r"使用者(?:決定|原話|授權|要求|說)|本人(?:決定|原話|授權)|(?:原話|拍板)")
-HEAD_RE = re.compile(r"^(【[^】]{1,30}】|\[[^\]]{1,30}\]|[^\s：:]{1,20}[：:])")
+HEAD_RE = re.compile(r"^(【[^】]{1,30}】|\[[^\]]{1,30}\])")  # 只認括號標題；「伺服器：」這種一般開頭不算批次
+NUM_RE = re.compile(r"\d+(?:\.\d+)*")
+NEG_RE = re.compile(r"不|沒|未|別|無|非|not|no|never", re.I)
 WS_RE = re.compile(r"\s+")
 
 
@@ -103,13 +107,22 @@ def touched(m: dict) -> dt.datetime | None:
 def locked(m: dict) -> bool:
     """伺服器控制的訊號：有使用者註腳、user 身分寫的、從回收桶還原過的 → 自動規則永遠不碰。"""
     md = m.get("metadata") or {}
-    if (m.get("agent_id") or "") == "user" or md.get("restored_from"):
+    if (m.get("agent_id") or "") == "user" or (md.get("restored_from") and md.get("restored_by") == "user"):
         return True
     return any(FOOT_RE.match(x.strip()) for x in (m.get("memory") or "").split("\n"))
 
 
 def restored(m: dict) -> bool:
     return bool((m.get("metadata") or {}).get("restored_from"))
+
+
+IMPORT_RE = re.compile(r"匯入）\s*$")
+
+
+def imported(m: dict) -> bool:
+    """tools/memory_import.py 寫進來的（結尾「…匯入）」）：寫入時間擠在一起，不套流水帳與近乎重複。
+    AI 照抄這個結尾也只會讓那筆少被自動整理，不會多刪。"""
+    return bool(IMPORT_RE.search(body(m.get("memory") or "")))
 
 
 def claims(m: dict) -> bool:
@@ -124,8 +137,8 @@ def log_ids(mems: list) -> set:
     for m in mems:
         h = head(m.get("memory") or "")
         t = born(m)
-        if h and t:
-            md = m.get("metadata") or {}
+        md = m.get("metadata") or {}
+        if h and t and not imported(m):
             groups[(m.get("agent_id") or "", md.get("project") or "", h)].append((t, m["id"]))
     out = set()
     win = dt.timedelta(hours=RULES["log_batch_hours"])
@@ -145,10 +158,10 @@ def log_ids(mems: list) -> set:
 def label(m: dict, logs: set) -> str:
     if locked(m):
         return "locked"
+    if claims(m):
+        return "claimed"  # 先判自稱定案：一批決策就算長得像流水帳，也只送人看
     if m.get("id") in logs:
         return "log"
-    if claims(m):
-        return "claimed"
     return "casual"
 
 
@@ -196,25 +209,40 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
             if r is not keep:
                 pick(r, "exact", f"跟 {keep['id'][:8]} 一字不差", keep["id"])
 
-    # R2 近乎重複：同作者同專案、near_dup_days 天內、3-gram 相似度 ≥ 門檻 → 新的丟回收桶，舊的不動
+    # R2 近乎重複：同作者同專案、near_dup_days 天內、3-gram 相似度 ≥ 門檻。
+    # 新的那筆多半是更正版 → 留新的、舊的丟回收桶；兩筆的數字或否定字眼不一樣（可能是兩件事），改送人看。
     win = dt.timedelta(days=RULES["near_dup_days"])
     by_ap = defaultdict(list)
     for m in mems:
-        if m["id"] not in picked:
+        if m["id"] not in picked and not imported(m):
             by_ap[(m.get("agent_id") or "", (m.get("metadata") or {}).get("project") or "")].append(m)
+    thr = RULES["near_dup_jaccard"]
     for rows in by_ap.values():
         rows.sort(key=order)
-        gs = {r["id"]: grams(r.get("memory") or "") for r in rows}
+        ts = [born(r) or now for r in rows]
+        gs = [grams(r.get("memory") or "") for r in rows]
+        # 前綴過濾（set similarity join）：照全組出現次數由少到多排，只拿最少見的前幾個 gram 建索引；
+        # 相似度 ≥ 門檻的兩筆，前綴一定至少共用一個，所以不用兩兩比，幾千筆也是秒級。
+        freq = Counter(g for x in gs for g in x)
+        index = defaultdict(list)
         for i, new in enumerate(rows):
-            if new["id"] in picked:
+            a = gs[i]
+            if not a:
                 continue
-            tn = born(new) or now
-            for old in rows[:i]:
-                if old["id"] in picked or restored(old) or tn - (born(old) or now) > win:
+            pre = sorted(a, key=lambda g: (freq[g], g))[: len(a) - math.ceil(thr * len(a)) + 1]
+            cand = {j for g in pre for j in index[g]}
+            for j in sorted(cand, reverse=True):
+                old, b = rows[j], gs[j]
+                if ts[i] - ts[j] > win or old["id"] in picked or restored(old) or restored(new):
                     continue
-                if jaccard(gs[new["id"]], gs[old["id"]]) >= RULES["near_dup_jaccard"]:
-                    pick(new, "near", f"跟 {old['id'][:8]} 幾乎一樣（同作者同專案 {RULES['near_dup_days']} 天內）", old["id"])
-                    break
+                if min(len(a), len(b)) < thr * max(len(a), len(b)) or jaccard(a, b) < thr:
+                    continue
+                differ = (NUM_RE.findall(body(old.get("memory") or "")) != NUM_RE.findall(body(new.get("memory") or ""))
+                          or len(NEG_RE.findall(body(old.get("memory") or ""))) != len(NEG_RE.findall(body(new.get("memory") or ""))))
+                why = f"跟較新的 {new['id'][:8]} 幾乎一樣（同作者同專案 {RULES['near_dup_days']} 天內），留新的"
+                pick(old, "near_diff" if differ else "near", why + ("；但數字或否定字眼不同，可能是兩件事" if differ else ""), new["id"])
+            for g in pre:
+                index[g].append(i)
 
     # R3 過期流水帳：寫完超過 log_stale_days 天，而且所屬專案 cold_project_days 天沒有任何記憶動靜
     last = {}
@@ -235,7 +263,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
     for it in sorted(picked.values(), key=lambda x: (x["born"], x["id"])):
         if it["label"] == "locked":
             continue  # 伺服器控制的保護：連人看都不用排
-        (human if it["label"] == "claimed" else auto).append(it)
+        (human if it["label"] == "claimed" or it["rule"] == "near_diff" else auto).append(it)
     carry = max(0, len(auto) - RULES["max_auto"])
     for it in auto:
         it["run"] = run_id
@@ -292,6 +320,7 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
             last[p] = t
     trash = [a for a in archive if (a.get("metadata") or {}).get("type") == "memory_trash"]
     auto_n = auto_undo = 0
+    undo_since = now - dt.timedelta(weeks=RULES["undo_weeks"])  # 復原率只看最近幾週，舊帳不會讓它永遠回不到自動
     for a in trash:
         am = a.get("metadata") or {}
         is_auto = str(am.get("reason") or "").startswith(AUTO_PREFIX)
@@ -301,7 +330,7 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
             if k in curve:
                 curve[k]["deleted"] += 1
                 curve[k]["auto_deleted"] += is_auto
-        if is_auto:
+        if is_auto and t and t >= undo_since:
             auto_n += 1
             auto_undo += am.get("restored_by") == "user"
     # 誰在寫：最近一週超過前四週平均 3 倍（而且至少 10 筆）亮黃燈
@@ -342,4 +371,77 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
         "archive": {"count": len(archive), "cap": archive_cap, "trash": len(trash)},
         "curation": {"auto_deleted": auto_n, "user_restored": auto_undo, "undo_rate": undo_rate},
         "red": red,
+    }
+
+
+# ---------- 交流層健康度（訊息、告示牌＝認領、進度卡）----------
+MSG_KINDS = [
+    ("auto", "自動回報（快照、心跳、巡檢）", re.compile(r"快照|心跳|巡檢|heartbeat|ONLINE|健康檢查", re.I)),
+    ("ack", "測試、收到、已讀", re.compile(r"測試信|^ACK|收到|已讀|ping", re.I)),
+    ("progress", "像進度回報（完成、上線、結果）", re.compile(r"完成|做完|上線|已合|進度|回報|現況|結果|PASS|FAIL|done", re.I)),
+]
+CLAIM_TTL_HOURS = 24
+
+
+def _msg_kind(m: dict) -> str:
+    md = m.get("metadata") or {}
+    s = f"{md.get('subject') or ''}｜{(md.get('body') or '')[:200]}"
+    for key, _, rx in MSG_KINDS:
+        if rx.search(s):
+            return key
+    return "other"
+
+
+def ops_stats(items: list, now: dt.datetime | None = None) -> dict:
+    """訊息佔多少、告示牌（claim）有沒有在用、進度卡有沒有跟上：給成長報表的「交流層」區塊。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    week = now - dt.timedelta(days=7)
+    share = Counter((m.get("metadata") or {}).get("type") or "other" for m in items)
+    msgs = [m for m in items if (m.get("metadata") or {}).get("type") == "message"]
+    claims_ = [m for m in items if (m.get("metadata") or {}).get("type") == "claim"]
+    status = {((m.get("metadata") or {}).get("project") or ""): m for m in items
+              if (m.get("metadata") or {}).get("type") == "status"}
+    kinds = Counter(_msg_kind(m) for m in msgs)
+    by_agent = Counter(m.get("agent_id") or "（不明）" for m in msgs)
+
+    def age_h(m):
+        t = touched(m)
+        return (now - t).total_seconds() / 3600 if t else 1e9
+    open_by = Counter(m.get("agent_id") or "（不明）" for m in claims_)
+    dup = Counter(((m.get("agent_id") or ""), (m.get("metadata") or {}).get("project") or "") for m in claims_)
+    claim = {"open": len(claims_), "fresh": sum(age_h(m) <= CLAIM_TTL_HOURS for m in claims_),
+             "stale": sum(age_h(m) > CLAIM_TTL_HOURS for m in claims_),
+             "stale_7d": sum(age_h(m) > 24 * 7 for m in claims_),
+             "by_agent": open_by.most_common(10),
+             "piled": sorted([{"agent": a, "project": p, "count": n} for (a, p), n in dup.items() if n >= 3],
+                             key=lambda x: -x["count"])[:10]}
+    # 最近 7 天有動靜（訊息、筆記、決策）的專案，進度卡沒有或超過 7 天沒更新 → 別人只能去翻訊息
+    active = Counter()
+    writers = defaultdict(Counter)
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") in ("message", "note", "decision") and (born(m) or now) >= week:
+            p = md.get("project") or ""
+            if p and p != "general":
+                active[p] += 1
+                writers[p][m.get("agent_id") or ""] += 1
+    stale_cards = []
+    for p, n in active.most_common():
+        card = status.get(p)
+        if card is None or (touched(card) or now) < week:
+            stale_cards.append({"project": p, "activity": n, "card": "沒有" if card is None else "超過 7 天沒更新",
+                                "busiest": writers[p].most_common(1)[0][0]})
+    card_age = Counter()
+    for m in status.values():
+        d = (now - (touched(m) or now)).days
+        card_age["≤7 天" if d <= 7 else "≤30 天" if d <= 30 else "超過 30 天"] += 1
+    card_writers = Counter(m.get("agent_id") or "" for m in status.values())
+    return {
+        "share": dict(share.most_common()),
+        "messages": {"total": len(msgs), "kinds": {k: kinds.get(k, 0) for k, _, _ in MSG_KINDS} | {"other": kinds.get("other", 0)},
+                     "kind_names": {k: n for k, n, _ in MSG_KINDS} | {"other": "其他"},
+                     "by_agent": by_agent.most_common(10)},
+        "claims": claim,
+        "status": {"cards": len(status), "age": dict(card_age), "writers": card_writers.most_common(10),
+                   "active_projects": len(active), "missing_or_stale": len(stale_cards), "examples": stale_cards[:10]},
     }
