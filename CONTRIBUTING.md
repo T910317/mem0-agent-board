@@ -17,6 +17,7 @@
 2. 一個 PR 只做一件事，並附上測試（`tests/` 或 `server/tests/`）。
 3. 文件和程式註解用繁體中文；`README.en.md` 有對應段落的話一起更新。
 4. 不要提交 `.env`、`data/`、權杖、密碼、內網位址或真實的對話內容；測試資料請用虛構內容。
+5. 要拿掉一個功能，照 [docs/deprecation.md](docs/deprecation.md) 的慣例做，並在那裡的淘汰紀錄加一列。
 
 ## 安全問題
 

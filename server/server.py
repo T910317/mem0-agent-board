@@ -268,7 +268,7 @@ def _fmt(m: dict) -> dict:
         "type": md.get("type"),
         "stage": md.get("stage"),
         "target": md.get("target"),
-        "updated": _status_when(m),  # 進度卡切乒乓／優先序不算更新
+        "updated": _status_when(m),  # 進度卡改優先序不算更新
         "created": m.get("created_at"),
         "updated_by": md.get("updated_by"),
         "version": _version(m.get("memory")),  # memory_update／memory_delete 的 base_version
@@ -606,11 +606,12 @@ def _ts(ts):
         return None
 
 
-FLIP_SLACK_S = 120  # 切開關時 updated_at 會比 pingpong_at／priority_at 晚一點點，兩分鐘內都算同一次
+FLIP_SLACK_S = 120  # 改優先序時 updated_at 會比 priority_at 晚一點點，兩分鐘內都算同一次
 
 
 def _status_when(m: dict):
-    """進度卡真正的最後更新時間（切乒乓、優先序不算）。status_at 是第一次切開關前的時間。
+    """進度卡真正的最後更新時間（改優先序不算）。status_at 是第一次改優先序前的時間。
+    pingpong_at 是已移除的「乒乓」開關留在舊卡上的時間，照樣當成一次切換來認，舊卡的時間才不會跳。
     線上 Mem0 的更新會合併舊 metadata，10/21 前的 project_set_status 刪不掉 status_at，
     所以最後寫入比最後一次切開關晚兩分鐘以上，就表示之後又改過內容，用最後寫入時間（舊資料不用改）。"""
     md = m.get("metadata") or {}
@@ -688,18 +689,11 @@ def _proj(p: str) -> str:
     return p
 
 
-# 白板專案卡的「乒乓」開關，存在 status 記憶的 metadata；pingpong_flips 是切過幾次（白板「更新幾次」要扣掉）
-PINGPONG_KEYS = ("pingpong", "pingpong_by", "pingpong_at", "pingpong_flips")
-
-
-def _pingpong(md: dict) -> bool:
-    """這個專案有沒有打開乒乓（使用者在公告欄白板右鍵切換）；沒設過就是關。"""
-    return str(md.get("pingpong") or "").lower() in ("yes", "true", "1")
-
-
 # 白板專案卡的優先序：1 最優先…4，5＝暫停；也存在 status 記憶的 metadata。
-# 清除時寫空字串（不刪鍵）；priority_flips 是改過幾次，白板「更新幾次」跟乒乓開關一樣要扣掉。
+# 清除時寫空字串（不刪鍵）；priority_flips 是改過幾次，白板「更新幾次」要扣掉。
 PRIORITY_KEYS = ("priority", "priority_by", "priority_at", "priority_flips")
+# 已移除的「乒乓」開關在舊卡上留下的時間與切換次數：只為了「最後更新」「更新幾次」算得跟以前一樣而保留，不再寫新值
+LEGACY_FLIP_KEYS = ("pingpong_at", "pingpong_flips")
 PAUSED = 5
 
 
@@ -733,7 +727,7 @@ def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) ->
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def project_status(project: str) -> dict:
-    """查某專案目前的進度卡。開工前先呼叫；回傳含 version、pingpong、blocked_on_user、priority、paused。"""
+    """查某專案目前的進度卡。開工前先呼叫；回傳含 version、blocked_on_user、priority、paused。"""
     p = _proj(project)
     raw = [m for m in _list_all() if _match(m, project=p, type="status")]
     found = [_fmt(m) for m in raw]
@@ -742,7 +736,6 @@ def project_status(project: str) -> dict:
     prio = _priority(md)
     return {"project": p, "status": found[0] if found else None, "count": len(found),
             "version": _version(found[0]["text"]) if found else "",
-            "pingpong": _pingpong(md) and prio != PAUSED,
             "blocked_on_user": blocked, "blocked_why": why, "priority": prio, "paused": prio == PAUSED}
 
 
@@ -780,7 +773,7 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
             md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
                   "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS + ("escalate_chain",) if k in old_md})  # 升級鏈也留著  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
+            md.update({k: old_md[k] for k in PRIORITY_KEYS + LEGACY_FLIP_KEYS + ("escalate_chain",) if k in old_md})  # 使用者在白板改的優先序、升級鏈不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -4385,7 +4378,7 @@ def _status_updates(m: dict):
     try:
         n = sum(1 for e in STORE.history(mid) if str(e.get("event")).upper() == "UPDATE")
         md = m.get("metadata") or {}
-        n = max(0, n - int(md.get("pingpong_flips") or 0) - int(md.get("priority_flips") or 0))  # 白板切乒乓開關、改優先序也是一次 UPDATE，不算進度更新
+        n = max(0, n - int(md.get("pingpong_flips") or 0) - int(md.get("priority_flips") or 0))  # 改優先序（和已移除的乒乓開關留下的切換次數）也是一次 UPDATE，不算進度更新
     except Exception:
         return hit[1] if hit else None
     _status_hist[mid] = (ts, n)
@@ -4400,7 +4393,7 @@ def _whiteboard(items: list) -> tuple:
         md = m.get("metadata") or {}
         if md.get("type") != "status":
             continue
-        ts = _status_when(m)  # 切乒乓開關、優先序不算進度更新
+        ts = _status_when(m)  # 改優先序不算進度更新
         text = TAG_STRIP.sub("", m.get("memory") or "")
         who = md.get("updated_by") or m.get("agent_id") or "?"
         if md.get("project") == "research":
@@ -4450,7 +4443,7 @@ def _whiteboard(items: list) -> tuple:
                          "now": _rich(card["現在"]), "steps": steps[:30], "detail": _rich(_breaks(detail)),
                          "day": (end - start).days + 1 if start and end else 0,
                          "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m),
-                         "pingpong": _pingpong(md), "blocked_on_user": blocked, "blocked_why": html.escape(why),
+                         "blocked_on_user": blocked, "blocked_why": html.escape(why),
                          "priority": _priority(md), "reviews": reviews.get(md.get("project") or "?")})
     statuses.sort(key=lambda s: (s["stage"] == "done", -s["epoch"]))
     return statuses, research
@@ -5280,33 +5273,8 @@ def _as_user(fn, *args):
         current_agent.reset(token)
 
 
-def _project_pingpong(project: str, on) -> dict:
-    """白板專案卡右鍵切換「乒乓」：只改那個專案 status 記憶的 metadata，內文不動，寫完讀回確認。
-    第一次切時把原本的更新時間記進 status_at，白板的「幾分鐘前」和排序就不會因為切開關而變；
-    pingpong_flips 記切過幾次，白板的「更新幾次」會扣掉。下次 project_set_status 會留下開關、把 status_at 寫成空字串（Mem0 會合併 metadata，不寫刪不掉）。"""
-    p = _proj(project)
-    if not isinstance(on, bool):
-        raise ValueError("on 要是 true 或 false")
-    with _write_lock:
-        cur = [m for m in _list_all() if _match(m, project=p, type="status")]
-        if not cur:
-            raise LookupError(f"專案 {p} 還沒有進度卡")
-        m = cur[0]
-        text = m.get("memory") or ""
-        md = dict(m.get("metadata") or {})
-        if not md.get("status_at"):
-            md["status_at"] = m.get("updated_at") or m.get("created_at") or ""
-        md.update(pingpong="yes" if on else "no", pingpong_by=current_agent.get(), pingpong_at=_now_tw(),
-                  pingpong_flips=str(int(md.get("pingpong_flips") or 0) + 1))
-        _st_update(m["id"], text, md)
-        back = _find_memory(m["id"])
-        if _pingpong(back.get("metadata") or {}) is not on or (back.get("memory") or "") != text:
-            raise ShownError("寫完讀回對不上，請重新整理再試")
-    return {"project": p, "pingpong": on}
-
-
 def _project_priority(project: str, priority) -> dict:
-    """白板專案卡右鍵設優先序（1 最優先…4，5＝暫停，0＝清除）：寫法跟 _project_pingpong 一樣，只改 metadata、內文不動、
+    """白板專案卡右鍵設優先序（1 最優先…4，5＝暫停，0＝清除）：只改 metadata、內文不動、
     status_at 留住原本的更新時間、priority_flips 記改過幾次（白板「更新幾次」扣掉）；跟原本一樣就不寫。"""
     p = _proj(project)
     if isinstance(priority, str) and priority.strip().isdigit():
@@ -6375,20 +6343,6 @@ async def board_app(scope, receive, send):
             else:
                 result = await run_in_threadpool(_as_user, _memory_footnote, path[len("/board/api/memory/"):-len("/footnote")],
                                                  str(form.get("text") or ""))
-            return await JSONResponse(result)(scope, receive, send)
-        if request.method == "POST" and path == "/board/api/project/pingpong":
-            if not request.headers.get("origin"):  # 會改專案進度卡：一定要是公告欄頁面自己送的
-                return await Response("bad origin", status_code=403)(scope, receive, send)
-            body = await request.body()
-            if len(body) > 4096:
-                return await Response("too large", status_code=413)(scope, receive, send)
-            form = json.loads(body.decode("utf-8") or "{}")
-            try:
-                result = await run_in_threadpool(_as_user, _project_pingpong, str(form.get("project") or ""), form.get("on"))
-            except LookupError as e:
-                if type(e) is not LookupError:  # KeyError 等子類原文不給看，交給最外層回固定一句
-                    raise
-                return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path in ("/board/api/project/priority", "/board/api/avatar"):
             if not request.headers.get("origin"):  # 會改專案進度卡或頭像：一定要是公告欄頁面自己送的
