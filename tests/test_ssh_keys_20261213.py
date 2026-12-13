@@ -359,3 +359,26 @@ def test_long_identity_name_round_trip(db):
     assert out["mine"]["agent"] == name and len(out["mine"]["keys"]) == 1
     assert _as(name, server.ssh_key_list, agent="me")["agent"] == name
     assert _as(name, server.ssh_key_remove, FP[:15])["mine"]["keys"] == []
+
+
+@pytest.mark.parametrize("hosts", [" ".join(f"db{i:02d}" for i in range(1, 11)), " ".join(f"dc{i:02d}" for i in range(1, 13)),
+                                   " ".join(f"db{i}" for i in range(1, 15)), "ab01 ab02 ab03 cd01 cd02 ef01 ef02 ef03"])
+def test_serial_host_names_not_misflagged(db, hosts):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts)
+    assert len(db) == 1
+
+
+def test_full_ipv6_in_note_ok_and_scope_id_refused(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="在 2001:0db8:85a3:0000:0000:8a2e:0370:7334 上")
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP2, hosts="fe80::1%" + "ab" * 32)
+    assert len(db) == 1
+
+
+def test_remove_with_board_prefix_without_sha256(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740")
+    assert _as("codex", server.ssh_key_remove, FP[7:15])["removed"] == FP[:15] and db == []
+
+
+def test_tab_separated_public_key_in_fingerprint_field(db):
+    assert _as("codex", server.ssh_key_report, fingerprint=PUB.replace(" ", "\t"), hosts="r740")["fingerprint"] == FP

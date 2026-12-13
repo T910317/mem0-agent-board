@@ -2425,7 +2425,7 @@ def _sshkey_remove(actor: str, fingerprint: str) -> dict:
     _sshk._guard(fingerprint)
     key = _sshk.norm_fp_prefix(fingerprint)
     if len(key) < 7 + 6:
-        raise ValueError("fingerprint 至少給到 SHA256: 後面 6 碼（ssh_key_list 列出來的前綴就可以）")
+        raise ValueError("fingerprint 至少給 6 碼（公告欄或 ssh_key_list 上看到的前綴就可以，SHA256: 可帶可不帶）")
     with _write_lock:
         hits = [m for m in _sshkey_rows() if _canon((m.get("metadata") or {}).get("agent") or "") == base
                 and str((m.get("metadata") or {}).get("fingerprint") or "").startswith(key)]

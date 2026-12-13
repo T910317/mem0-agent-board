@@ -38,7 +38,8 @@ _PRIVATE_MARKS = re.compile(
     r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
 # 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
 # 因為貼錯時常見的寫法是 aa:bb:cc…、每 4 碼空一格、或 base64 被斷行。把一串的片段接起來看：
-# - 全是 hex、又有數字又有字母、用到 9 種以上不同字元、總長 24 以上 → 拒（db-01 db-02 這種重複短詞用到的字元很少，不會中）
+# - 全是 hex、又有數字又有字母、用到 9 種以上不同字元、總長 24 以上 → 拒（單一欄位裡 db-01 db-02 這種重複短詞用到的字元很少，不會中；
+#   hosts 跨主機接起來看時另外先拿掉「字首＋編號」的名字，見 _guard_hosts）
 # - 有大寫、小寫、數字，用到 12 種以上不同字元、總長 24 以上，而且片段內「字元類別切換」很頻繁（亂碼約 65%，
 #   一般英文單字、路徑、主機名只有 30% 以下）→ 拒
 # - 不管長相，連續 40 個以上英數（不含分隔）→ 拒
@@ -74,8 +75,23 @@ def _looks_random(run: str, min_len: int = RUN_MIN) -> bool:
     return False
 
 
+_IP_LIKE = re.compile(r"[0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*")
+
+
+def _drop_ips(text: str) -> str:
+    """備註裡的 IPv4／IPv6 位址先拿掉再看亂碼（完整寫法的 IPv6 天生就是 32 碼 hex）。"""
+    def sub(m):
+        t = m.group(0).strip(".:")
+        try:
+            ipaddress.ip_address(t)
+            return " "
+        except ValueError:
+            return m.group(0)
+    return _IP_LIKE.sub(sub, text)
+
+
 def secretish(text: str) -> bool:
-    text = text or ""
+    text = _drop_ips(text or "")
     return bool(_LONG_RUN.search(text)) or any(_looks_random(m.group(0)) for m in _RUN.finditer(text))
 
 
@@ -120,10 +136,15 @@ def _is_ip(h: str) -> bool:
         return False
 
 
+_SERIAL_NAME = re.compile(r"^[A-Za-z]{1,8}[-_]?\d{1,4}$")
+
+
 def _guard_hosts(hs: list) -> None:
     """主機清單：IP 不看（IPv6 天生就是一串 hex）；每台單獨看，再把非 IP 的接起來用較高門檻看（擋把私鑰拆成好幾台主機名）。"""
     names = [h for h in hs if not _is_ip(h)]
-    if any(secretish(h) for h in names) or _looks_random(",".join(names), HOSTS_JOIN_MIN):
+    # 跨主機接起來看時，「字首＋編號」的命名（db01、dc-12、web7）先拿掉：成排的機群名接起來會像一串 hex
+    rest = [h for h in names if not _SERIAL_NAME.match(h)]
+    if any(secretish(h) for h in names) or _looks_random(",".join(rest), HOSTS_JOIN_MIN):
         raise SshKeyError("hosts 裡有像鑰匙內容的亂碼（一長串英數、或拆成好幾段的 hex／base64），整筆已拒收、沒有存；"
                           "hosts 只寫主機名或 IP")
 
@@ -161,6 +182,8 @@ def parse_fingerprint(s: str) -> tuple:
 def norm_host(h: str) -> str:
     """主機名／IPv4（照原樣轉小寫）或 IPv6（轉標準寫法）；都不是就拒收（不引用原文）。"""
     h = (h or "").strip()
+    if "%" in h:
+        raise SshKeyError("hosts 的 IPv6 不要帶 %網卡（scope id），寫位址本身就好")
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]  # [2001:db8::1] 這種寫法
     if HOST_RE.match(h):
@@ -208,7 +231,7 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
     """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
     _guard(fingerprint, public_key, hosts, cluster, note)
     _guard_stored(cluster, note)
-    if (fingerprint or "").strip().split(" ", 1)[0] in KEY_ALGOS and not (public_key or "").strip():
+    if ((fingerprint or "").split(None, 1) or [""])[0] in KEY_ALGOS and not (public_key or "").strip():
         fingerprint, public_key = "", fingerprint  # 把 .pub 那一行貼到 fingerprint 欄：當成 public_key 收
     if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
         raise SshKeyError("fingerprint 和 public_key 二選一給一個（只給公開的那部分）")
@@ -235,7 +258,9 @@ def short(fp: str) -> str:
 def norm_fp_prefix(s: str) -> str:
     """移除用的前綴：SHA256: 大小寫不拘（後面的 base64 大小寫有分）。"""
     s = (s or "").strip()
-    return "SHA256:" + s[7:] if s[:7].lower() == "sha256:" else s
+    if s[:7].lower() == "sha256:":
+        return "SHA256:" + s[7:]
+    return "SHA256:" + s if s and ":" not in s else s  # 公告欄上看到的 8 碼（沒帶 SHA256:）也認
 
 
 def clusters_of(entries: list) -> dict:
