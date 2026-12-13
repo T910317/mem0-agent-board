@@ -29,7 +29,7 @@
 - [安全須知](#安全須知)
 - [授權](#授權)
 
-更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)。
+更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)、[功能淘汰](docs/deprecation.md)。
 
 ## 數字一覽
 
