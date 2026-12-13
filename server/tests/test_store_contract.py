@@ -276,6 +276,24 @@ def pg_extra(dsn):
         check("[pg] update 亂碼編號要報錯", False)
     except KeyError:
         check("[pg] update 亂碼編號要報錯", True)
+    # 金魚盲審 O#1：預設後端也要支援 operation_id（重送只存一筆；同號不同內容拒絕；同時重送也只一筆）
+    r1, new1 = S2.add_once("ct-op", "a", "第一次", {"k": 1}, "op-1", "fp-1")
+    r2, new2 = S2.add_once("ct-op", "a", "第一次", {"k": 1}, "op-1", "fp-1")
+    check("[pg] add_once 同號重送只存一筆、回原編號", new1 and not new2 and r1["id"] == r2["id"]
+          and len([m for m in S2.list("ct-op") if (m.get("metadata") or {}).get("rt_op_key")]) == 1)
+    try:
+        S2.add_once("ct-op", "a", "別的內容", {}, "op-1", "fp-2")
+        check("[pg] add_once 同號不同內容拒絕", False)
+    except ValueError:
+        check("[pg] add_once 同號不同內容拒絕", True)
+    r3, _ = S2.add_once("ct-op", "b", "第一次", {}, "op-1", "fp-1")
+    check("[pg] add_once 不同作者同號是不同筆", r3["id"] != r1["id"])
+    import threading as _th
+    got = []
+    ths = [_th.Thread(target=lambda: got.append(S2.add_once("ct-op", "c", "併發", {}, "op-c", "fp-c"))) for _ in range(6)]
+    [t.start() for t in ths]
+    [t.join() for t in ths]
+    check("[pg] add_once 六個同時重送只新建一次", sum(1 for _, n in got if n) == 1 and len({r["id"] for r, _ in got}) == 1)
     dead = store.PgStore(dsn="postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=3", embed=toy_embed, dims=DIMS)
     check("[pg] 連不上時 ping 回 False", dead.ping() is False)
     try:

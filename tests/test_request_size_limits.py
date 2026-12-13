@@ -62,3 +62,33 @@ def test_embedding_cache_is_bounded(monkeypatch):
     for i in range(server.EMB_CACHE_MAX + 50):
         assert server._embed(["desc-a", "desc-b", f"query-{i}"]) == [[0.0]] * 3
     assert len(server._emb_cache) <= server.EMB_CACHE_MAX
+
+
+def test_unauthenticated_big_post_is_refused_without_reading():
+    """沒登入的大 POST：不先收進記憶體，直接回 401（大上限只給登入後）。"""
+    r = TestClient(server.app).post("/board/send", content=b"x" * (server.BOARD_BODY_MAX - 10),
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 401
+
+
+def test_login_body_limit_is_small():
+    r = client.post("/board/login", content=b"u=a&p=" + b"x" * (server.LOGIN_BODY_MAX + 10),
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+
+
+def test_login_throttle_is_per_source():
+    """一個來源亂試把自己鎖住，不會連帶鎖住別的來源。"""
+    server._login_fails.clear()
+    now = server.dt.datetime.now().timestamp()
+    server._login_fails.extend((now, "203.0.113.9") for _ in range(server.LOGIN_FAIL_MAX))
+    assert server._login_throttled("203.0.113.9")
+    assert not server._login_throttled("testclient")
+    r = client.post("/board/login", data={"u": "tester", "p": "test-board-password-123"}, follow_redirects=False)
+    assert r.status_code == 303
+    server._login_fails.clear()
+
+
+def test_non_utf8_authorization_header_gets_401():
+    r = client.get("/skills/manifest.json", headers={"authorization": "Bearer \xff\xfe".encode("latin-1")})
+    assert r.status_code == 401

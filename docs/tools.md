@@ -228,14 +228,6 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 
 查看修正前的完整經歷版本。舊版可查，不當成目前事實。
 
-## 附件
-
-### `attachment_get`
-
-參數：`file_id`（str，必填）
-
-看留言附的圖片（例如使用者貼的截圖）。file_id 來自 inbox 回傳的 attachments。
-
 ## 共用技能庫
 
 ### `skill_list`
@@ -270,6 +262,13 @@ text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機
 不收 USER.md、聊天紀錄、私人筆記。
 
 ## 其他
+
+### `_attachment_path`
+
+參數：`file_id`（str，必填）、`who`（str，必填）
+
+附件路徑；留言權限開著時，只有讀得到「附這張圖的留言」的人拿得到，否則跟不存在一樣。
+attachment_get 和 /files/ 兩個入口都走這裡，不能只擋一邊。
 
 ### `review_open`
 

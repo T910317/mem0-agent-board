@@ -133,6 +133,21 @@ check("不在清單的網站不抓", "不在允許" in G.fetch_url(cfg, "https:/
 check("本機路徑不抓、請大象改", "本機路徑" in G.materials(cfg, "t", "F:\\x\\y.md")[0][1])
 check("判定解析", G.verdict_of("判定：退回\n…") == "退回" and G.verdict_of("判定：有條件通過") == "有條件通過"
       and G.verdict_of("亂寫") == "無法判斷")
+_leak = [
+    "RELAY_TOKEN=s3cr3tvalue99", "DB_PASSWORD=hunter2hunter2", '{"token": "abcdefghijklmnop"}', "api_key: 'qwertyuiopasdf'",
+    "glpat-ABCDEFGHIJKLMNOPQRST", "AKIAABCDEFGHIJKLMNOP", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3Nza\n-----END OPENSSH PRIVATE KEY-----", "postgres://u:pw1234@db/x",
+]
+_red = [G.redact(x) for x in _leak]
+check("遮罩：帶前綴的鍵名、JSON、AWS、JWT、PEM、glpat、網址帳密都遮掉",
+      all(sec not in r for sec, r in zip(["s3cr3tvalue99", "hunter2hunter2", "abcdefghijklmnop", "qwertyuiopasdf", "ABCDEFGHIJKLMNOPQRST",
+                                           "AKIAABCDEFGHIJKLMNOP", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "AAAAB3Nza", "pw1234"], _red)))
+check("遮罩：私有網段（127、169.254、100.64、IPv6、.lan）",
+      all("[內網" in G.redact(x) for x in ["127.0.0.1", "169.254.1.2", "100.64.3.4", "fd12:3456::1", "nas.lan"]))
+G.add_secrets("weird-tok_value!")
+check("遮罩：跑腿手上的權杖原文不管長怎樣都遮", "weird-tok_value!" not in G.redact("x weird-tok_value! y"))
+check("判定只認開頭：退回（不是通過）不會被當成通過", G.verdict_of("判定：退回（不是通過）") == "退回"
+      and G.verdict_of("判定：有條件通過") == "有條件通過" and G.verdict_of("我覺得通過") == "無法判斷")
 check("遮罩：Bearer、金鑰前綴", "xyz12345678" not in G.redact("Authorization: Bearer xyz12345678")
       and "ghp_" not in G.redact("ghp_ABCDEFGHIJKLMNOP"))
 
