@@ -173,6 +173,10 @@ class LessonBook:
             md = dict(row.get("metadata") or {})
             if version_of(row) != (base_version or "").strip():
                 raise ValueError(f"這條教訓已被改過（現在版本 {version_of(row)}），請重讀再改")
+            if md.get("status") in ("archived", "merged"):
+                raise ValueError("已封存的教訓不能改，請寫一條新的")
+            if not ((when or "").strip() or (do or "").strip() or (tags if isinstance(tags, list) else str(tags or "").strip())):
+                raise ValueError("when、do、tags 至少要改一個")
             if md.get("created_by") != me and me != "user" and not (reason or "").strip():
                 raise ValueError("改別人寫的教訓要填 reason")
             text = _txt(when, "when", WHEN_MAX) if (when or "").strip() else row.get("memory")
@@ -212,12 +216,14 @@ class LessonBook:
             row = {**row, "metadata": md}
         return self.view(row)
 
-    def archive(self, lid: str, reason: str, merged_into: str = "") -> dict:
+    def archive(self, lid: str, reason: str, merged_into: str = "", base_version: str = "") -> dict:
         me = self._me()
         reason = _txt(reason, "reason", 200)
         with self.lock:
             row = self._get(lid)
             md = dict(row.get("metadata") or {})
+            if version_of(row) != (base_version or "").strip():
+                raise ValueError(f"這條教訓的版本是 {version_of(row)}，請重讀確認後再封存")
             if md.get("status") in ("archived", "merged"):
                 raise ValueError("已經封存過了")
             if merged_into.strip():

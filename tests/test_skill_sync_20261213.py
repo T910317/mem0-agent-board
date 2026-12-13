@@ -265,11 +265,15 @@ def test_lesson_edit_archive_and_promote_hint(book):
     e = book.update(a["id"], a["version"], do="新做法", reason="補充細節")
     assert e["do"] == "新做法" and e["version"] != a["version"]
     with pytest.raises(PermissionError):
-        book.archive(a["id"], "過時")
+        book.archive(a["id"], "過時", base_version=e["version"])
     with pytest.raises(ValueError):  # 技能還沒上架不能標「已併入」
-        book.archive(a["id"], "整理進技能", merged_into="git-tips")
+        book.archive(a["id"], "整理進技能", merged_into="git-tips", base_version=e["version"])
     book.skill_exists = lambda n: n == "git-tips"
-    m = book.archive(a["id"], "整理進技能", merged_into="git-tips")
+    with pytest.raises(ValueError):  # 要帶版本
+        book.archive(a["id"], "整理進技能", merged_into="git-tips")
+    m = book.archive(a["id"], "整理進技能", merged_into="git-tips", base_version=e["version"])
+    with pytest.raises(ValueError):  # 已封存不能再改
+        book.update(a["id"], m["version"], do="x", reason="y")
     assert m["status"] == "merged" and m["merged_into"] == "git-tips"
     for i in range(lessons.PROMOTE_AT):
         book.add(f"另一個 git 情況 {i}{'甲乙丙丁戊'[i]}", "做法", ["git"], force=True)
@@ -397,3 +401,57 @@ def test_publisher_restores_old_version_after_crash(hub):
     publish_all(hub)  # 下一輪：舊版放回書架、投稿標退回
     assert hub.manifest()["swap-me"]["sha256"] == v1
     assert hub.submissions("rejected")[0]["id"] == b["id"]
+
+
+def test_goldfish_round3_fixes(hub):
+    # 前言只收 name/description；!`指令` 與危險路徑算風險
+    with pytest.raises(ValueError):
+        hub.submit("hermes", "tools-fm", {"SKILL.md": "---\nname: tools-fm\ndescription: d\nallowed-tools: Bash\n---\nhi\n"})
+    r = hub.submit("hermes", "dyn", skill("dyn", body="現在狀態：!`git status`\n"))["risks"]
+    assert "載入時執行指令" in r
+    r = hub.submit("codex", "cfg", {**skill("cfg"), "settings.json": "{}"})["risks"]
+    assert "改規則檔或設定" in r
+    # AI 管理員不能代使用者確認
+    hub.admins = {"codex"}
+    x = hub.submit("gemini", "admin-try", {**skill("admin-try"), "a.sh": "echo\n"})
+    hub.verdict("goldfish", x["id"], "pass")
+    with pytest.raises(PermissionError):
+        hub.approve("codex", x["id"], True)
+    # 改舊技能的包裹附新版全文
+    y = hub.submit("hermes", "full-text", skill("full-text", body="原文第一行\n"))
+    hub.verdict("goldfish", y["id"], "pass")
+    publish_all(hub)
+    v = hub.manifest()["full-text"]["sha256"]
+    z = hub.submit("claude", "full-text", skill("full-text", body="新文第一行\n"), base_sha=v)
+    pkt = hub.packet(z["id"])["packet"]
+    assert "── 新版全文 ──" in pkt and pkt.count("新文第一行") >= 2
+    # 上架程式不認非使用者的下架請求（就算檔案被塞進待審區）
+    req = {"id": "r20261213000000-abcdef", "kind": "unpublish", "name": "full-text", "by": "codex", "state": "queued"}
+    os.makedirs(os.path.join(hub.inbox_path, "requests"), exist_ok=True)
+    json.dump(req, open(os.path.join(hub.inbox_path, "requests", req["id"] + ".json"), "w", encoding="utf-8"))
+    publish_all(hub)
+    assert "full-text" in hub.manifest()
+    # manifest 其他欄位保留
+    mp = os.path.join(hub.root_path, "manifest.json")
+    m = json.load(open(mp, encoding="utf-8"))
+    m["extra"] = {"keep": True}
+    json.dump(m, open(mp, "w", encoding="utf-8"))
+    publisher.build_manifest(hub.root_path)
+    assert json.load(open(mp, encoding="utf-8"))["extra"] == {"keep": True}
+
+
+def test_goldfish_round4_fixes(hub):
+    for fm in ['"allowed-tools": Bash', "hooks: {x: 1}", "name: again", "description: [a, b]", "  indented: x"]:
+        with pytest.raises(ValueError):
+            hub.submit("hermes", "fm-x", {"SKILL.md": f"---\nname: fm-x\ndescription: d\n{fm}\n---\nhi\n"})
+    with pytest.raises(ValueError):
+        hub.submit("hermes", "fm-y", {"SKILL.md": "---\nname: fm-y\ndescription: '引號開頭'\n---\n"})
+    # 下架中途掛掉（書架已空、manifest 還列著）→ 下一輪補完
+    a = hub.submit("hermes", "half-gone", skill("half-gone"))
+    hub.verdict("goldfish", a["id"], "pass")
+    publish_all(hub)
+    import shutil
+    shutil.rmtree(os.path.join(hub.root_path, "skills", "half-gone"))
+    hub.request("user", "unpublish", "half-gone")
+    publish_all(hub)
+    assert "half-gone" not in hub.manifest()

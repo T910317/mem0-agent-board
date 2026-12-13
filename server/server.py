@@ -3200,16 +3200,14 @@ def skill_review(id: str, verdict: str = "", reason: str = "") -> dict:
 
 @mcp.tool()
 def skill_admin(action: str, id: str = "", name: str = "", to_sha: str = "", reason: str = "") -> dict:
-    """技能庫管理（只有使用者或 RT_SKILL_ADMINS 的身分能用；使用者平常在公告欄 /board/skills 按）。
-    action：approve（確認有風險標記的投稿，給 id）、reject（退回投稿，給 id）、
-    unpublish（下架，給 name）、revert（退回舊版，給 name 和 to_sha）。"""
+    """技能庫管理：下架或退版（只有 RT_SKILL_ADMINS 的身分能用；使用者平常在公告欄 /board/skills 按）。
+    action：unpublish（下架，給 name）、revert（退回舊版，給 name 和 to_sha）。
+    確認有風險標記的投稿只能由使用者本人在公告欄按，AI 不能代按。"""
     hub, me = _skill_hub(), current_agent.get()
     a = (action or "").strip().lower()
-    if a in ("approve", "reject"):
-        return hub.approve(me, id, a == "approve", reason)
     if a in ("unpublish", "revert"):
         return hub.request(me, a, name.strip(), to_sha, reason)
-    raise ValueError("action 只能是 approve、reject、unpublish、revert")
+    raise ValueError("action 只能是 unpublish、revert（確認／退回投稿請使用者在公告欄按）")
 
 
 def _lessons():
@@ -3247,14 +3245,14 @@ def lesson_edit(id: str, action: str, base_version: str = "", when: str = "", do
     """改、驗證或封存一條教訓。action：
     edit（要帶 base_version＝lesson_search 回的 version；改別人寫的要填 reason）、
     confirm（另一家 AI 或使用者確認這條教訓是對的，要帶 base_version，不能確認自己寫過或改過的）、
-    archive（作者或使用者封存，要填 reason；已整理進技能就帶 merged_into=技能名，任何人都可標）。"""
+    archive（要帶 base_version 和 reason；作者或使用者封存；已整理進技能就帶 merged_into=技能名，任何人都可標，會記下是誰標的）。"""
     book, a = _lessons(), (action or "").strip().lower()
     if a == "edit":
         return book.update(id, base_version, when, do, tags, reason)
     if a == "confirm":
         return book.confirm(id, base_version)
     if a == "archive":
-        return book.archive(id, reason, merged_into)
+        return book.archive(id, reason, merged_into, base_version)
     raise ValueError("action 只能是 edit、confirm、archive")
 
 

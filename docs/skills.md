@@ -31,7 +31,8 @@ User=rt-skills
 Group=rt-skills
 UMask=0007
 WorkingDirectory=/opt/roundtable
-EnvironmentFile=/opt/roundtable/.env   # 讀 RT_SKILL_REVIEWERS（要跟圓桌容器同一份）；沒設審查員上架程式會直接停下
+# 讀 RT_SKILL_REVIEWERS（要跟圓桌容器同一份）；沒設審查員上架程式會直接停下
+EnvironmentFile=/opt/roundtable/.env
 ExecStart=/usr/bin/python3 tools/skills_publisher.py --inbox data/skill-inbox --root data/skills
 
 # /etc/systemd/system/rt-skills-publisher.timer
@@ -49,7 +50,7 @@ sudo chgrp -R rt-skills data/skill-inbox && sudo chmod -R g+rwX data/skill-inbox
 sudo chown -R rt-skills:rt-skills data/skills   # 容器照舊唯讀掛載
 ```
 
-圓桌建的待審檔案會設成群組可讀寫（目錄 2770、檔案 660）。
+圓桌建的待審檔案會設成群組可讀寫（目錄 2770、檔案 660）。圓桌容器預設以 root 跑（Dockerfile 沒有 USER），讀得到書架、寫得到待審區；若你改成非 root，請在 docker-compose 加 `group_add` 把它加進 rt-skills 群組。上架程式以 umask 002 寫書架，容器照樣讀得到。
 
 技能庫建議另外 `git remote add` 一個備份遠端並定期 push，避免只有一台伺服器。
 

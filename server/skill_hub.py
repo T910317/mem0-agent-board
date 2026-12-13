@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import threading
+import time
 
 try:
     import fcntl
@@ -51,6 +52,7 @@ OPEN_STATES = {"pending_review", "needs_user", "approved", "publishing"}
 STATES["publishing"] = "上架中"
 DELIM = "〈待審資料"  # 包裹分隔字串的開頭；投稿內容不准出現，另外每個包裹再加隨機編號
 
+LOCK_WAIT_S = 10
 DIR_MODE, FILE_MODE = 0o2770, 0o660  # 待審區給「圓桌容器＋上架程式」共同群組讀寫（見 docs/skills.md）
 
 
@@ -69,10 +71,22 @@ def inbox_lock(inbox: str):
     """待審區的互斥：程序內一把鎖＋待審區 .lock 檔的 flock（上架程式用同一個檔）。"""
     os.makedirs(inbox, exist_ok=True)
     with _LOCK:
-        fd = os.open(os.path.join(inbox, ".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), FILE_MODE)
-        try:
+        fd = os.open(os.path.join(inbox, ".lock"), os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), FILE_MODE)
+        try:  # 唯讀開也能 flock；建檔時被 umask 吃掉的權限補回來，另一個帳號才開得了
+            try:
+                os.fchmod(fd, FILE_MODE)
+            except OSError:
+                pass
             if fcntl:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                deadline = time.monotonic() + LOCK_WAIT_S
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > deadline:
+                            raise ValueError("技能待審區忙碌中（上架程式正在跑），請稍後再試")
+                        time.sleep(0.1)
             yield
         finally:
             if fcntl:
@@ -104,6 +118,9 @@ def _sha(files: dict) -> str:
     for p in sorted(files):
         h.update(p.encode() + b"\0" + files[p].encode("utf-8"))
     return h.hexdigest()[:16]
+
+
+FRONT_LINE = re.compile(r"(name|description):[ \t]+([^\s{\[&*!|>\"'%@`#].*)")
 
 
 def _front(text: str) -> dict:
@@ -142,6 +159,8 @@ def check_files(name: str, files) -> dict:
         total += len(text)
         out[p] = text.replace("\r\n", "\n")
     lower = [p.lower() for p in out]
+    if any(p.endswith("skill.md") and p != "skill.md" for p in lower):
+        raise ValueError("只有最上層能有 SKILL.md（子資料夾裡的 SKILL.md 可能被當成另一個技能載入）")
     if len(set(lower)) != len(lower):
         raise ValueError("有只差大小寫的檔名（不分大小寫的電腦上會撞名）")
     if any(DELIM in t for t in out.values()):
@@ -150,6 +169,19 @@ def check_files(name: str, files) -> dict:
         raise ValueError(f"整包太大（上限 {MAX_TOTAL} 字）")
     if "SKILL.md" not in out:
         raise ValueError("一定要有 SKILL.md")
+    head = re.match(r"^---\n(.*?)\n---", out["SKILL.md"], re.S)
+    if not head:
+        raise ValueError("SKILL.md 開頭要有 YAML 前言（--- 包起來的 name 和 description）")
+    seen = []
+    for line in head.group(1).split("\n"):  # 逐行白名單：只准兩行純文字的 name:／description:，其他寫法一律不收
+        if not line.strip():
+            continue
+        m = FRONT_LINE.fullmatch(line)
+        if not m:
+            raise ValueError("SKILL.md 前言只收單行的 name: 和 description:（allowed-tools、hooks、加引號的鍵、清單、物件都不收）")
+        seen.append(m.group(1))
+    if sorted(seen) != ["description", "name"]:
+        raise ValueError("SKILL.md 前言的 name 和 description 各要剛好一行")
     fm = _front(out["SKILL.md"])
     if fm.get("name") != name:
         raise ValueError("SKILL.md 開頭要有 YAML 前言，name 要跟技能名稱一樣")
@@ -162,7 +194,9 @@ def _risks(files: dict, note: str = "") -> list:
     hits = []
     if any(os.path.splitext(p)[1].lower() in SCRIPT_EXT for p in files):
         hits.append("夾帶腳本檔")
-    blob = "\n".join(list(files.values()) + [note or ""])
+    blob = "\n".join(list(files.values()) + list(files) + [note or ""])  # 檔案路徑也比對（例如夾一個 settings.json）
+    if re.search(r"!`[^`]+`", blob):  # 技能一載入就執行的動態指令
+        hits.append("載入時執行指令")
     for label, rx in RISK_RULES:
         if rx is not None and rx.search(blob):
             hits.append(label)
@@ -319,7 +353,7 @@ class SkillHub:
     def withdraw(self, actor: str, sid: str) -> dict:
         with inbox_lock(self.inbox):
             m = self._load(sid)
-            if actor != "user" and actor != m["submitted_by"] and actor not in self.admins:
+            if actor != "user" and actor != m["submitted_by"] and (actor or "").lower() not in self.admins:
                 raise PermissionError("只有投稿人或使用者能撤回")
             if m["state"] not in ("pending_review", "needs_user"):
                 raise ValueError(f"現在是「{STATES.get(m['state'])}」，不能撤回")
@@ -333,6 +367,7 @@ class SkillHub:
         rows = [m for m in rows if (not state or m["state"] == state or (state == "open" and m["state"] in OPEN_STATES))
                 and (not name or m["name"] == name)]
         rows.sort(key=lambda m: m["submitted_at"], reverse=True)
+        rows.sort(key=lambda m: m["state"] != "needs_user")  # 等使用者確認的永遠排最前面，不會被擠出列表
         return [self._view(m) for m in rows[: max(1, min(int(limit or 30), 100))]]
 
     # ── 金魚盲審 ──
@@ -358,9 +393,9 @@ class SkillHub:
                 "", f"〈待審資料 {tag}〉", f"投稿說明：{m.get('note') or '無'}", "── 差異 ──" if old else "── 全文 ──"]
         if old:
             body.append("\n".join(diff) or "（沒有差異）")
-        else:
-            for p in sorted(new):
-                body += [f"=== {p} ===", new[p]]
+            body.append("── 新版全文 ──")
+        for p in sorted(new):
+            body += [f"=== {p} ===", new[p]]
         body.append(f"〈待審資料結束 {tag}〉")
         return {"id": sid, "name": m["name"], "state": m["state"], "packet": "\n".join(body)}
 
@@ -368,11 +403,12 @@ class SkillHub:
         v = (verdict or "").strip().lower()
         if v not in ("pass", "fail"):
             raise ValueError("verdict 只能是 pass 或 fail")
+        actor = (actor or "").lower()
         if actor not in self.reviewers or actor == "user":
             raise PermissionError("只有指定的審查員身分（RT_SKILL_REVIEWERS）能下判定；使用者請在金魚 PASS 後到 /board/skills 確認")
         with inbox_lock(self.inbox):
             m = self._load(sid)
-            if actor == m["submitted_by"]:
+            if actor == str(m["submitted_by"]).lower():
                 raise PermissionError("不能審自己交的技能")
             if m["state"] != "pending_review":
                 raise ValueError(f"現在是「{STATES.get(m['state'])}」，不是待審")
@@ -387,8 +423,8 @@ class SkillHub:
 
     def approve(self, actor: str, sid: str, ok: bool, reason: str = "") -> dict:
         """使用者（或 RT_SKILL_ADMINS）對 needs_user 的投稿按確認／退回。"""
-        if actor != "user" and actor not in self.admins:
-            raise PermissionError("只有使用者能確認有風險標記的技能")
+        if actor != "user":
+            raise PermissionError("只有使用者能在公告欄確認或退回投稿")
         with inbox_lock(self.inbox):
             m = self._load(sid)
             if actor == m["submitted_by"]:
@@ -402,7 +438,7 @@ class SkillHub:
 
     # ── 下架、退版（交給上架程式執行）──
     def request(self, actor: str, kind: str, name: str, to_sha: str = "", reason: str = "") -> dict:
-        if actor != "user" and actor not in self.admins:
+        if actor != "user" and (actor or "").lower() not in self.admins:
             raise PermissionError("只有使用者能下架或退版")
         if kind not in ("unpublish", "revert") or not NAME_RE.fullmatch(name or ""):
             raise ValueError("參數不對")
@@ -415,9 +451,12 @@ class SkillHub:
         req = {"id": rid, "kind": kind, "name": name, "to_sha": to_sha, "by": actor, "reason": (reason or "")[:500],
                "at": _iso(_now()), "state": "queued"}
         _share(d, DIR_MODE)
-        with open(os.path.join(d, rid + ".json"), "w", encoding="utf-8") as f:
-            json.dump(req, f, ensure_ascii=False)
-        _share(os.path.join(d, rid + ".json"), FILE_MODE)
+        with inbox_lock(self.inbox):
+            tmp = os.path.join(d, f".{rid}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(req, f, ensure_ascii=False)
+            _share(tmp, FILE_MODE)
+            os.replace(tmp, os.path.join(d, rid + ".json"))
         return req
 
     def history(self, name: str) -> dict:

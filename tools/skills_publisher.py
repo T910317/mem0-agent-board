@@ -24,6 +24,9 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"))
 import skill_hub  # noqa: E402  同一套檢查規則（只用標準函式庫）
+from pathlib import Path  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_skills_manifest as _bsm  # noqa: E402  manifest 只有一套產生程式
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
 SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
@@ -35,41 +38,12 @@ def now() -> str:
 
 
 def dir_sha(d: str) -> str:
-    """跟 tools/build_skills_manifest.py 一樣的指紋。"""
-    h = hashlib.sha256()
-    files = []
-    for r, _, fs in os.walk(d):
-        for f in fs:
-            files.append(os.path.join(r, f))
-    for p in sorted(files, key=lambda x: os.path.relpath(x, d)):
-        if os.path.basename(p) == ".rt-sha":
-            continue
-        with open(p, "rb") as fh:
-            h.update(os.path.relpath(p, d).replace(os.sep, "/").encode() + b"\0" + fh.read())
-    return h.hexdigest()[:16]
+    """跟 tools/build_skills_manifest.py 同一份算法。"""
+    return _bsm.dir_sha(Path(d))
 
 
 def build_manifest(root: str) -> dict:
-    rows = []
-    sk = os.path.join(root, "skills")
-    for name in sorted(os.listdir(sk)) if os.path.isdir(sk) else []:
-        d = os.path.join(sk, name)
-        md = os.path.join(d, "SKILL.md")
-        if os.path.islink(d) or not os.path.isfile(md) or not NAME_RE.fullmatch(name):
-            continue
-        text = open(md, encoding="utf-8", errors="replace").read()
-        front = re.match(r"^---\n(.*?)\n---", text, re.S)
-        desc = ""
-        if front:
-            m = re.search(r"^description:\s*(.+)$", front.group(1), re.M)
-            desc = m.group(1).strip().strip("\"'") if m else ""
-        rows.append({"name": name, "description": desc, "sha256": dir_sha(d)})
-    out = {"generated": dt.date.today().isoformat(), "skills": rows}
-    tmp = os.path.join(root, ".manifest.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
-    os.replace(tmp, os.path.join(root, "manifest.json"))
-    return {r["name"]: r for r in rows}
+    return {r["name"]: r for r in _bsm.build(root)}
 
 
 def current(root: str) -> dict:
@@ -93,9 +67,14 @@ def archive(root: str, name: str) -> str:
         return ""
     sha = dir_sha(d)
     dst = os.path.join(root, ".archive", name, sha)
-    if not os.path.isdir(dst):
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copytree(d, dst, symlinks=False)
+    if os.path.isdir(dst) and dir_sha(dst) == sha:
+        return sha
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = os.path.join(_tmpdir(root), f"arc-{name}-{os.urandom(3).hex()}")
+    shutil.copytree(d, tmp, symlinks=False)  # 先複製到暫存，完整了才換進封存（中途失敗不會留下殘缺的舊版）
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.rename(tmp, dst)
     return sha
 
 
@@ -158,12 +137,13 @@ def approved_ok(meta: dict, files: dict, reviewers: set, admins: set) -> str:
         files = skill_hub.check_files(meta.get("name", ""), files)
     except ValueError as e:
         return f"內容不合規則：{e}"
+    meta["_checked_files"] = files
     if skill_hub._sha(files) != meta.get("new_sha"):
         return "內容跟投稿時的指紋不同"
     risks = skill_hub._risks(files, meta.get("note", ""))
     passed = any(v.get("verdict") == "pass" and v.get("by") in reviewers and v.get("by") != meta.get("submitted_by")
                  for v in meta.get("verdicts") or [] if isinstance(v, dict))
-    by_user = any(x.get("state") == "approved" and x.get("by") in ({"user"} | admins) and x.get("by") != meta.get("submitted_by")
+    by_user = any(x.get("state") == "approved" and x.get("by") == "user"
                   for x in meta.get("log") or [] if isinstance(x, dict))
     if not passed:
         return "沒有指定審查員的 PASS 紀錄"
@@ -197,6 +177,7 @@ def publish(inbox: str, root: str, sid: str, reviewers: set = frozenset(), admin
             else:
                 note = "上架中斷，書架不是新版，請重交"
         build_manifest(root)
+        git_commit(root, f"上架 {name}（投稿 {sid}，中斷後補完）" if ok else f"上架 {name} 中斷，還原舊版（投稿 {sid}）")
         log(meta, "published" if ok else "rejected", note)
         save(mpath, meta)
         return meta["state"]
@@ -208,6 +189,7 @@ def publish(inbox: str, root: str, sid: str, reviewers: set = frozenset(), admin
         return "rejected"
     files = load(os.path.join(sdir, "files.json"))
     why = approved_ok(meta, files, reviewers, admins)
+    files = meta.pop("_checked_files", files)  # 寫上書架的是驗證、正規化過的那份
     if why:
         log(meta, "rejected", "上架程式重驗不過：" + why)
         save(mpath, meta)
@@ -259,25 +241,30 @@ def publish(inbox: str, root: str, sid: str, reviewers: set = frozenset(), admin
     return "published"
 
 
-def run_request(root: str, path: str) -> str:
+def run_request(root: str, path: str, admins: set = frozenset()) -> str:
     if os.path.islink(path):
         return ""
     req = load(path)
     if req.get("state") != "queued":
         return ""
+    if req.get("by") != "user" and req.get("by") not in admins:
+        req.update(state="failed", done_at=now(), note="請求人不是使用者或管理員")
+        save(path, req)
+        return "failed"
     name, kind = req.get("name", ""), req.get("kind")
     d = os.path.join(root, "skills", name)
     try:
         if not NAME_RE.fullmatch(name):
             raise RuntimeError("名稱不合規則")
         if kind == "unpublish":
-            if not os.path.isdir(d):
-                raise RuntimeError("書架上沒有這個技能")
-            prev = archive(root, name)
-            old = os.path.join(_tmpdir(root), f"gone-{name}-{os.urandom(3).hex()}")
-            os.rename(d, old)
-            shutil.rmtree(old, ignore_errors=True)
-            note = f"已下架，封存 {prev}"
+            if os.path.isdir(d):
+                prev = archive(root, name)
+                old = os.path.join(_tmpdir(root), f"gone-{name}-{os.urandom(3).hex()}")
+                os.rename(d, old)
+                shutil.rmtree(old, ignore_errors=True)
+                note = f"已下架，封存 {prev}"
+            else:  # 書架上已經沒有（可能上一輪中途掛掉）：照樣重建 manifest，視為完成
+                note = "書架上已沒有這個技能，已重建 manifest"
         elif kind == "revert":
             to = (req.get("to_sha") or "").lower()
             src = os.path.join(root, ".archive", name, to)
@@ -318,7 +305,7 @@ def run(inbox: str, root: str, reviewers: set, admins: set) -> list:
             if not re.fullmatch(r"r[0-9]{14}-[0-9a-f]{6}\.json", f):
                 continue
             try:
-                r = run_request(root, os.path.join(reqs, f))
+                r = run_request(root, os.path.join(reqs, f), admins)
             except Exception as e:
                 r = f"錯誤 {type(e).__name__}: {e}"
             if r:
@@ -338,7 +325,7 @@ def main() -> int:
     if not split(a.reviewers):
         print("沒有設定審查員：請帶 --reviewers 或設 RT_SKILL_REVIEWERS（要跟圓桌容器一致），否則所有投稿都會被退回", file=sys.stderr)
         return 2
-    os.umask(0o007)
+    os.umask(0o002)  # 書架檔案要讓圓桌容器讀得到；待審區的檔案另外明確設成 660
     done = run(a.inbox, a.root, split(a.reviewers), split(a.admins))
     print("完成：" + ("、".join(done) if done else "沒有要處理的"))
     return 0

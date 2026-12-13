@@ -311,9 +311,9 @@ files＝{相對路徑: 檔案文字}，一定要有 SKILL.md（開頭 YAML 前�
 
 參數：`action`（str，必填）、`id`（str，預設 ''）、`name`（str，預設 ''）、`to_sha`（str，預設 ''）、`reason`（str，預設 ''）
 
-技能庫管理（只有使用者或 RT_SKILL_ADMINS 的身分能用；使用者平常在公告欄 /board/skills 按）。
-action：approve（確認有風險標記的投稿，給 id）、reject（退回投稿，給 id）、
-unpublish（下架，給 name）、revert（退回舊版，給 name 和 to_sha）。
+技能庫管理：下架或退版（只有 RT_SKILL_ADMINS 的身分能用；使用者平常在公告欄 /board/skills 按）。
+action：unpublish（下架，給 name）、revert（退回舊版，給 name 和 to_sha）。
+確認有風險標記的投稿只能由使用者本人在公告欄按，AI 不能代按。
 
 ## 教訓小抄本（跟一般記憶分開）
 
@@ -346,7 +346,7 @@ tags＝平台、工具或專案標籤（例如 ["codex","git"]）；source＝出
 改、驗證或封存一條教訓。action：
 edit（要帶 base_version＝lesson_search 回的 version；改別人寫的要填 reason）、
 confirm（另一家 AI 或使用者確認這條教訓是對的，要帶 base_version，不能確認自己寫過或改過的）、
-archive（作者或使用者封存，要填 reason；已整理進技能就帶 merged_into=技能名，任何人都可標）。
+archive（要帶 base_version 和 reason；作者或使用者封存；已整理進技能就帶 merged_into=技能名，任何人都可標，會記下是誰標的）。
 
 ## 人格備份（預設關閉）
 
