@@ -109,7 +109,7 @@ def test_stats_curve_and_spike():
     rows += [mem("舊的", agent="claude", days_ago=30), mem("舊的", agent="claude", days_ago=29)]
     rows.append(mem("進度", type_="status"))
     trash = [{"id": "t1", "metadata": {"type": "memory_trash", "at": NOW.isoformat(), "reason": "自動整理 x：重複",
-                                       "restored_by": "user"}}]
+                                       "restored_by": "user", "restored_id": "r1"}}]
     s = C.stats(rows, trash, now=NOW, weeks=8, archive_cap=10000)
     assert s["total"] == 17 and s["by_type"] == {"note": 17}
     assert len(s["curve"]) == 8 and s["curve"][-1]["note"] == 15 and s["curve"][-1]["auto_deleted"] == 1
@@ -206,6 +206,8 @@ def test_auto_mode_trashes_and_restore_button_brings_back(db, monkeypatch):
     assert server._curate_run()["skipped"] is True  # 同一週不跑第二次
     r2 = server._curate_run(force=True)  # 救回來的那筆（和它的雙胞胎）下一輪不再碰
     assert r2["auto"] == 0
+    kept = server._review_get(r2["review_id"])["data"]["tabs"][0]["groups"][1]["items"]
+    assert [x["trash_id"] for x in kept] == [tid]  # 同週重跑：上一輪丟掉的卡片和還原鈕還在
 
 
 def test_restore_endpoint_refuses_non_auto_trash(db):
@@ -225,7 +227,7 @@ def test_high_undo_rate_falls_back_to_dry(db, monkeypatch):
     for i in range(2):
         db.append({"id": f"t{i}", "user_id": server.ARCHIVE_UID, "agent_id": C.CURATOR, "memory": "{}",
                    "created_at": NOW.isoformat(), "metadata": {"type": "memory_trash", "reason": "自動整理 x：重複",
-                                                               "at": NOW.isoformat(), "restored_by": "user"}})
+                                                               "at": NOW.isoformat(), "restored_by": "user", "restored_id": f"r{i}"}})
     a = _seed(db, "同一句話", days_ago=5)
     b = _seed(db, "同一句話", days_ago=1)
     r = server._curate_run()
@@ -295,10 +297,21 @@ def test_imported_batch_not_log_or_near():
     assert C.plan(rows, now=NOW)["auto"] == []
 
 
-def test_ai_restored_not_locked():
-    m = mem("x", restored_from="t", restored_by="codex")
-    assert not C.locked(m)
-    assert C.locked(mem("x", restored_from="t", restored_by="user"))
+def test_any_restored_is_locked_including_stale_log():
+    assert C.locked(mem("x", restored_from="t", restored_by="codex"))
+    batch = [mem(f"【金魚結果 {i}】PASS 第 {i} 塊", project="audit", days_ago=40) for i in range(12)]
+    for i, m in enumerate(batch):
+        m["created_at"] = m["updated_at"] = (NOW - dt.timedelta(days=40, minutes=i)).isoformat()
+    batch[0]["metadata"].update(restored_from="t", restored_by="claude", orig_created=batch[0]["created_at"])
+    ids = {x["id"] for x in C.plan(batch, now=NOW)["auto"]}
+    assert batch[0]["id"] not in ids and len(ids) == 11
+
+
+def test_near_chain_stops():
+    base = "轉送站換版紀錄：快照、路由表、測試信、佇列、等信器、看門狗都檢查過了，第 {} 版"
+    a, b, c = (mem(base.format("一") + x, days_ago=d) for x, d in (("", 3), ("。", 2), ("。。", 1)))
+    ids = {x["id"] for x in C.plan([a, b, c], now=NOW)["auto"]}
+    assert c["id"] not in ids and len(ids) <= 1
 
 
 def test_plan_fast_enough():

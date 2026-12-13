@@ -25,6 +25,7 @@ RULES = {
     "log_stale_days": 30,       # 流水帳寫完超過 30 天
     "cold_project_days": 30,    # 而且所屬專案 30 天沒有任何記憶動靜
     "max_auto": 50,             # 每輪自動做的上限；超過的留到下一輪，不丟給人
+    "max_human": 30,            # 每輪最多送人看幾筆；多的留到下一輪
     "undo_min_sample": 20,      # 算復原率至少要這麼多筆
     "undo_rate_red": 0.10,      # 使用者復原超過 10% → 亮紅燈、退回演練
     "undo_weeks": 8,            # 復原率只算最近 8 週自動丟的
@@ -105,10 +106,11 @@ def touched(m: dict) -> dt.datetime | None:
 
 # ---------- 標籤 ----------
 def locked(m: dict) -> bool:
-    """伺服器控制的訊號：有使用者註腳、user 身分寫的、從回收桶還原過的 → 自動規則永遠不碰。"""
+    """伺服器控制的訊號：有使用者註腳、user 身分寫的、從回收桶還原過的 → 自動規則永遠不碰。
+    AI 自己刪再還原也會被鎖定，但那只會讓它少被整理，不會多刪。"""
     md = m.get("metadata") or {}
-    if (m.get("agent_id") or "") == "user" or (md.get("restored_from") and md.get("restored_by") == "user"):
-        return True
+    if (m.get("agent_id") or "") == "user" or md.get("restored_from"):
+        return True  # 救回過的（不管是使用者自己按、還是請 AI 代救）一律不再碰
     return any(FOOT_RE.match(x.strip()) for x in (m.get("memory") or "").split("\n"))
 
 
@@ -217,6 +219,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
         if m["id"] not in picked and not imported(m):
             by_ap[(m.get("agent_id") or "", (m.get("metadata") or {}).get("project") or "")].append(m)
     thr = RULES["near_dup_jaccard"]
+    kept = set()
     for rows in by_ap.values():
         rows.sort(key=order)
         ts = [born(r) or now for r in rows]
@@ -233,7 +236,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
             cand = {j for g in pre for j in index[g]}
             for j in sorted(cand, reverse=True):
                 old, b = rows[j], gs[j]
-                if ts[i] - ts[j] > win or old["id"] in picked or restored(old) or restored(new):
+                if ts[i] - ts[j] > win or old["id"] in picked or old["id"] in kept or restored(old) or restored(new):
                     continue
                 if min(len(a), len(b)) < thr * max(len(a), len(b)) or jaccard(a, b) < thr:
                     continue
@@ -241,6 +244,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
                           or len(NEG_RE.findall(body(old.get("memory") or ""))) != len(NEG_RE.findall(body(new.get("memory") or ""))))
                 why = f"跟較新的 {new['id'][:8]} 幾乎一樣（同作者同專案 {RULES['near_dup_days']} 天內），留新的"
                 pick(old, "near_diff" if differ else "near", why + ("；但數字或否定字眼不同，可能是兩件事" if differ else ""), new["id"])
+                kept.add(new["id"])  # 這輪當成「留下那筆」的，不再被更新的丟掉，免得 A→B→C 一路串到只剩 C
             for g in pre:
                 index[g].append(i)
 
@@ -264,10 +268,10 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
         if it["label"] == "locked":
             continue  # 伺服器控制的保護：連人看都不用排
         (human if it["label"] == "claimed" or it["rule"] == "near_diff" else auto).append(it)
-    carry = max(0, len(auto) - RULES["max_auto"])
+    carry = max(0, len(auto) - RULES["max_auto"]) + max(0, len(human) - RULES["max_human"])
     for it in auto:
         it["run"] = run_id
-    return {"auto": auto[:RULES["max_auto"]], "human": human, "carry": carry, "rules": dict(RULES),
+    return {"auto": auto[:RULES["max_auto"]], "human": human[:RULES["max_human"]], "carry": carry, "rules": dict(RULES),
             "labels": dict(Counter(labels.values()))}
 
 
@@ -332,7 +336,7 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
                 curve[k]["auto_deleted"] += is_auto
         if is_auto and t and t >= undo_since:
             auto_n += 1
-            auto_undo += am.get("restored_by") == "user"
+            auto_undo += bool(am.get("restored_id"))  # 使用者按的、請 AI 代救的都算
     # 誰在寫：最近一週超過前四週平均 3 倍（而且至少 10 筆）亮黃燈
     agents = []
     for a, v in by_agent.items():

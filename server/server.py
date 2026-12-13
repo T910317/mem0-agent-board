@@ -6112,10 +6112,26 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
                 ]}],
         }
 
-    # 先把演練版清單上傳（順便驗證格式）；上傳不了就什麼都不刪
+    def upload(review, applied):
+        """同一週重跑（force）時，上一輪已自動丟掉的卡片留著，還原鈕才不會不見。"""
+        prev = _review_read(review["id"], ".json") or {}
+        if applied:
+            have = {x["id"] for x in review["tabs"][0]["groups"][1]["items"]}
+            for t in prev.get("tabs") or []:
+                for g in t.get("groups") or []:
+                    if g.get("readonly"):
+                        review["tabs"][0]["groups"][1]["items"] += [x for x in g.get("items") or []
+                                                                     if x.get("trash_id") and x.get("id") not in have]
+        _review_upload(_cur.CURATOR, {"review": review, "dry_run": not applied})
+
+    # 刪之前先在本地驗清單格式（id、重複），驗不過就什麼都不刪
     review = build([_curate_item("a", it, versions, True) for it in p["auto"]], False)
-    _review_upload(_cur.CURATOR, {"review": review, "dry_run": True})
-    done, failed = [], []
+    ids = [x["id"] for t in review["tabs"] for g in t["groups"] for x in g["items"]]
+    if len(ids) != len(set(ids)) or not all(ITEM_ID_RE.match(i) for i in ids):
+        raise ValueError("整理清單的項目編號不合格，這輪不動")
+    if not do:
+        upload(review, False)
+    done, failed, upload_failed = [], [], []
     if do:
         token = current_agent.set(_cur.CURATOR)
         try:
@@ -6128,13 +6144,19 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         finally:
             current_agent.reset(token)
         review = build([_curate_item("a", it, versions, True, tid) for it, tid in done], True)
-        try:
-            _review_upload(_cur.CURATOR, {"review": review, "dry_run": False})
-        except Exception as e:  # 已經丟了但清單沒換成：回收桶編號記進 log，回收桶照樣救得回來
-            print(f"[記憶整理] 已丟回收桶但清單上傳失敗：{e!r}；trash_id={[t for _, t in done]}", flush=True)
-    ro = review["tabs"][0]["groups"][1]["items"]
-    last = {"run": run_id, "at": _now_tw(), "mode": "auto" if do else "dry", "auto": len(ro), "human": len(p["human"]),
+        for attempt in range(2):
+            try:
+                upload(review, True)
+                break
+            except Exception as e:  # 已經丟了但清單沒傳上去：回收桶編號記進 log 和 curate-last.json，回收桶照樣救得回來
+                print(f"[記憶整理] 已丟回收桶但清單上傳失敗（第 {attempt + 1} 次）：{e!r}；trash_id={[t for _, t in done]}", flush=True)
+                time.sleep(1)
+        else:
+            upload_failed = [t for _, t in done]
+    last = {"run": run_id, "at": _now_tw(), "mode": "auto" if do else "dry", "auto": len(done) if do else len(p["auto"]), "human": len(p["human"]),
             "carry": p["carry"], "failed": len(failed)}
+    if upload_failed:
+        last["upload_failed_trash_ids"] = upload_failed
     os.makedirs(REVIEW_DIR, exist_ok=True)
     with open(_curate_file("curate-last.json"), "w", encoding="utf-8") as f:
         json.dump(last, f, ensure_ascii=False)
