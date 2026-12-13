@@ -4123,7 +4123,7 @@ def _board_html() -> str:
     opts = "".join(f"<option>{esc(a)}</option>" for a in sorted(_recipients() - {"user", "all"}))
     claims_html = "".join(cl) or '<li class="none">目前沒有人認領任何機器</li>'
     rows_html = "".join(rows) or '<div class="panel none">還沒有留言</div>'
-    return BOARD_TEMPLATE.format(n_claims=len(claims), n_todo=len(todo), n_msgs=len(msgs), claims=claims_html,
+    return _trusted_scripts(BOARD_TEMPLATE).format(n_claims=len(claims), n_todo=len(todo), n_msgs=len(msgs), claims=claims_html,
                                  chips=chips, rows=rows_html, opts=opts)
 
 
@@ -4737,11 +4737,25 @@ def _ui_rollback(rev=None) -> str:
         return stamp
 
 
+# 腳本通行碼（CSP nonce）：每個請求在最外層（AuthMiddleware）發一個，放在這裡給組頁面的程式讀。
+# 只有「伺服器自己的範本」在填進任何資料之前，才用 _trusted_scripts 幫 <script> 蓋通行碼；
+# 之後才填進去的東西（留言、記憶、公告……）就算夾帶 <script>，也沒有通行碼、瀏覽器不會跑。
+# 以前是輸出層對整頁每個 <script> 都蓋，等於有人塞得進 <script> 伺服器就幫它蓋章，CSP 形同沒有（12/13 資安審查）。
+_csp_nonce: contextvars.ContextVar[str] = contextvars.ContextVar("csp_nonce", default="")
+_SCRIPT_OPEN = re.compile(r"<script(?=[\s>])", re.I)
+
+
+def _trusted_scripts(text: str) -> str:
+    """幫伺服器自己的範本裡的 <script> 蓋上這次請求的通行碼。只能用在還沒填進任何外來資料的範本上。"""
+    nonce = _csp_nonce.get()
+    return _SCRIPT_OPEN.sub(lambda m: f'{m.group(0)} nonce="{nonce}"', text) if nonce else text
+
+
 def _ui_html(which, name):
     content = _ui_snapshot(which)[name]
     if content is None:
         return None
-    text = content.decode("utf-8")
+    text = _trusted_scripts(content.decode("utf-8"))  # 範本檔是自己的程式；資料（@@ROWS@@ 等）在這之後才填
     text = text.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="rt-tz-offset" content="%g">' % TZ_HOURS, 1)
     if which == "stable":
         text = text.replace('href="/board/preview/versions"', 'href="/board/versions"')
@@ -4821,7 +4835,7 @@ def _page_token(which, text):
 
 def _rev_guard(text, which):
     """把帶版號的小程式塞進 <head> 最前面，要比頁面自己的程式先跑。"""
-    script = _REV_GUARD_JS % json.dumps(_page_token(which, text))
+    script = _trusted_scripts(_REV_GUARD_JS) % json.dumps(_page_token(which, text))
     m = re.search(r"<head[^>]*>", text, re.I)
     return text[:m.end()] + script + text[m.end():] if m else script + text
 
@@ -4962,7 +4976,7 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     if preview and template is None:
         raise ValueError("還沒有記憶頁預覽版")
     modern = template is not None
-    template = template if modern else MEMORY_TEMPLATE
+    template = template if modern else _trusted_scripts(MEMORY_TEMPLATE)
     feet_ok = modern and 'name="memory-footnotes"' in template  # 頁面版本支援註腳才分開顯示（舊的正式版照舊）
     items = [] if shell else _list_all()
     rows, agents, projects = [], set(), set()
@@ -6581,13 +6595,16 @@ SECURITY_HEADERS = (  # 2026-12-10 從公開版 v2.2.0 搬來；線上之前完�
     (b"referrer-policy", b"same-origin"),
 )
 # 網頁另外限定只跑「這次回應發的通行碼」的腳本和本站的腳本檔：就算有人塞進一段 <script>，沒有通行碼也不會跑。
+# 通行碼由組頁面的程式蓋在自己的範本上（_trusted_scripts），這一層只發標頭、不幫內文的 <script> 蓋章。
 # 公開版的頁面沒有行內事件屬性（登出表單改用腳本），所以不放行任何行內事件
 _HTML_CSP = "script-src 'nonce-{n}' 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
-_SCRIPT_TAG = re.compile(rb"<script(?=[\s>])", re.I)
-_HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不加通行碼（照常送出，只帶一般的安全標頭）
+_HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不改內文（不加發行號、不掛橫幅）；通行碼標頭照發
 
 
-def _with_security_headers(send, path: str = ""):
+def _with_security_headers(send, path: str = "", nonce: str = ""):
+    nonce = nonce or secrets.token_urlsafe(18)
+    html_headers = tuple((k, _HTML_CSP.format(n=nonce).encode() if k == b"content-security-policy" else v)
+                         for k, v in SECURITY_HEADERS)
     state = {"start": None, "chunks": []}
     board_page = path == "/board" or path.startswith("/board/")  # 只有公告欄的頁面掛布告欄橫幅
 
@@ -6600,7 +6617,7 @@ def _with_security_headers(send, path: str = ""):
             headers = list(message.get("headers") or [])
             ctype = next((v for k, v in headers if k.lower() == b"content-type"), b"")
             if ctype.split(b";")[0].strip().lower() == b"text/html":
-                state["start"] = {**message, "headers": headers}  # 先收齊整頁，才能幫每個 <script> 加通行碼
+                state["start"] = {**message, "headers": headers}  # 先收齊整頁，才能加發行號、掛布告欄橫幅
                 return
             await send({**message, "headers": _add(headers, SECURITY_HEADERS)})
             return
@@ -6611,20 +6628,15 @@ def _with_security_headers(send, path: str = ""):
             start, body = state["start"], b"".join(state["chunks"])
             state["start"], state["chunks"] = None, []
             headers = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
-            extra = SECURITY_HEADERS
             if not message.get("more_body"):  # 整頁收齊才改內容；太大的頁面原樣送
-                nonce = secrets.token_urlsafe(18)
-                body = _SCRIPT_TAG.sub(b'<script nonce="' + nonce.encode() + b'"', body)
                 # 公告欄頁面另外標上公開發行號，版本紀錄的提示顯示「圓桌 vX.Y.Z · 公告欄網頁 v…」（V4.3 審查 E9）；
                 # 只有帶 board-version 的頁面（登入後的公告欄各頁）才有，登入頁不會有
                 body = body.replace(b'<meta name="board-version"',
                                     b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
                 if board_page and b'<meta name="board-version"' in body:  # 登入後的公告欄各頁：頂端掛短期布告欄橫幅
                     body = _bulletin_inject(body, _bulletin_rows_nowait())
-                csp = _HTML_CSP.format(n=nonce).encode()
-                extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
-            await send({**start, "headers": _add(headers, extra)})
+            await send({**start, "headers": _add(headers, html_headers)})
             await send({**message, "body": body})
             return
         await send(message)
@@ -6642,7 +6654,9 @@ class AuthMiddleware:
             return await self.app(scope, receive, send)
         if scope["type"] != "http":  # 例如 websocket：一律拒絕，不讓它繞過權杖檢查
             return await send({"type": "websocket.close", "code": 1008})
-        send = _with_security_headers(send, scope.get("path") or "")  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
+        nonce = secrets.token_urlsafe(18)
+        _csp_nonce.set(nonce)  # 組頁面的程式讀這個，蓋在自己範本的 <script> 上
+        send = _with_security_headers(send, scope.get("path") or "", nonce)  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
         if scope["path"] == "/board/api/review/upload":  # 記憶整理人上傳審核清單：用 MCP 權杖，不是公告欄登入
             auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")  # 非 UTF-8 的標頭不丟例外
             agent = _agent_for(auth)
