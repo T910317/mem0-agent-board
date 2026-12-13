@@ -238,5 +238,54 @@ check("點名從沒簽收過的身分會提醒", any("hermes-gamma" in x for x i
 w = as_("claude-laptop").message_send("codex-laptop", "你有在讀", receipt=True)
 check("有簽收紀錄的不提醒", "receipt_warnings" not in w)
 
+# ---- 寄件人自己簽收群組信不算（金魚 diff 審查 Major 1）----
+h = sid(as_("codex-laptop").message_send("codex", "組內查收", receipt=True, due_hours=1))
+as_("codex-laptop").message_ack(h)
+check("寄件人自己簽收不算對方查收", stages(h, "codex-laptop") == {"codex": "pending"})
+age(h, 2)
+check("寄件人自己簽收不會讓逾期消失", h in [x["id"] for x in as_("codex-laptop").message_overdue()])
+as_("codex-pc").message_ack(h)
+check("其他成員簽收才算", stages(h, "codex-laptop") == {"codex": "acked"}
+      and h not in [x["id"] for x in as_("codex-laptop").message_overdue()])
+
+# ---- mine 帶 session：本串的列、別串的不列 ----
+k = sid(as_("claude-laptop").message_send("codex-laptop", "本串查收", receipt=True, session="writer"))
+mw = [x["id"] for x in as_("claude-laptop").message_readers(mine=True, session="writer")]
+check("mine 帶 session：本串沒結案的有列、別串的沒列", mw == [k])
+
+# ---- mine 排序：逾期晚越多越前，其餘新的在前 ----
+p1 = sid(as_("claude-laptop").message_send("codex-laptop,codex-max", "晚一點的", receipt=True, due_hours=1))
+p2 = sid(as_("claude-laptop").message_send("codex-laptop,codex-max", "晚很多的", receipt=True, due_hours=1))
+age(p1, 2)
+age(p2, 10)
+order = [x["id"] for x in as_("claude-laptop").message_readers(mine=True)]
+check("mine 排序：逾期晚越多越前", order.index(p2) < order.index(p1))
+late_n = sum(1 for x in as_("claude-laptop").message_readers(mine=True) if x.get("overdue"))
+check("mine 排序：逾期的都在沒逾期的前面", all(x.get("overdue") for x in as_("claude-laptop").message_readers(mine=True)[:late_n]))
+
+# ---- 非寄件人看不到回覆時間 ----
+q = sid(as_("claude-laptop").message_send("codex-laptop,codex-pc", "回覆時間測試", receipt=True))
+as_("codex-pc").message_send("claude-laptop", "回了", reply_to=q)
+other = [x for x in as_("codex-laptop").message_readers(q)[0]["recipients"] if x["to"] == "codex-pc"][0]
+mine_v = [x for x in as_("claude-laptop").message_readers(q)[0]["recipients"] if x["to"] == "codex-pc"][0]
+check("非寄件人看不到回覆時間、寄件人看得到", "at" not in other["replied"] and mine_v["replied"].get("at"))
+
+# ---- 舊欄位相容：一般信 read／read_by 照舊 ----
+r0 = as_("claude-laptop").message_readers(plain)[0]
+check("一般信 read／read_by 照舊", r0["recipients"][0]["read"] is True and r0["recipients"][0]["read_by"] == ["codex-laptop"]
+      and r0["receipt"] is False and r0["read_by"] == ["codex-laptop"])
+
+# ---- 信寄出後提醒出錯，寄信仍成功（金魚 diff 審查 Major 2）----
+orig = new._receipt_warnings
+new._receipt_warnings = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("儲存層斷線"))
+n0 = len(STORE)
+try:
+    res = as_("claude-laptop").message_send("codex-laptop", "提醒會壞", receipt=True)
+    ok = res.get("sent") is True and len(STORE) == n0 + 1
+except Exception:
+    ok = False
+new._receipt_warnings = orig
+check("寄件提醒出錯不影響寄信結果（不會害呼叫端重寄）", ok)
+
 print(f"\n{'全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)

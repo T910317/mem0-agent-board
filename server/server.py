@@ -1517,14 +1517,14 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     out = {"sent": True, "by": by, "result": res}
     if receipt:
         out["receipt"] = "已要求查收；用 message_readers(ids=這封編號) 或 message_readers(mine=true) 看誰簽了"
-        new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
-        try:
-            final_to = (_find_message(new_id).get("metadata") or {}).get("to") or to
-        except ValueError:
-            final_to = to
-        warn = _receipt_warnings(me, final_to)
-        if warn:
-            out["receipt_warnings"] = warn
+        try:  # 信已經寄出：這段只是加提醒，出任何錯都不能讓寄信變成失敗（不然呼叫端會重寄）
+            new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
+            final_to = ((_find_message(new_id).get("metadata") or {}).get("to") or to) if new_id else to
+            warn = _receipt_warnings(me, final_to)
+            if warn:
+                out["receipt_warnings"] = warn
+        except Exception as e:
+            print(f"[要求查收] 寄件提醒失敗（信已寄出）：{e}", flush=True)
     report = _parse_report(_body(body, "body") if (body or "").strip() else "", me, _label(session))
     if report is not None:
         out["report"] = report
@@ -1669,8 +1669,8 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
         return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
-    if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清
-        readers = _readers(m)
+    if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清（寄件人自己簽的不算）
+        readers = _signers(m)
         return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
                 and not _handled(t, readers)]
     return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
@@ -1996,6 +1996,14 @@ def _read_at(m: dict) -> dict:
     return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
 
 
+def _signers(m: dict) -> list:
+    """算查收用的簽收人：扣掉寄件人自己（寄給 all 或自己所在的群組時，寄件人自己按已讀不算對方查收）。"""
+    md = m.get("metadata") or {}
+    me = _canon(_sub(md.get("from") or "")[0])
+    me_full = me + (f":{md['from_session']}" if md.get("from_session") else "")
+    return [r for r in (_canon(x) for x in _readers(m)) if r != me_full and not (r == me and not md.get("from_session"))]
+
+
 def _receipt_only(md: dict) -> bool:
     """只要求查收（沒勾要動手、沒徵求意見）：逾期以「沒簽收也沒回」算；其他信照舊以「沒回」算。"""
     return md.get("receipt") == "yes" and md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes"
@@ -2004,7 +2012,7 @@ def _receipt_only(md: dict) -> bool:
 def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
     """每位收件人的查收狀態。times=False 不給時間（不是寄件人的人只看得到格子）。"""
     md = m.get("metadata") or {}
-    readers = [_canon(r) for r in _readers(m)]
+    readers = _signers(m)
     ra = {_canon(k): v for k, v in _read_at(m).items()}
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
@@ -2975,16 +2983,20 @@ def _receipt_mine(session: str = "") -> list:
             continue
         if _canon(_sub(md.get("from") or "")[0]) != me or (label and (md.get("from_session") or "") != label):
             continue
-        rr = _receipt_rows(m, items, times=True)
         od = _overdue(m, items, None, active) if md.get("due_at") else None
+        rows.append((m, od))
+    rows.sort(key=lambda x: str(x[0].get("created_at") or ""), reverse=True)  # 新的在前
+    rows.sort(key=lambda x: -x[1]["late_hours"] if x[1] else 1)  # 逾期的排最前面，晚越多越前
+    out = []
+    for m, od in rows[:RECEIPT_MINE_MAX]:  # 只替要回的那幾封算細節
+        md = m.get("metadata") or {}
+        rr = _receipt_rows(m, items, times=True)
         row = {"id": m.get("id"), "to": md.get("to"), "subject": md.get("subject"), "created": m.get("created_at"),
                "summary": _receipt_summary(rr), "waiting": [r["to"] for r in rr if r["stage"] in ("pending", "acked")]}
         if od:
             row["overdue"] = {"late_hours": od["late_hours"], "owed": od["owed"]}
-        rows.append(row)
-    rows.sort(key=lambda r: str(r.get("created") or ""), reverse=True)
-    rows.sort(key=lambda r: -(r.get("overdue") or {}).get("late_hours", -1))
-    return rows[:RECEIPT_MINE_MAX]
+        out.append(row)
+    return out
 
 
 @mcp.tool()
