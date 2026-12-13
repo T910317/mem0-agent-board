@@ -1,0 +1,171 @@
+"""SSH 鑰匙盤點（君子協定，2026-12-13）：純函式，不碰儲存層。
+
+每個 AI 上圓桌後，自己把手上持有的 SSH 鑰匙「公鑰指紋」報上來，並寫這把鑰匙通哪幾台主機、屬於哪個 cluster。
+目的不是發權限（完整 ACL 留到 3.5），而是讓 AI 自己查得到「我手上有哪些鑰匙、通得到哪幾台」，不用跑去問使用者。
+
+安全底線：
+- 只收「指紋」或「公鑰那一行」（.pub 檔），公鑰會在這裡當場算成 SHA256 指紋，公鑰本體與註解一律不存。
+- 任何欄位看起來像私鑰（PEM 標頭、OpenSSH／PuTTY 私鑰格式、很長一段 base64）整筆拒收、什麼都不存，
+  錯誤訊息也不引用使用者給的內容（不會把私鑰抄進回應、紀錄或錯誤）。
+"""
+import base64
+import binascii
+import hashlib
+import re
+
+FP_SHOW = 8            # 顯示用：SHA256: 後面前幾碼（跟 ssh-keygen -lf 印出來的開頭一樣，終端機一眼對得上）
+MAX_KEYS_PER_AGENT = 20
+MAX_HOSTS_PER_KEY = 30
+NOTE_MAX = 80
+
+KEY_ALGOS = ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+             "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-dss")
+ALGO_SHORT = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA",
+              "ecdsa-sha2-nistp256": "ECDSA", "ecdsa-sha2-nistp384": "ECDSA", "ecdsa-sha2-nistp521": "ECDSA",
+              "sk-ssh-ed25519@openssh.com": "ED25519-SK", "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
+ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
+
+# 私鑰的長相：PEM 標頭、OpenSSH 私鑰檔（base64 開頭 openssh-key-v1）、PuTTY 私鑰檔、PKCS#8 等
+_PRIVATE_MARKS = re.compile(
+    r"PRIVATE\s+KEY|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|"
+    r"Private-Lines|Private-MAC|PRIVATE-MAC", re.I)
+_LONG_B64 = re.compile(r"[A-Za-z0-9+/=]{120,}")  # 指紋欄、主機欄、備註欄不該有這麼長的 base64
+SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
+MD5_RE = re.compile(r"MD5:((?:[0-9a-f]{2}:){15}[0-9a-f]{2})(?![0-9a-f:])", re.I)
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 主機名或 IP（不收帳號@、不收路徑）
+CLUSTER_RE = HOST_RE
+_ALGO_TAIL = re.compile(r"\(([A-Z0-9-]{2,12})\)\s*$")
+
+PRIVATE_REFUSED = ("看起來像私鑰，整筆已拒收，什麼都沒有存。請只給公鑰（.pub 檔裡那一行）或 "
+                   "ssh-keygen -lf 印出來的指紋（SHA256:…）；私鑰絕對不要貼到任何地方。")
+
+
+class SshKeyError(ValueError):
+    """給 AI 看的錯誤；訊息一律不含使用者輸入的原文。"""
+
+
+def looks_private(s: str) -> bool:
+    s = s or ""
+    return bool(_PRIVATE_MARKS.search(s))
+
+
+def _guard(*fields: str, allow_long_b64: tuple = ()) -> None:
+    for i, f in enumerate(fields):
+        if looks_private(f) or (i not in allow_long_b64 and _LONG_B64.search(f or "")):
+            raise SshKeyError(PRIVATE_REFUSED)
+
+
+def fp_from_public_key(line: str) -> tuple:
+    """公鑰一行（演算法 base64 [註解]）→ (SHA256:..., 演算法短名)。註解丟掉。格式不對就拒收（不引用原文）。"""
+    parts = (line or "").strip().split()
+    # authorized_keys 那種前面有選項的不收：要乾淨的 .pub 一行
+    if len(parts) < 2 or parts[0] not in KEY_ALGOS:
+        raise SshKeyError("public_key 要是 .pub 檔裡那一行（例如 ssh-ed25519 AAAA… 註解），格式不對；或改給 fingerprint")
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+    except (binascii.Error, ValueError):
+        raise SshKeyError("public_key 的第二段不是合法的 base64，請整行原樣複製 .pub 檔")
+    algo = parts[0].encode()
+    if len(blob) < 4 + len(algo) or int.from_bytes(blob[:4], "big") != len(algo) or blob[4:4 + len(algo)] != algo:
+        raise SshKeyError("public_key 內容跟開頭的演算法對不起來，請整行原樣複製 .pub 檔")
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return fp, ALGO_SHORT.get(parts[0], parts[0])
+
+
+def parse_fingerprint(s: str) -> tuple:
+    """指紋（SHA256:… 或 MD5:aa:bb:…，也可以整行貼 ssh-keygen -lf 的輸出）→ (正規化指紋, 演算法短名或空)。"""
+    s = (s or "").strip()
+    m = SHA256_RE.search(s)
+    if m:
+        fp = "SHA256:" + m.group(1)
+    else:
+        m = MD5_RE.search(s)
+        if not m:
+            raise SshKeyError("fingerprint 要長得像 SHA256:（43 碼）或 MD5:aa:bb:…；用 ssh-keygen -lf 你的鑰匙.pub 可以印出來")
+        fp = "MD5:" + m.group(1).lower()
+    tail = _ALGO_TAIL.search(s)
+    algo = tail.group(1) if tail and tail.group(1) in ALGO_WORDS else ""
+    return fp, algo
+
+
+def split_hosts(s: str) -> list:
+    out = []
+    for h in re.split(r"[\s,，、;；]+", (s or "").strip()):
+        if not h:
+            continue
+        if not HOST_RE.match(h):
+            raise SshKeyError("hosts 只能寫主機名或 IP（英數與 . _ -，每個 63 字內，用逗號或空白隔開），不要寫帳號@或路徑")
+        hl = h.lower()
+        if hl not in out:
+            out.append(hl)
+    if len(out) > MAX_HOSTS_PER_KEY:
+        raise SshKeyError(f"一把鑰匙最多寫 {MAX_HOSTS_PER_KEY} 台主機；整個 cluster 請用 cluster 欄位")
+    return out
+
+
+def clean_cluster(s: str) -> str:
+    s = (s or "").strip()
+    if s and not CLUSTER_RE.match(s):
+        raise SshKeyError("cluster 只能是英數與 . _ -（63 字內），例如 pve-main")
+    return s.lower()
+
+
+def clean_note(s: str) -> str:
+    s = " ".join((s or "").split())
+    if len(s) > NOTE_MAX:
+        raise SshKeyError(f"note 最多 {NOTE_MAX} 字（例如：995 上的 ~/.ssh/id_ed25519）")
+    return s
+
+
+def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "") -> dict:
+    """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
+    _guard(fingerprint, public_key, hosts, cluster, note, allow_long_b64=(1,))
+    if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
+        raise SshKeyError("fingerprint 和 public_key 二選一給一個（只給公開的那部分）")
+    if (public_key or "").strip():
+        if "\n" in public_key.strip():
+            raise SshKeyError("public_key 一次只給一行（一把鑰匙）")
+        fp, algo = fp_from_public_key(public_key)
+    else:
+        fp, algo = parse_fingerprint(fingerprint)
+    hs, cl = split_hosts(hosts), clean_cluster(cluster)
+    if not hs and not cl:
+        raise SshKeyError("請寫這把鑰匙通哪幾台（hosts）或哪個 cluster（cluster），不然盤點沒有意義")
+    return {"fp": fp, "algo": algo, "hosts": hs, "cluster": cl, "note": clean_note(note)}
+
+
+def short(fp: str) -> str:
+    """顯示用前綴：SHA256:abcdefgh／MD5:aa:bb:cc:dd。"""
+    if fp.startswith("SHA256:"):
+        return fp[:7 + FP_SHOW]
+    if fp.startswith("MD5:"):
+        return fp[:4 + 11]
+    return fp[:FP_SHOW]
+
+
+def clusters_of(entries: list) -> dict:
+    """所有人報的合起來：cluster 名 → 已知主機（排序）。cluster 由 AI 上報時自己寫（使用者 12/13 選 A）。"""
+    out: dict = {}
+    for e in entries:
+        c = e.get("cluster") or ""
+        if c:
+            out.setdefault(c, set()).update(e.get("hosts") or [])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def reach(entries: list, clusters: dict) -> dict:
+    """某身分的鑰匙清單 → {"hosts": 直接寫的主機, "clusters": {名: 成員}, "all": 全部通得到的主機}。
+    只要通得到 cluster 裡任一台，就算整個 cluster 都回得去（使用者的實際用法）。"""
+    direct, cl = set(), {}
+    for e in entries:
+        direct.update(e.get("hosts") or [])
+        c = e.get("cluster") or ""
+        if c:
+            cl[c] = clusters.get(c, [])
+    for c, members in clusters.items():  # 直接通的主機剛好屬於某個 cluster：整個 cluster 都算
+        if c not in cl and direct.intersection(members):
+            cl[c] = members
+    allh = set(direct)
+    for members in cl.values():
+        allh.update(members)
+    return {"hosts": sorted(direct), "clusters": {k: cl[k] for k in sorted(cl)}, "all": sorted(allh)}

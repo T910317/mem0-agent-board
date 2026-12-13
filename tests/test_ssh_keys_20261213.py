@@ -1,0 +1,197 @@
+"""SSH 鑰匙盤點（君子協定，2026-12-13）：
+- AI 報指紋或公鑰那一行；公鑰當場算成 SHA256 指紋，公鑰本體與註解不存
+- 看起來像私鑰的一律拒收、什麼都不存、錯誤訊息不引用原文
+- 通得到 cluster 任一台就算整個 cluster；cluster 成員由大家報的 hosts 合起來
+- 公告欄資料只給指紋前綴；左側名單旁邊顯示通得到哪幾台
+"""
+import asyncio
+import base64
+import datetime as dt
+import hashlib
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+
+import server
+import ssh_keys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# 測試用假公鑰（隨機 32 位元組，不是任何真的鑰匙）
+_RAW = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
+PUB = "ssh-ed25519 " + base64.b64encode(_RAW).decode() + " astra@995-secret-hostname"
+FP = "SHA256:" + base64.b64encode(hashlib.sha256(_RAW).digest()).decode().rstrip("=")
+FP2 = "SHA256:" + "A" * 43
+FAKE_PRIV = ("-----BEGIN OPENSSH PRIVATE KEY-----\n"
+             "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+             "-----END OPENSSH PRIVATE KEY-----")
+
+
+@pytest.fixture
+def db(monkeypatch):
+    rows = []
+
+    def add(uid, agent_id, text, md):
+        r = {"id": str(uuid.uuid4()), "user_id": uid, "agent_id": agent_id, "memory": text, "metadata": dict(md),
+             "created_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+        rows.append(r)
+        return r
+
+    def update(mid, text, md):
+        for r in rows:
+            if r["id"] == mid:
+                r["memory"], r["metadata"] = text, dict(md)
+
+    def delete(mid):
+        rows[:] = [r for r in rows if r["id"] != mid]
+
+    monkeypatch.setattr(server, "_list_all", lambda *a, **k: [{**r, "metadata": dict(r["metadata"])} for r in rows])
+    monkeypatch.setattr(server, "_st_add", add)
+    monkeypatch.setattr(server, "_st_update", update)
+    monkeypatch.setattr(server, "_st_delete", delete)
+    yield rows
+
+
+def _as(who, fn, *a, **k):
+    tok = server.current_agent.set(who)
+    try:
+        return fn(*a, **k)
+    finally:
+        server.current_agent.reset(tok)
+
+
+def test_public_key_becomes_fingerprint_and_body_not_stored(db):
+    out = _as("codex", server.ssh_key_report, public_key=PUB, hosts="r740", cluster="PVE-Main", note="995 的 id_ed25519",
+              session="astra")
+    assert out["action"] == "added" and out["fingerprint"] == FP and out["short"] == FP[:15]
+    dump = json.dumps(db, ensure_ascii=False)
+    assert base64.b64encode(_RAW).decode() not in dump and "995-secret-hostname" not in dump  # 公鑰本體、註解都沒存
+    md = db[0]["metadata"]
+    assert md["type"] == "sshkey" and md["agent"] == "codex" and md["algo"] == "ED25519" and md["cluster"] == "pve-main"
+    assert md["reported_by"] == "codex:astra" and db[0]["user_id"] == server.OPS_UID
+    # 同一把再報＝更新，不會多一筆
+    again = _as("codex", server.ssh_key_report, fingerprint=f"256 {FP} x@y (ED25519)", hosts="r740, pve2")
+    assert again["action"] == "updated" and len(db) == 1 and db[0]["metadata"]["hosts"] == "r740,pve2"
+
+
+@pytest.mark.parametrize("field", ["fingerprint", "public_key", "hosts", "note", "cluster"])
+@pytest.mark.parametrize("secret", [
+    FAKE_PRIV,
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n-----END RSA PRIVATE KEY-----",
+    "PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAAAA",
+    "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ",
+])
+def test_private_key_refused_nothing_stored_not_echoed(db, field, secret):
+    args = {"fingerprint": FP, "hosts": "r740"}
+    args[field] = secret
+    if field == "public_key":
+        args.pop("fingerprint")
+    with pytest.raises(ValueError) as e:
+        _as("codex", server.ssh_key_report, **args)
+    msg = str(e.value)
+    assert "私鑰" in msg and db == []
+    for piece in ("b3BlbnNzaC1rZXktdjE", "MIIEow", "Private-Lines", "BEGIN"):
+        assert piece not in msg
+
+
+def test_long_base64_in_other_fields_refused(db):
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="A" * 130)
+    assert db == []
+
+
+@pytest.mark.parametrize("bad", [
+    dict(),                                              # 什麼都沒給
+    dict(fingerprint=FP, public_key=PUB, hosts="a"),     # 兩個都給
+    dict(fingerprint="SHA256:short", hosts="a"),
+    dict(fingerprint=FP),                                # 沒寫通哪台
+    dict(fingerprint=FP, hosts="root@r740"),             # 不收帳號@
+    dict(fingerprint=FP, hosts="../etc"),
+    dict(fingerprint=FP, cluster="a b"),
+    dict(public_key="ssh-ed25519 notbase64!!", hosts="a"),
+    dict(public_key="ssh-rsa " + base64.b64encode(_RAW).decode(), hosts="a"),  # 演算法對不上內容
+    dict(public_key=PUB + "\n" + PUB, hosts="a"),
+    dict(fingerprint=FP, hosts="a", note="x" * 81),
+])
+def test_validation(db, bad):
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, **bad)
+    assert db == []
+
+
+def test_cluster_reach_and_host_lookup(db):
+    # Astra 只報通 pve1、屬於 pve-main；Claude 報 pve-main 裡還有 r740
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve1", cluster="pve-main")
+    _as("claude", server.ssh_key_report, fingerprint=FP2, hosts="r740,pve1", cluster="pve-main")
+    mine = _as("codex", server.ssh_key_list, agent="me")
+    assert mine["agent"] == "codex" and "r740" in mine["reach"]["all"] and mine["reach"]["hosts"] == ["pve1"]
+    who = _as("codex", server.ssh_key_list, host="R740")
+    assert who["clusters"] == ["pve-main"]
+    got = {w["agent"]: w for w in who["who_can_reach"]}
+    assert got["codex"]["via_clusters"] == ["pve-main"] and got["codex"]["direct_keys"] == []
+    assert got["claude"]["direct_keys"] == [FP2[:15]]
+    nobody = _as("codex", server.ssh_key_list, host="nas")
+    assert nobody["who_can_reach"] == [] and "沒有任何 AI" in nobody["hint"]
+    summary = _as("codex", server.ssh_key_list)
+    assert summary["clusters"] == {"pve-main": ["pve1", "r740"]} and summary["agents"]["codex"]["keys"] == 1
+    empty = _as("codex", server.ssh_key_list, agent="hermes")
+    assert empty["keys"] == [] and "還沒上報" in empty["hint"]
+
+
+def test_host_without_cluster_tag_still_pulls_in_cluster():
+    """直接通的主機剛好在某 cluster 裡（別人報的），也算回得去整個 cluster。"""
+    ents = [{"hosts": ["pve1"], "cluster": ""}]
+    r = ssh_keys.reach(ents, {"pve-main": ["pve1", "r740"]})
+    assert r["all"] == ["pve1", "r740"] and list(r["clusters"]) == ["pve-main"]
+
+
+def test_remove_only_own(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve1")
+    with pytest.raises(ValueError):
+        _as("claude", server.ssh_key_remove, FP[:15])  # 不是自己的
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_remove, "SHA256:")  # 太短
+    out = _as("codex", server.ssh_key_remove, FP[:15])
+    assert out["removed"] == FP[:15] and db == [] and out["mine"]["keys"] == []
+
+
+def test_per_agent_cap(db, monkeypatch):
+    monkeypatch.setattr(ssh_keys, "MAX_KEYS_PER_AGENT", 2)
+    _as("codex", server.ssh_key_report, fingerprint="SHA256:" + "B" * 43, hosts="a")
+    _as("codex", server.ssh_key_report, fingerprint="SHA256:" + "C" * 43, hosts="a")
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint="SHA256:" + "D" * 43, hosts="a")
+    _as("codex", server.ssh_key_report, fingerprint="SHA256:" + "B" * 43, hosts="b")  # 更新舊的不受上限影響
+
+
+def test_board_feed_only_prefix_and_not_in_memory_page(db, monkeypatch):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve1", cluster="pve-main", note="<img src=x>")
+    feed = server._feed(50)
+    k = feed["ssh_keys"]["codex"]
+    assert k["keys"][0]["short"] == FP[:15] and FP not in json.dumps(feed["ssh_keys"])
+    assert k["reach"] == ["pve1"] and k["clusters"] == {"pve-main": ["pve1"]}
+    assert "sshkey" in server.OPS_TYPES
+
+
+def test_board_html_renders_keys_with_textcontent():
+    html = (ROOT / "ui" / "board.html").read_text(encoding="utf-8")
+    assert "function keyOf(" in html and "el('small','kh',keyLine(kk))" in html and 'id="avKeys"' in html
+    seg = html[html.index("function keyOf("):html.index("// claude:串名")]
+    assert "innerHTML" not in seg
+
+
+def test_tool_call_end_to_end_does_not_echo_private_key(db):
+    """走 MCP 的 tools/call：私鑰被拒時，回給呼叫端的錯誤也不含私鑰內容。"""
+    from mcp import types
+    handler = server.mcp._mcp_server.request_handlers[types.CallToolRequest]
+    req = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(
+        name="ssh_key_report", arguments={"public_key": FAKE_PRIV, "hosts": "r740"}))
+    tok = server.current_agent.set("codex")
+    try:
+        out = asyncio.run(handler(req))
+    finally:
+        server.current_agent.reset(tok)
+    dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
+    assert out.root.isError and "私鑰" in dump and "b3BlbnNzaC1rZXktdjE" not in dump and db == []

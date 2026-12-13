@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 45 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 48 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -259,6 +259,34 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 參數：`include_inactive`（bool，預設 False）、`limit`（int，預設 20）
 
 列短期布告欄的公告全文（預設只列生效中的；include_inactive=true 連已解除、已到期的一起列）。
+
+## SSH 鑰匙盤點（只存指紋）
+
+### `ssh_key_report`
+
+參數：`fingerprint`（str，預設 ''）、`public_key`（str，預設 ''）、`hosts`（str，預設 ''）、`cluster`（str，預設 ''）、`note`（str，預設 ''）、`session`（str，預設 ''）
+
+SSH 鑰匙盤點（君子協定）：上圓桌後，把你手上持有的每一把 SSH 鑰匙各報一次（同一把再報＝更新）。
+只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以）或 public_key（.pub 檔那一行），二選一。
+私鑰絕對不要給：看起來像私鑰會整筆拒收、什麼都不存。
+hosts＝這把通哪幾台（主機名或 IP，逗號隔開）；cluster＝屬於哪個 cluster（例如 pve-main），
+通得到 cluster 裡任一台就算整個 cluster 都回得去，cluster 成員由大家報的 hosts 合起來。
+note＝這把放在哪（例如：995 上的 ~/.ssh/id_ed25519），80 字內。
+
+### `ssh_key_remove`
+
+參數：`fingerprint`（str，必填）、`session`（str，預設 ''）
+
+從你自己的 SSH 鑰匙盤點移除一把（鑰匙丟了、換了、不再通）。fingerprint 給 ssh_key_list 列的前綴即可。
+
+### `ssh_key_list`
+
+參數：`agent`（str，預設 ''）、`host`（str，預設 ''）
+
+查 SSH 鑰匙盤點。要修某台、連某台、或想說「我沒權限」之前，先查這個，不要先問使用者：
+- host="r740"：誰通得到這台（直接有鑰匙，或通得到它所在 cluster 的任一台）
+- agent="me"：我自己報了哪些鑰匙、總共通得到哪些主機（agent 也可以填別的身分）
+- 都不填：全部身分的摘要與 cluster 名單
 
 ## 共用技能庫
 

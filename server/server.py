@@ -31,6 +31,7 @@ import urllib.parse
 import anyio
 import httpx
 import diagnostics as _diag
+import ssh_keys as _sshk
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -70,7 +71,7 @@ RT_COMMIT = (os.environ.get("RT_COMMIT") or "unknown").strip()[:40]
 
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
 OPS_UID = "roundtable-ops"  # 交流層：留言、認領
-OPS_TYPES = ("message", "claim", "ticket", "bulletin")  # bulletin＝短期布告欄的公告
+OPS_TYPES = ("message", "claim", "ticket", "bulletin", "sshkey")  # bulletin＝短期布告欄的公告；sshkey＝SSH 鑰匙盤點（只存指紋）
 TYPES_ADD = ("decision", "note")
 STAGES = ("planning", "implementing", "verifying", "done")
 TZ_HOURS = float(os.environ.get("TZ_OFFSET_HOURS", "8"))  # 所有顯示的時間都用這個時區（相對 UTC 幾小時）
@@ -2357,6 +2358,161 @@ def bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
     return _bulletin_list(include_inactive, limit)
 
 
+
+# ── SSH 鑰匙盤點（君子協定，2026-12-13）──
+# 每個 AI 上圓桌後自己報：手上有哪幾把 SSH 鑰匙（只報指紋或公鑰那一行，公鑰當場算成指紋、不存本體）、
+# 每把通哪幾台、屬於哪個 cluster。公告欄左側名單每個 AI 旁邊顯示通得到哪幾台＋指紋前 8 碼。
+# 這不是權限控管（ACL 留到 3.5）：報錯只會顯示錯，不會多開任何門。私鑰一律拒收（見 ssh_keys.py）。
+# 存法：交流層一筆 type=sshkey 的記憶＝一個身分的一把鑰匙；同身分同指紋再報就是更新。
+
+def _sshkey_rows(items: list | None = None) -> list:
+    return [m for m in (items if items is not None else _list_all()) if (m.get("metadata") or {}).get("type") == "sshkey"]
+
+
+def _sshkey_entry(m: dict) -> dict:
+    md = m.get("metadata") or {}
+    return {"id": m.get("id"), "agent": md.get("agent") or "?", "fingerprint": md.get("fingerprint") or "",
+            "short": _sshk.short(md.get("fingerprint") or ""), "algo": md.get("algo") or "",
+            "hosts": [h for h in str(md.get("hosts") or "").split(",") if h], "cluster": md.get("cluster") or "",
+            "note": md.get("note") or "", "reported_by": md.get("reported_by") or "",
+            "reported_at": md.get("reported_at") or m.get("updated_at") or m.get("created_at")}
+
+
+def _sshkey_view(items: list | None = None) -> tuple:
+    """(身分 → 鑰匙清單, cluster → 成員)。"""
+    ents = [_sshkey_entry(m) for m in _sshkey_rows(items)]
+    by: dict = {}
+    for e in ents:
+        by.setdefault(e["agent"], []).append(e)
+    for v in by.values():
+        v.sort(key=lambda e: str(e["reported_at"] or ""), reverse=True)
+    return by, _sshk.clusters_of(ents)
+
+
+def _sshkey_public(e: dict) -> dict:
+    return {k: e[k] for k in ("fingerprint", "short", "algo", "hosts", "cluster", "note", "reported_by", "reported_at")}
+
+
+def _sshkey_report(actor: str, fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "",
+                   note: str = "") -> dict:
+    base = _canon(_sub(actor)[0])
+    k = _sshk.normalize(fingerprint, public_key, hosts, cluster, note)  # 私鑰在這裡就被擋掉，什麼都不存
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    md = {"type": "sshkey", "project": "general", "agent": base, "fingerprint": k["fp"], "algo": k["algo"],
+          "hosts": ",".join(k["hosts"]), "cluster": k["cluster"], "note": k["note"], "reported_by": actor,
+          "reported_at": now}
+    where = "、".join(k["hosts"]) + (f"（cluster {k['cluster']}）" if k["cluster"] else "")
+    text = f"[SSH 鑰匙] {base} 持有 {_sshk.short(k['fp'])}… 通 {where or '?'}"
+    with _write_lock:
+        mine = [m for m in _sshkey_rows() if (m.get("metadata") or {}).get("agent") == base]
+        same = [m for m in mine if (m.get("metadata") or {}).get("fingerprint") == k["fp"]]
+        if same:
+            _st_update(same[0]["id"], text, md)
+            for extra in same[1:]:  # 萬一有重複（兩個程序同時報），留一筆就好
+                _st_delete(extra["id"])
+            action = "updated"
+        else:
+            if len(mine) >= _sshk.MAX_KEYS_PER_AGENT:
+                raise ValueError(f"一個身分最多盤點 {_sshk.MAX_KEYS_PER_AGENT} 把鑰匙；不用的請先 ssh_key_remove")
+            _st_add(OPS_UID, base, text, md)
+            action = "added"
+    return {"action": action, "fingerprint": k["fp"], "short": _sshk.short(k["fp"]),
+            "mine": _sshkey_list(agent=base)}
+
+
+def _sshkey_remove(actor: str, fingerprint: str) -> dict:
+    base = _canon(_sub(actor)[0])
+    _sshk._guard(fingerprint)
+    key = (fingerprint or "").strip()
+    if len(key) < 7 + 6:
+        raise ValueError("fingerprint 至少給到 SHA256: 後面 6 碼（ssh_key_list 列出來的前綴就可以）")
+    with _write_lock:
+        hits = [m for m in _sshkey_rows() if (m.get("metadata") or {}).get("agent") == base
+                and str((m.get("metadata") or {}).get("fingerprint") or "").startswith(key)]
+        if not hits:
+            raise ValueError("你的盤點裡沒有這把（只能移除自己身分報的；用 ssh_key_list 看自己的）")
+        if len({(m.get("metadata") or {}).get("fingerprint") for m in hits}) > 1:
+            raise ValueError("這個前綴對到好幾把，請多給幾碼")
+        for m in hits:
+            _st_delete(m["id"])
+    return {"removed": _sshk.short(hits[0]["metadata"]["fingerprint"]), "mine": _sshkey_list(agent=base)}
+
+
+def _sshkey_list(agent: str = "", host: str = "") -> dict:
+    by, clusters = _sshkey_view()
+    host = (host or "").strip().lower()
+    if host:
+        if not _sshk.HOST_RE.match(host):
+            raise ValueError("host 只能寫主機名或 IP")
+        who = []
+        for a, ents in sorted(by.items()):
+            r = _sshk.reach(ents, clusters)
+            if host in r["all"]:
+                via = [e["short"] for e in ents if host in e["hosts"]]
+                via_cl = [c for c, mem in r["clusters"].items() if host in mem]
+                who.append({"agent": a, "direct_keys": via, "via_clusters": via_cl})
+        in_cl = [c for c, mem in clusters.items() if host in mem]
+        return {"host": host, "clusters": in_cl, "who_can_reach": who,
+                "hint": "via_clusters＝通得到這個 cluster 的任一台，就能從那台跳回這台。" if who else
+                        "沒有任何 AI 報過通得到這台；真的需要再問使用者。"}
+    agent = (agent or "").strip()
+    if agent:
+        a = _canon(_sub(agent)[0])
+        ents = by.get(a, [])
+        return {"agent": a, "keys": [_sshkey_public(e) for e in ents], "reach": _sshk.reach(ents, clusters),
+                **({} if ents else {"hint": "這個身分還沒上報任何鑰匙。上圓桌後請用 ssh_key_report 報自己手上的每一把。"})}
+    return {"agents": {a: {"keys": len(ents), "reach": _sshk.reach(ents, clusters)["all"]} for a, ents in sorted(by.items())},
+            "clusters": clusters}
+
+
+def _sshkey_board(items: list) -> dict:
+    """公告欄左側名單用：身分 → {keys:[{short, algo, hosts, cluster, note, at}], reach:[...], clusters:{}}。只給前綴。"""
+    try:
+        by, clusters = _sshkey_view(items)
+        out = {}
+        for a, ents in by.items():
+            r = _sshk.reach(ents, clusters)
+            out[a] = {"keys": [{"short": e["short"], "algo": e["algo"], "hosts": e["hosts"], "cluster": e["cluster"],
+                                "note": e["note"], "at": e["reported_at"]} for e in ents],
+                      "reach": r["all"], "clusters": r["clusters"]}
+        return out
+    except Exception as e:  # 盤點資料有怪東西：名單照常畫，只是不顯示鑰匙
+        print(f"[SSH 盤點] 整理失敗，這次不顯示：{type(e).__name__}", flush=True)
+        return {}
+
+
+@mcp.tool()
+def ssh_key_report(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "",
+                   session: str = "") -> dict:
+    """SSH 鑰匙盤點（君子協定）：上圓桌後，把你手上持有的每一把 SSH 鑰匙各報一次（同一把再報＝更新）。
+    只給公開的部分：fingerprint（ssh-keygen -lf 鑰匙.pub 印出來的 SHA256:…，整行貼也可以）或 public_key（.pub 檔那一行），二選一。
+    私鑰絕對不要給：看起來像私鑰會整筆拒收、什麼都不存。
+    hosts＝這把通哪幾台（主機名或 IP，逗號隔開）；cluster＝屬於哪個 cluster（例如 pve-main），
+    通得到 cluster 裡任一台就算整個 cluster 都回得去，cluster 成員由大家報的 hosts 合起來。
+    note＝這把放在哪（例如：995 上的 ~/.ssh/id_ed25519），80 字內。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    return _sshkey_report(f"{me}:{label}" if label else me, fingerprint, public_key, hosts, cluster, note)
+
+
+@mcp.tool()
+def ssh_key_remove(fingerprint: str, session: str = "") -> dict:
+    """從你自己的 SSH 鑰匙盤點移除一把（鑰匙丟了、換了、不再通）。fingerprint 給 ssh_key_list 列的前綴即可。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    return _sshkey_remove(f"{me}:{label}" if label else me, fingerprint)
+
+
+@mcp.tool()
+def ssh_key_list(agent: str = "", host: str = "") -> dict:
+    """查 SSH 鑰匙盤點。要修某台、連某台、或想說「我沒權限」之前，先查這個，不要先問使用者：
+    - host="r740"：誰通得到這台（直接有鑰匙，或通得到它所在 cluster 的任一台）
+    - agent="me"：我自己報了哪些鑰匙、總共通得到哪些主機（agent 也可以填別的身分）
+    - 都不填：全部身分的摘要與 cluster 名單"""
+    if (agent or "").strip().lower() == "me":
+        agent = _canon(_sub(current_agent.get())[0])
+    return _sshkey_list(agent, host)
+
 async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅。
     - 只加一個文字區塊在最前面，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
@@ -4327,7 +4483,7 @@ def _feed(limit: int, multi: bool = False) -> dict:
             "recipients": sorted(_recipients() - {"user"}), "statuses": statuses, "research": research,
             "sessions": _session_names(),
             "aliases": {n: _canon(n) for s in ALIAS_SETS for n in s if _canon(n) != n},
-            **({"multi_to": True} if multi else {}), "avatars": _avatars()}
+            **({"multi_to": True} if multi else {}), "avatars": _avatars(), "ssh_keys": _sshkey_board(items)}
 
 
 STAGE_LABEL = {"planning": "規劃", "implementing": "進行中", "verifying": "驗證", "done": "完成"}
@@ -4970,7 +5126,7 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     for m in items:
         md = m.get("metadata") or {}
         t = md.get("type") or "note"
-        if t in ("ticket", "bulletin"):  # 審查單在白板看、短期公告在布告欄看，不算記憶
+        if t in ("ticket", "bulletin", "sshkey"):  # 審查單在白板看、短期公告在布告欄看、鑰匙盤點在左側名單看，不算記憶
             continue
         if t not in TYPE_LABEL:
             t = "note"
