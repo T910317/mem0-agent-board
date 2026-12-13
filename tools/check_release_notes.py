@@ -46,7 +46,7 @@ def ver(v):
 def main():
     base = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
     # 要單獨一行才算（說明文字、PR 模板裡提到這個標記不會被當成略過）
-    skip = bool(re.search(r"^[ \t]*\[(不用更新紀錄|skip changelog)\][ \t]*$", os.environ.get("PR_BODY", ""), re.I | re.M))
+    skip = bool(re.search(r"^[ \t]*\[(不用更新紀錄|skip changelog)\][ \t\r]*$", os.environ.get("PR_BODY", ""), re.I | re.M))
     changed = [f for f in git("diff", "--name-only", base + "...HEAD").split("\n") if f]
     errors = []
 
