@@ -306,8 +306,11 @@ class Mem0Store(Store):
                 raise
             err = exc
         else:
-            led.commit(key, row.get("id"))
-            return row, True
+            if row.get("id"):
+                led.commit(key, row.get("id"))
+                return row, True
+            # Mem0 回 2xx 卻沒給編號：不能當成功記帳（記了就是 None，這個號從此不能用），改走「再查一次」
+            err = RuntimeError("Mem0 回應裡沒有新筆記的編號")
         # 回覆丟了但可能已存：再查一次，查到就記下來回原 ID；查不到就讓帳本停在 pending，不准別人馬上重寫。
         try:
             found = self._op_find(uid, agent_id, key, text)
@@ -507,6 +510,32 @@ class PgStore(Store):
             c.execute("INSERT INTO rt_history (memory_id, event, new_memory, new_metadata, actor) VALUES (%s, 'ADD', %s, %s::jsonb, %s)",
                       (mid, text, _jd(md), self._who()))
         return _row(r)
+
+    # ---- 同一次新增的重送防重（operation_id）----
+    OP_KEY, OP_FP = "rt_op_key", "rt_op_fp"
+
+    def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
+        """回 (那一列, 這次是否新建)。同號同內容只存一筆；同號不同內容拒絕。
+        用 Postgres 交易鎖（pg_advisory_xact_lock）把「查有沒有、沒有才寫」包成一步，兩個重送同時到也只會寫一筆。"""
+        key = hashlib.sha256(f"{uid}\x1f{agent_id}\x1f{operation_id}".encode()).hexdigest()
+        md = {**(metadata or {}), self.OP_KEY: key, self.OP_FP: fingerprint}
+        vec = self._vec(text)  # 先算向量，不在持鎖時打 embedding
+        with self._connect() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            old = c.execute(f"SELECT {_COLS} FROM rt_memories WHERE user_id = %s AND metadata->>%s = %s"
+                            " ORDER BY created_at, id LIMIT 1", (uid, self.OP_KEY, key)).fetchone()
+            if old:
+                row = _row(old)
+                if (row.get("metadata") or {}).get(self.OP_FP) != fingerprint:
+                    raise ValueError("operation_id 已用於另一項新增操作")
+                return row, False
+            mid = str(uuid.uuid4())
+            r = c.execute(f"INSERT INTO rt_memories (id, user_id, agent_id, memory, metadata, embedding)"
+                          f" VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector) RETURNING {_COLS}",
+                          (mid, uid, agent_id, text, _jd(md), vec)).fetchone()
+            c.execute("INSERT INTO rt_history (memory_id, event, new_memory, new_metadata, actor) VALUES (%s, 'ADD', %s, %s::jsonb, %s)",
+                      (mid, text, _jd(md), self._who()))
+        return _row(r), True
 
     def get(self, memory_id: str):
         if not _is_uuid(memory_id):
