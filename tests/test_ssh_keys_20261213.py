@@ -471,3 +471,15 @@ def test_reach_long_chain_fast():
     t = time.perf_counter()
     r = ssh_keys.reach([{"hosts": ["h600"], "cluster": ""}], clusters)
     assert len(r["all"]) == 601 and time.perf_counter() - t < 0.2
+
+
+def test_named_mixed_case_machines_ok(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP,
+        hosts="HP-ProLiant-DL380-Gen10, dc1-RACK07-U22-node3, AzureVM-ProdWeb01-EastAsia, Pi4B-8GB-HomeAssistant",
+        cluster="Prod-K8s-ApNortheast1", note="~/.ssh/AzureDevOps_ProdDeployKey01")
+    assert len(db) == 1
+
+
+def test_remove_accepts_whole_keygen_line(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740")
+    assert _as("codex", server.ssh_key_remove, f"256 {FP} me@x (ED25519)")["removed"] == FP[:15] and db == []

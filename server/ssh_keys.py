@@ -77,6 +77,30 @@ def _pathish(chunk: str) -> bool:
     return "/" in chunk and any(_PATH_PART.match(p) for p in re.split(r"[/_-]", chunk))
 
 
+_WORDLIKE = re.compile(r"[A-Z]?[a-z]{3,}|[A-Z]{2,}(?![a-z])")
+
+
+def _name_seg(x: str) -> bool:
+    """一段像取名的：字母後面接編號（ProLiant、DL380、node3、RACK07、8GB），大小寫最多切換 3 次。"""
+    if not re.fullmatch(r"[A-Za-z]+\d*|\d+[A-Za-z]{0,2}", x):
+        return False
+    k = [c.isupper() for c in x if c.isalpha()]
+    return sum(1 for a, b in zip(k, k[1:]) if a != b) <= 3
+
+
+def _wordy(w: str) -> bool:
+    """看起來是人取的名字，不當亂碼：
+    - 用 - 或 _ 分成 3 段以上、每段 1～10 碼、長短不一（HP-ProLiant-DL380-Gen10、dc1-RACK07-U22-node3）；
+      隨機 base64url 幾乎不會剛好長這樣；
+    - 或一半以上的英數是像單字的片段（AzureDevOps_ProdDeployKey01）。"""
+    segs = [x for x in re.split(r"[-_]", w) if x]
+    body = [len(x) for x in segs[:-1]]  # 最後一段不算（等長切塊的最後一段常常比較短）
+    if len(segs) >= 3 and all(len(x) <= 10 and _name_seg(x) for x in segs) and max(body) - min(body) >= 2:
+        return True
+    alnum = sum(c.isalnum() for c in w)
+    return alnum > 0 and sum(len(m) for m in _WORDLIKE.findall(w)) * 2 >= alnum
+
+
 def _looks_random(run: str) -> bool:
     pieces = _PIECE.findall(run)
     joined = "".join(pieces)
@@ -85,7 +109,7 @@ def _looks_random(run: str) -> bool:
         return True
     words = _WORD.findall(run)
     chunks_all = [c for c in _CHUNK.findall(run) if not _pathish(c)]
-    if any(len(w) >= WORD_MIN and _mixed_switchy(w) for w in words + chunks_all):
+    if any(len(w) >= WORD_MIN and _mixed_switchy(w) and not _wordy(w) for w in words + chunks_all):
         return True
     chunks = _CHUNK.findall(run)  # 切塊看「段」：只按空白和 : , . 切（base64 自己的 + / - _ 算在段裡）
     if len(joined) >= RUN_MIN and len(chunks) >= 2:
@@ -191,7 +215,7 @@ def parse_fingerprint(s: str) -> tuple:
     m = SHA256_RE.search(re.sub(r"(?i)\bsha256:", "SHA256:", s))
     if not m:
         raise SshKeyError("fingerprint 要長得像 SHA256:（後面 43 碼）；用 ssh-keygen -lf 你的鑰匙.pub 可以印出來"
-                          "（舊的 MD5 格式不收，請改用 SHA256）")
+                          "（舊的 MD5 格式不收，也不要寫進 note；請改用 SHA256：ssh-keygen -lf -E sha256）")
     fp = "SHA256:" + m.group(1)
     tail = _ALGO_TAIL.search(s)
     algo = tail.group(1) if tail and tail.group(1) in ALGO_WORDS else ""
@@ -289,8 +313,11 @@ def short(fp: str) -> str:
 
 
 def norm_fp_prefix(s: str) -> str:
-    """移除用的前綴：SHA256: 大小寫不拘（後面的 base64 大小寫有分）。"""
+    """移除用的前綴：SHA256: 大小寫不拘（後面的 base64 大小寫有分）；整行貼 ssh-keygen -lf 的輸出也認。"""
     s = (s or "").strip()
+    m = re.search(r"(?i)sha256:([A-Za-z0-9+/]{6,43})", s)
+    if m:
+        return "SHA256:" + m.group(1)
     if s[:7].lower() == "sha256:":
         return "SHA256:" + s[7:]
     return "SHA256:" + s if s and ":" not in s else s  # 公告欄上看到的 8 碼（沒帶 SHA256:）也認
