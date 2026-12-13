@@ -94,3 +94,34 @@ def test_feed_hides_old_claims(db):
     _row(db, "claim", "pk", hours_ago=2, target="new")
     f = server._feed(20)
     assert [c["target"] for c in f["claims"]] == ["new"] and f["claims_hidden"] == 1
+
+
+def test_block_mode_gates(db, monkeypatch):
+    """NUDGE=block：進度卡沒有就不給寄進度；拿牌子當簽收、堆太多不給掛；沒掛牌仍只提醒。"""
+    monkeypatch.setattr(server, "NUDGE_BLOCK", True)
+    with pytest.raises(ValueError, match="直接擋"):
+        server._nudge_gate_send("pk", "完成了")
+    server._nudge_gate_send("pk", "想問一件事")  # 不像進度回報：不擋
+    _row(db, "status", "pk", hours_ago=1)
+    server._nudge_gate_send("pk", "完成了")  # 有新鮮進度卡：放行（沒掛牌不擋）
+    with pytest.raises(ValueError, match="message_ack"):
+        server._nudge_gate_claim("hermes", "pk", "t9", "已讀 PK-1")
+    for i in range(3):
+        _row(db, "claim", "pk", agent="hermes", target=f"t{i}")
+    with pytest.raises(ValueError, match="3 張"):
+        server._nudge_gate_claim("hermes", "pk", "t9", "改設定")
+    server._nudge_gate_claim("hermes", "pk", "t0", "改設定")  # 續期自己同一張：放行
+
+
+def test_block_mode_off_by_default(db):
+    assert server.NUDGE_BLOCK is False
+    server._nudge_gate_send("pk", "完成了")
+    server._nudge_gate_claim("hermes", "pk", "t9", "已讀")
+
+
+def test_tool_descriptions_are_static():
+    """提醒只出現在工具回應，工具說明不隨資料變動（不破壞提示快取前綴）。"""
+    import asyncio
+    a = asyncio.run(server.mcp.list_tools())
+    b = asyncio.run(server.mcp.list_tools())
+    assert [(t.name, t.description) for t in a] == [(t.name, t.description) for t in b]

@@ -800,9 +800,12 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
     return out
 
 
-# ---- 告示牌／進度卡軟提醒（不擋，只在回應多一個 nudge 欄位）----
+# ---- 告示牌／進度卡提醒（預設不擋，只在回應多一個 nudge 欄位；NUDGE=block 改成直接擋）----
 # 告示牌（claim）是開工鎖、進度卡是給別人查進度的地方；實查發現常被跳過，進度只寫在訊息裡，別人只好翻訊息。
-NUDGE_ON = os.environ.get("NUDGE", "1") != "0"
+# 提醒只放在工具回應（對話尾端），不改工具說明或任何固定前綴，所以不會讓提示快取失效。
+_NUDGE_ENV = os.environ.get("NUDGE", "1").strip().lower()
+NUDGE_ON = _NUDGE_ENV != "0"
+NUDGE_BLOCK = _NUDGE_ENV == "block"  # 直接擋：進度卡沒有／太舊不給寄進度、牌子堆太多或拿牌子當簽收不給掛
 CLAIM_HIDE_DAYS = 7          # 公告欄不顯示超過 7 天沒更新的舊牌子（資料還在，claim_check 照列、成長報表照算）
 CLAIM_PILE = 3               # 同身分同專案同時掛到這麼多張，提醒收牌
 STATUS_STALE_HOURS = 24      # 寄像進度的訊息時，進度卡超過這麼久沒更新就提醒
@@ -810,17 +813,41 @@ PROGRESS_RE = re.compile(r"完成|做完|上線|已合|進度|回報|現況|結�
 RECEIPT_RE = re.compile(r"已讀|已閱|收到|簽收")
 
 
+def _nudge_card(project: str, items: list) -> list:
+    card = next((m for m in items if _match(m, type="status", project=project)), None)
+    if card is None:
+        return [f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。"]
+    if _age_hours(card) > STATUS_STALE_HOURS:
+        return [f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
+    return []
+
+
+def _nudge_gate_send(project: str, subject: str) -> None:
+    """NUDGE=block：像進度回報、但進度卡沒有或太舊，就先不寄，請對方更新進度卡再寄。沒掛告示牌只提醒不擋（事情已做完，擋信只會丟進度）。"""
+    if not NUDGE_BLOCK or not project or project == "general" or not PROGRESS_RE.search(subject or ""):
+        return
+    hit = _nudge_card(project, _list_all())
+    if hit:
+        raise ValueError("（直接擋模式）" + hit[0] + " 更新後再寄一次。")
+
+
+def _nudge_gate_claim(me: str, project: str, target: str, summary: str) -> None:
+    """NUDGE=block：拿告示牌當簽收單、或同專案已堆 CLAIM_PILE 張以上（續期自己同一張不算），就不給掛。"""
+    if not NUDGE_BLOCK:
+        return
+    if RECEIPT_RE.search(summary or ""):
+        raise ValueError("（直接擋模式）告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
+    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    if len(mine) >= CLAIM_PILE and not any(_norm((m.get("metadata") or {}).get("target")) == _norm(target) for m in mine):
+        raise ValueError(f"（直接擋模式）你在 {project} 已掛著 {len(mine)} 張告示牌；先把做完的 claim_release 再掛新的。")
+
+
 def _nudge_send(me: str, project: str, subject: str) -> list:
     """寄訊息時的提醒：像進度回報、但專案進度卡沒有或很久沒更新；或在這個專案自己沒掛著有效的告示牌。"""
     if not NUDGE_ON or not project or project == "general" or not PROGRESS_RE.search(subject or ""):
         return []
-    out = []
     items = _list_all()
-    card = next((m for m in items if _match(m, type="status", project=project)), None)
-    if card is None:
-        out.append(f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。")
-    elif _age_hours(card) > STATUS_STALE_HOURS:
-        out.append(f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。")
+    out = _nudge_card(project, items)
     mine = [m for m in items if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)
             and _age_hours(m) <= CLAIM_TTL_HOURS]
     if not mine:
@@ -868,6 +895,7 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
     me = current_agent.get()
     sess = _label(session)
     text = "[進行中] " + _body(summary, "summary")
+    _nudge_gate_claim(me, p, t, summary)
     md = {"project": p, "type": "claim", "target": t}
     if sess:
         md["session"] = sess
@@ -1571,6 +1599,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
             raise ValueError(f"closes 只能結你自己寄的留言，{mid} 不是")
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
+    _nudge_gate_send(_proj(project) if (project or "").strip() else "", subject)
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
                 ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to,
                 receipt=receipt)
