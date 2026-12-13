@@ -6005,13 +6005,115 @@ def _sign(exp: str) -> str:
     return _board_auth.sign(exp)
 
 
+class BoardSessions:
+    """伺服器端的登入名單：cookie 除了簽章要對，裡面的編號還要在這張名單上才算數。
+
+    以前 cookie 只有「到期時間＋簽章」，伺服器不記發過哪些：登出只是請瀏覽器把它丟掉，
+    被偷走的 cookie 在到期前（30 天）照樣能用，除了改密碼沒有別的辦法收回（12/13 資安審查）。
+    現在登出就把那一張從名單劃掉；改密碼整張名單清空。名單只存編號的雜湊，偷到檔案也組不回 cookie。
+    有密碼資料夾（BOARD_AUTH_FILE 那一個）就存在裡面、重啟後還在；沒有就只放記憶體，重啟後所有人重登一次——
+    寧可多登一次，也不讓劃掉的憑證因為重啟又活過來。"""
+    MAX = 500  # 同時有效的登入上限；超過就先丟最早到期的
+
+    def __init__(self, auth):
+        self.auth = auth
+        self.lock = threading.Lock()
+        self.live = None  # {編號的 sha256: 到期時間}；第一次用到才從檔案讀
+
+    def _file(self):
+        return self.auth.path.parent / "sessions.json" if self.auth.available() else None
+
+    def _load(self):
+        if self.live is not None:
+            return
+        self.live = {}
+        try:
+            f = self._file()
+            st = f.lstat() if f else None
+            if st and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 and st.st_uid == os.geteuid() and st.st_size <= 256 * 1024:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                self.live = {k: int(v) for k, v in data.items() if isinstance(k, str) and len(k) == 64}
+        except Exception:  # 讀不到、格式不對：當成空名單（大家重登），不讓壞檔擋住登入
+            self.live = {}
+
+    def _save(self):
+        try:
+            f = self._file()
+            if f is None:
+                return
+            fd, name = tempfile.mkstemp(prefix=".sessions-", dir=f.parent)  # mkstemp 開出來就是 0600
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as g:
+                    json.dump(self.live, g)
+                os.replace(name, f)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+        except Exception as e:  # 存不了：這次開機內名單照樣有效，只是重啟後要重登
+            print(f"[board] 登入名單存檔失敗：{type(e).__name__}", flush=True)
+
+    @staticmethod
+    def _key(sid: str) -> str:
+        return hashlib.sha256(sid.encode()).hexdigest()
+
+    def _prune(self, now):
+        self.live = {k: v for k, v in self.live.items() if v > now}
+        for k in sorted(self.live, key=self.live.get)[:max(0, len(self.live) - self.MAX)]:
+            del self.live[k]
+
+    def _parse(self, value):
+        """簽章對、還沒到期才回 (編號, 到期時間)；其他（含升級前的舊格式 cookie）回 None。"""
+        try:
+            exp, sid, sig = value.split(".")
+            if not sid or not hmac.compare_digest(sig, self.auth.sign(f"{exp}.{sid}")):
+                return None
+            return (sid, int(exp)) if int(exp) > dt.datetime.now().timestamp() else None
+        except Exception:
+            return None
+
+    def issue(self) -> str:
+        now = int(dt.datetime.now().timestamp())
+        exp, sid = now + COOKIE_DAYS * 86400, secrets.token_urlsafe(24)
+        sig = self.auth.sign(f"{exp}.{sid}")
+        with self.lock:
+            self._load()
+            self.live[self._key(sid)] = exp
+            self._prune(now)
+            self._save()
+        return f"{exp}.{sid}.{sig}"
+
+    def ok(self, value) -> bool:
+        got = self._parse(value)
+        if got is None:
+            return False
+        with self.lock:
+            self._load()
+            return self.live.get(self._key(got[0]), 0) > dt.datetime.now().timestamp()
+
+    def revoke(self, value) -> bool:
+        """登出：把這一張從名單劃掉。簽章不對的不理（不讓人亂送編號）。"""
+        got = self._parse(value)
+        if got is None:
+            return False
+        with self.lock:
+            self._load()
+            gone = self.live.pop(self._key(got[0]), None) is not None
+            if gone:
+                self._save()
+            return gone
+
+    def clear(self):
+        """改密碼：所有裝置的登入一起作廢。"""
+        with self.lock:
+            self.live = {}
+            self._save()
+
+
+_board_sessions = BoardSessions(_board_auth)
+
+
 def _cookie_ok(request) -> bool:
-    v = request.cookies.get(COOKIE, "")
-    exp, _, sig = v.partition(".")
-    try:
-        return bool(sig) and hmac.compare_digest(sig, _sign(exp)) and int(exp) > dt.datetime.now().timestamp()
-    except Exception:
-        return False
+    return _board_sessions.ok(request.cookies.get(COOKIE, ""))
 
 
 async def _basic_ok(request):
@@ -6174,11 +6276,11 @@ async def board_app(scope, receive, send):
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
         if not login_ok:
             return await HTMLResponse(_preview_login_page("帳號或密碼不對"), status_code=401, headers={"Cache-Control": "no-store"})(scope, receive, send)
-        exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control": "no-store"})
-        resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
+        resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "POST" and path == "/board/preview/logout":
+        await _cheap_call(_board_sessions.revoke, request.cookies.get(COOKIE, ""))  # 伺服器端也劃掉：這張 cookie 就算被抄走也不能再用
         resp = HTMLResponse(_preview_login_page("已登出。若曾用瀏覽器的 Basic 認證登入，請一併關閉該瀏覽器工作階段。"), headers={"Cache-Control": "no-store"})
         resp.delete_cookie(COOKIE, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
@@ -6196,9 +6298,8 @@ async def board_app(scope, receive, send):
         if login_ok == "throttled":
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
         if login_ok:
-            exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
             resp = RedirectResponse("/board", status_code=303)
-            resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS * 86400, path="/board",
+            resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board",
                             httponly=True, secure=secure, samesite="strict")
             return await resp(scope, receive, send)
         return await HTMLResponse(_login_page("帳號或密碼不對"), status_code=401)(scope, receive, send)
@@ -6233,9 +6334,9 @@ async def board_app(scope, receive, send):
             await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
         except ValueError as exc:
             return await Response(str(exc), status_code=400, headers={"Cache-Control":"no-store"})(scope, receive, send)
-        exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
+        await _cheap_call(_board_sessions.clear)  # 改密碼：所有裝置的登入作廢，只幫這個瀏覽器發一張新的
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control":"no-store"})
-        resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS*86400, path="/board", httponly=True, secure=secure, samesite="strict")
+        resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS*86400, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "GET" and path == "/board/preview/password":
         return await HTMLResponse(_preview_password_page(), headers={"Cache-Control": "no-store"})(scope, receive, send)
