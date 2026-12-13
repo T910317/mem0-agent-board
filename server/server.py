@@ -1376,7 +1376,9 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
     due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
-        _file_path(a)
+        # 留言權限開著時，AI 只能附「自己讀得到的留言」裡的附件：不然知道編號就能把別人的圖附到自己的信上再讀出來。
+        # 使用者（公告欄）剛上傳的圖還沒掛在任何留言上，不走這個檢查。
+        _file_path(a) if frm == "user" else _attachment_path(a, frm)
     known = set(TOKENS.values()) | {n for s in ALIAS_SETS for n in s}  # 串地址的身分可以寫正式名或舊名
     fs = _label(from_session)
     raw = _tos((to or "").lower())
