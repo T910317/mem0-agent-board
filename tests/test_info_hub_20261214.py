@@ -448,3 +448,85 @@ def test_no_wrong_price_by_truncation():
     assert k == "claude-opus-5-5" and p["exact"] is False
     assert usage.price_for("codex-auto-review")[1]["via"] == "gpt-5.6-luna"
     assert usage.price_for("gpt-5.4")[1]["exact"] is True  # 帶點的模型名沒被當成廠商前綴濾掉
+
+
+def test_goldfish_invoice_round2():
+    for m in ("mistral-medium-2505", "mistral-small-2402", "deepseek-v3-0324", "claude-opus-4-6-fast-mode"):
+        k, p = usage.price_for(m)
+        assert k != m.rsplit("-", 1)[0] or p is None or p.get("exact"), m  # 不會套到別的版本／快速模式的價
+        assert not (k and k != m and not m.endswith(k)), (m, k)
+    k, p = usage.price_for("claude-opus-5-5-20261101")
+    assert k == "claude-opus-5-5" and p["exact"] is True  # 只差日期還算同一個
+    k, p = usage.price_for("claude-opus-5-5[1m]")
+    assert p["exact"] is True and p["long_context"] is True
+    assert usage._price_row({"in": 3, "out": 15})["cr_assumed"] is True
+
+
+def test_usage_page_scripts_parse(tmp_path):
+    import re
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("沒有 node")
+    html = (ROOT / "ui" / "usage.html").read_text(encoding="utf-8")
+    blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S)
+    assert blocks
+    for i, b in enumerate(blocks):
+        f = tmp_path / f"s{i}.js"
+        f.write_text(b, encoding="utf-8")
+        r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[:500]
+
+
+def _ents(scale=1.0):
+    return [{"client": "codex", "model": "gpt-6.3-astra", "input": 1000, "output": 200, "cacheRead": 9000, "cacheWrite": 0,
+             "messageCount": 10, "cost": 3.5 * scale},
+            {"client": "claude", "model": "claude-opus-5-5", "input": 100, "output": 50, "cacheRead": 900, "cacheWrite": 0,
+             "messageCount": 5, "cost": None},
+            {"client": "lmstudio", "model": "qwen3-32b", "input": 10, "output": 10, "messageCount": 1, "cost": 0}]
+
+
+def test_receipt_daily(db):
+    import datetime as dt
+    now = time.time()
+    today = dt.datetime.fromtimestamp(now, dt.timezone(dt.timedelta(hours=8))).date()
+    for i in range(1, 4):  # 前三天各 $1
+        d = (today - dt.timedelta(days=i)).isoformat()
+        assert usage.receipt_put({"day": d, "machine": "995", "entries": [{"client": "codex", "model": "x", "input": 1, "cost": 1}]}, now=now)["ok"]
+    assert usage.receipt_put({"day": today.isoformat(), "machine": "995", "entries": _ents()}, "codex", now=now)["ok"]
+    assert usage.receipt_put({"day": today.isoformat(), "machine": "mini", "entries": _ents()[:1]}, now=now)["ok"]
+    r = usage.receipt(now=now)
+    assert r["streak_days"] == 4 and r["machines"] == ["995", "mini"] and r["messages"] == 26
+    cx = next(g for g in r["clients"] if g["client"] == "codex")
+    assert cx["cost"] == 7.0 and r["clients"][0]["client"] == "codex"  # 兩台加總、最貴的排前面
+    cl = next(g for g in r["clients"] if g["client"] == "claude")
+    assert cl["models"][0]["cost"] > 0  # tokscale 沒給費用，照價目表補
+    assert r["vs_daily_avg"] == round(r["total_usd"] / 1.0, 2)
+    assert r["tokens"]["cache_hit_rate"] == round((18000 + 900) / (2000 + 100 + 10 + 18000 + 900) * 100, 1)
+    # 同一天同一台重送覆蓋、不重複算
+    usage.receipt_put({"day": today.isoformat(), "machine": "mini", "entries": _ents()[:1]}, now=now)
+    assert usage.receipt(now=now)["messages"] == 26
+    v = usage.view(now=now)
+    assert v["receipts"][0]["day"] == today.isoformat() and len(v["receipts"]) == 4
+    assert "receipts" not in usage.view(now=now, extras=False)
+    for bad in ({"day": "x", "entries": []}, {"day": today.isoformat(), "machine": "Bad Name", "entries": []},
+                {"day": today.isoformat(), "entries": "no"}, "nope"):
+        assert "error" in usage.receipt_put(bad, now=now)
+    assert "error" in usage.receipt("2020-01-01", now=now)
+
+
+def test_collect_tokscale_parses(monkeypatch):
+    import collect_tokscale
+    class P:
+        returncode = 0
+        stdout = 'Resolving packages...\n{"groupBy":"client,model","entries":[{"client":"codex","model":"m","input":1,"output":2,"cacheRead":3,"cacheWrite":0,"messageCount":4,"cost":0.5,"sessionId":"secret-path"}]}'
+    seen = {}
+    def fake_run(args, **k):
+        seen["args"] = args
+        return P()
+    monkeypatch.setattr(collect_tokscale.subprocess, "run", fake_run)
+    ents = collect_tokscale.run_tokscale("bunx tokscale@latest", "2026-12-13")
+    assert seen["args"][:2] == ["bunx", "tokscale@latest"] and "--since" in seen["args"] and "client,model" in seen["args"]
+    assert ents == [{"client": "codex", "model": "m", "input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 0, "messageCount": 4, "cost": 0.5}]
+    assert collect_tokscale.machine_name("My Mac.local") == "my-mac-local"

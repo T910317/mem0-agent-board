@@ -42,7 +42,9 @@ def trim(raw: dict) -> dict:
             if name.startswith(pre):
                 name = name[len(pre):]
                 break
-        if "/" in name or not NAME.match(name) or name.startswith("ft:") or re.match(r"^[a-z][a-z-]*\.[a-z]", name):  # 區域前綴（us.）、Bedrock 廠商前綴（anthropic.、amazon.）
+        # 去掉區域前綴（us.、us-gov.）和 Bedrock 廠商前綴（anthropic.、ai21.）：第一個點前面那段沒有連字號（us-gov 除外）
+        # 才算前綴；gpt-5.4、glm-4.6 這種點在版號裡的照留
+        if "/" in name or not NAME.match(name) or name.startswith("ft:") or re.match(r"^([a-z][a-z0-9]*|us-gov)\.[a-z]", name):
             continue
         pin, pout = per_m(v.get("input_cost_per_token")), per_m(v.get("output_cost_per_token"))
         if pin is None or pout is None or (pin == 0 and pout == 0):

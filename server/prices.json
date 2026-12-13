@@ -142,26 +142,6 @@
   "date": "2026-12-13",
   "src": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
   "p": {
-   "ai21.j2-mid-v1": {
-    "in": 12.5,
-    "out": 12.5
-   },
-   "ai21.j2-ultra-v1": {
-    "in": 18.8,
-    "out": 18.8
-   },
-   "ai21.jamba-1-5-large-v1:0": {
-    "in": 2.0,
-    "out": 8.0
-   },
-   "ai21.jamba-1-5-mini-v1:0": {
-    "in": 0.2,
-    "out": 0.4
-   },
-   "ai21.jamba-instruct-v1:0": {
-    "in": 0.5,
-    "out": 0.7
-   },
    "c4ai-aya-expanse-32b": {
     "in": 0.5,
     "out": 1.5

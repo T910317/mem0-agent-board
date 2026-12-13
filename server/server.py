@@ -2095,7 +2095,7 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "usage_tokens_forget", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "usage_tokens_forget", "usage_receipt_report", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 # 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
@@ -7703,6 +7703,26 @@ def usage_invoice(month: str = "") -> dict:
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
     return _usage.invoice(month)
+
+
+@mcp.tool()
+def usage_receipt(day: str = "") -> dict:
+    """每日 AI 對帳單（小票）：某一天（YYYY-MM-DD，預設今天）所有電腦加總的 API 等值總費用、連續活躍天數、訊息數、
+    跟近 30 天日均比幾倍，依用戶端（Codex CLI、Claude Code…）和模型分列費用，總 token、輸入、輸出、快取命中率。
+    資料來自各台電腦的 client/collect_tokscale.py。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.receipt(day)
+
+
+@mcp.tool()
+def usage_receipt_report(receipt: dict) -> dict:
+    """對帳單的資料入口，給電腦上的 client/collect_tokscale.py 用，平常做事不用呼叫。
+    receipt = {"day": "YYYY-MM-DD", "machine": "這台電腦的名字", "entries": tokscale models --json --group-by client,model 的 entries}；
+    同一天同一台重送就覆蓋。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.receipt_put(receipt, current_agent.get() or "")
 
 
 @mcp.tool()
