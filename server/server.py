@@ -57,6 +57,11 @@ try:  # U11「誰寫了多少」：寫入紀錄（write_log.py）；模組沒帶
 except Exception as _e:
     _write_log, WRITES = None, None
     print(f"[寫入紀錄] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
+try:  # 記憶自動整理＋成長報表（curation.py）；載入失敗只停用 memory_stats 和每週整理
+    import curation as _cur
+except Exception as _e:
+    _cur = None
+    print(f"[記憶整理] 載入失敗，停用：{type(_e).__name__}: {_e}", flush=True)
 try:  # U05 找收件人（session_lookup.py）；同上，載入失敗只停用 session_lookup 和 to="auto"
     import session_lookup as _lookup
 except Exception as _e:
@@ -5983,6 +5988,176 @@ def _review_upload(agent: str, payload: dict) -> dict:
         _review_log(rid, {"upload": agent, "items": len(ids), "results": marked, "dry_run": review["dry_run"]})
     return {"id": rid, "items": len(ids), "results": marked, "dry_run": review["dry_run"]}
 
+# ---- 記憶自動整理＋成長報表（規則在 curation.py）----
+# 每週一輪：照規則挑出重複／過期流水帳，演練模式只列清單；自動模式把有把握的丟回收桶（可還原），拿不準的照審核清單給人按。
+# 永遠不合併、不改內文；有使用者註腳、user 寫的、還原過的記憶，自動規則碰都不碰。
+CURATE_ON = os.environ.get("CURATE", "1") != "0"         # 設 0 就不排程（memory_stats 照常）
+CURATE_MODE = os.environ.get("CURATE_MODE", "dry")         # dry＝演練（只列不做）；auto＝自動丟回收桶
+CURATE_AT = (6, 5, 0)                                       # 週日 05:00（避開週一 02:00 盤點、03:30 備份、每天 04:30 封存）
+CURATE_CATCHUP_SECONDS = 900                                # 伺服器起來時上一輪超過 7 天沒跑：15 分鐘後補跑
+
+
+def _curate_file(name: str) -> str:
+    return os.path.join(REVIEW_DIR, name)
+
+
+def _curate_mode() -> dict:
+    """目前模式。curate-mode.json（復原率太高時自動寫的）優先於環境變數；刪掉那個檔才會回到環境變數。"""
+    try:
+        with open(_curate_file("curate-mode.json"), encoding="utf-8") as f:
+            forced = json.load(f)
+        if isinstance(forced, dict) and forced.get("mode") in ("dry", "auto"):
+            return {"mode": forced["mode"], "forced": True, "reason": str(forced.get("reason") or "")}
+    except (FileNotFoundError, ValueError):
+        pass
+    return {"mode": "auto" if CURATE_MODE == "auto" else "dry", "forced": False, "reason": ""}
+
+
+def _curate_last() -> dict:
+    try:
+        with open(_curate_file("curate-last.json"), encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _curate_stats(weeks=12) -> dict:
+    if _cur is None:
+        return {"enabled": False, "error": "記憶整理模組沒有載入"}
+    try:
+        weeks = int(weeks)
+    except (TypeError, ValueError):
+        weeks = 12
+    cap = getattr(STORE, "cap", None)
+    data = _cur.stats(_list_all(), _archive_list(), weeks=weeks, tz=LOCAL_TZ, archive_cap=cap)
+    data.update({"enabled": True, "mode": _curate_mode(), "last_run": _curate_last()})
+    return data
+
+
+@mcp.tool()
+def memory_stats(weeks: int = 12) -> dict:
+    """記憶成長報表：最近幾週（預設 12、最多 52）每週新增／刪除、誰在寫（單週暴增會標 spike）、前 10 大專案與冷專案比例、
+    重複率、可信度分布（鎖定／自稱定案／流水帳／隨手記）、封存區離上限多遠、自動整理成績單（自動丟了幾筆、使用者救回幾筆）。
+    red 有字代表要人注意。只讀，不改任何記憶。"""
+    return _curate_stats(weeks)
+
+
+def _curate_item(prefix: str, it: dict, versions: dict, readonly: bool, trash_id: str = "") -> dict:
+    txt = _cur.body(it["text"]).replace("\n", " ")
+    rule = {"exact": "一字不差的重複", "near": "幾乎一樣的重複", "stale_log": "過期流水帳"}.get(it["rule"], it["rule"])
+    out = {"id": f"{prefix}{it['id'][:8]}", "kind": rule, "title": txt[:80] + ("…" if len(txt) > 80 else ""),
+           "reason": it["reason"] + ("" if readonly else "；這筆自稱是定案或引用使用者，規則不敢自己丟，請你決定"),
+           "lose": "不會：丟進回收桶，隨時可還原" + (f"；留下的是 {it['keep'][:8]}" if it.get("keep") else ""),
+           "originals": [{"id": it["id"], "text": it["text"], "version": versions.get(it["id"], "")}]}
+    if readonly:
+        out["memory_id"] = it["id"]
+        if trash_id:
+            out["trash_id"] = trash_id
+            out["suggestion"] = "已丟進回收桶；按「還原」就救回來"
+        else:
+            out["suggestion"] = "演練模式：只是列出來，還沒動"
+    else:
+        out["ops"] = [{"op": "delete", "id": it["id"], "version": versions.get(it["id"], "")}]
+    return out
+
+
+def _curate_run(apply=None, now=None) -> dict:
+    """跑一輪整理。apply=None 照模式決定；回這輪的摘要，並把清單上傳到記憶頁「審核」。"""
+    if _cur is None:
+        raise ValueError("記憶整理模組沒有載入")
+    now = now or dt.datetime.now(LOCAL_TZ)
+    y, w, _ = now.isocalendar()
+    run_id = f"{y}-W{w:02d}"
+    st = _curate_stats()
+    mode = _curate_mode()
+    rate = (st.get("curation") or {}).get("undo_rate")
+    if rate is not None and rate > _cur.RULES["undo_rate_red"] and mode["mode"] == "auto":
+        reason = f"自動整理被使用者救回 {rate:.0%}，超過 {_cur.RULES['undo_rate_red']:.0%}，自動退回演練"
+        os.makedirs(REVIEW_DIR, exist_ok=True)
+        with open(_curate_file("curate-mode.json"), "w", encoding="utf-8") as f:
+            json.dump({"mode": "dry", "reason": reason, "at": _now_tw()}, f, ensure_ascii=False)
+        mode = _curate_mode()
+        try:
+            _send(_cur.CURATOR, "user", reason[:80], "刪掉 curate-mode.json 才會回到 CURATE_MODE 設定的模式。",
+                  False, "general", "")
+        except Exception as e:
+            print(f"[記憶整理] 通知使用者失敗：{e!r}", flush=True)
+    do = (mode["mode"] == "auto") if apply is None else bool(apply)
+    items = _list_all()
+    versions = {m.get("id"): _version(m.get("memory")) for m in items}
+    p = _cur.plan(items, now=now.astimezone(dt.timezone.utc), run_id=run_id)
+    done, failed = [], []
+    if do:
+        token = current_agent.set(_cur.CURATOR)
+        try:
+            for it in p["auto"]:
+                try:
+                    r = memory_delete(it["id"], _cur.auto_reason(run_id, it), versions.get(it["id"], ""))
+                    done.append((it, r["trash_id"]))
+                except Exception as e:  # 剛被改過、已被刪：跳過，下一輪再看
+                    failed.append({"id": it["id"], "error": str(e)[:200]})
+        finally:
+            current_agent.reset(token)
+    ro = [_curate_item("a", it, versions, True, tid) for it, tid in done] if do else \
+         [_curate_item("a", it, versions, True) for it in p["auto"]]
+    review = {
+        "id": f"curate-{run_id}", "title": f"記憶自動整理 {run_id}" + ("" if do else "（演練）"),
+        "created": _now_tw(), "executor": {"name": "記憶自動整理"},
+        "stats": {"red": bool(st.get("red")), "red_reason": "；".join(st.get("red") or []), "checked_at": _now_tw(),
+                  "total": st.get("total"), "dup_ratio": st.get("dup_ratio")},
+        "tabs": [{"key": "curate", "label": "自動整理", "intro": [
+            f"這輪{'已自動' if do else '演練：會'}丟回收桶 {len(ro)} 筆" + (f"，還有 {p['carry']} 筆留到下週" if p["carry"] else "")
+            + f"；要你決定 {len(p['human'])} 筆。",
+            "自動規則只丟回收桶、不合併、不改內文；有你的註腳、你寫的、還原過的記憶，規則碰都不碰。"],
+            "groups": [
+                {"label": "要你決定", "desc": "規則抓到了，但內文自稱是定案或引用你的話", "items":
+                    [_curate_item("h", it, versions, False) for it in p["human"]]},
+                {"label": "已自動丟回收桶（可還原）" if do else "演練：照規則會丟回收桶", "readonly": True,
+                 "collapsed": True, "items": ro},
+            ]}],
+    }
+    _review_upload(_cur.CURATOR, {"review": review, "dry_run": not do})
+    last = {"run": run_id, "at": _now_tw(), "mode": "auto" if do else "dry", "auto": len(ro), "human": len(p["human"]),
+            "carry": p["carry"], "failed": len(failed)}
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    with open(_curate_file("curate-last.json"), "w", encoding="utf-8") as f:
+        json.dump(last, f, ensure_ascii=False)
+    return {**last, "review_id": review["id"], "errors": failed[:10]}
+
+
+def _curate_loop() -> None:
+    try:
+        parse = dt.datetime.fromisoformat(_curate_last().get("at") or "")
+    except ValueError:
+        parse = None
+    if parse is None or dt.datetime.now(LOCAL_TZ) - parse > dt.timedelta(days=7):
+        time.sleep(CURATE_CATCHUP_SECONDS)  # 上一輪錯過了（重開機之類）：補跑
+        try:
+            print(f"[記憶整理] 補跑：{_curate_run()}", flush=True)
+        except Exception as e:
+            print(f"[記憶整理] 補跑失敗：{e!r}", flush=True)
+    while True:
+        now = dt.datetime.now(LOCAL_TZ)
+        wd, hh, mm = CURATE_AT
+        nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0) + dt.timedelta(days=(wd - now.weekday()) % 7)
+        if nxt <= now:
+            nxt += dt.timedelta(days=7)
+        time.sleep((nxt - now).total_seconds())
+        try:
+            print(f"[記憶整理] {_curate_run()}", flush=True)
+        except Exception as e:  # 這輪失敗就等下週，不能讓排程停掉
+            print(f"[記憶整理] 這輪失敗：{e!r}", flush=True)
+
+
+def _curate_restore(trash_id: str) -> dict:
+    """記憶頁「已自動丟回收桶」卡片的還原鈕：只還原自動整理丟的，用 user 身分（成績單才算得到）。"""
+    a = next((x for x in _archive_list() if x.get("id") == trash_id), None)
+    am = (a or {}).get("metadata") or {}
+    if not a or am.get("type") != "memory_trash" or not str(am.get("reason") or "").startswith(_cur.AUTO_PREFIX):
+        raise ValueError("這不是自動整理丟的，請從回收桶處理")
+    return _as_user(memory_restore, trash_id, "記憶頁：使用者救回自動整理丟掉的")
+
+
 COOKIE = "rt_board"
 COOKIE_DAYS = 30
 
@@ -6307,6 +6482,21 @@ async def board_app(scope, receive, send):
             return await JSONResponse(_message_feed(m, items), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path == "/board/api/review/list":
             return await JSONResponse(await run_in_threadpool(_review_list), headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/memory/stats":  # 記憶頁「成長」報表
+            data = await run_in_threadpool(_curate_stats, request.query_params.get("weeks", "12"))
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path == "/board/api/memory/restore":  # 救回自動整理丟掉的
+            if not request.headers.get("origin"):
+                return await Response("bad origin", status_code=403)(scope, receive, send)
+            body = await request.body()
+            if len(body) > 4096:
+                return await Response("too large", status_code=413)(scope, receive, send)
+            form = json.loads(body.decode("utf-8") or "{}")
+            try:
+                result = await run_in_threadpool(_curate_restore, str(form.get("trash_id") or ""))
+            except Exception as e:
+                return await JSONResponse({"error": str(e)[:300] if _shown(e) else "還原失敗"}, status_code=400)(scope, receive, send)
+            return await JSONResponse(result)(scope, receive, send)
         if request.method == "GET" and path == "/board/api/memory-writes":  # 記憶頁「誰寫了多少」（U11）
             data = await run_in_threadpool(_writes_summary, request.query_params.get("days", "7"))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -6876,5 +7066,7 @@ if __name__ == "__main__":
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
     if ESCALATE_ON:
         threading.Thread(target=_escalate_loop, name="overdue-escalate", daemon=True).start()
+    if CURATE_ON and _cur is not None:
+        threading.Thread(target=_curate_loop, name="memory-curate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
     uvicorn.run(app, host="0.0.0.0", port=8890)

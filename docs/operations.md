@@ -220,6 +220,35 @@ Mem0 在別台機器（不是一鍵全包的）：在 `.env` 設 `MEM0_URL`、`M
 docker compose exec -T postgres psql -U roundtable -d roundtable -c "create index concurrently rt_memories_embedding_hnsw on rt_memories using hnsw (embedding vector_cosine_ops)"
 ```
 
+## 記憶自動整理與成長報表
+
+記憶頁「共用記憶」多一塊**記憶成長**：每週新增／刪除、誰在寫（單週暴增會標出來）、前 10 大專案、重複率、可信度分布、自動整理成績單。AI 用 `memory_stats` 也拿得到同一份。
+
+伺服器每週日 05:00 自己跑一輪整理（錯過了，例如那時剛好重開機，起來 15 分鐘後補跑），結果上傳到記憶頁「審核」分頁：
+
+| 規則 | 條件 |
+|---|---|
+| 一字不差 | 同專案、去掉時間戳／標籤／使用者註腳後一模一樣；留最早那筆 |
+| 幾乎一樣 | 同作者、同專案、7 天內、字元 3-gram 相似度 ≥ 0.9；新的那筆丟回收桶，舊的不動 |
+| 過期流水帳 | 同作者同專案同開頭標題、2 小時內 ≥ 10 筆，寫完超過 30 天，專案也 30 天沒動 |
+
+- **只會丟回收桶，不合併、不改內文。** 有使用者註腳、使用者自己寫的、從回收桶救回來過的記憶，規則碰都不碰（救回來那組整組跳過）。
+- 內文是決策或自稱「使用者決定」的，規則不敢自己丟，放進「要你決定」給人按。
+- 一輪最多自動丟 50 筆，多的留到下一輪。
+- 預設是**演練**（`CURATE_MODE=dry`）：只列出「會丟哪些」，什麼都不動。看了幾週覺得準，在 `.env` 加 `CURATE_MODE=auto` 再重啟，才會真的丟。
+- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式。
+- 不想要排程：`.env` 加 `CURATE=0`（報表照常）。
+
+### 從別處匯入記憶
+
+```bash
+python3 tools/memory_import.py 匯入.jsonl                     # 先看預覽
+python3 tools/memory_import.py 匯入.jsonl --existing 現有.json # 也跟現有記憶比重複
+python3 tools/memory_import.py 匯入.jsonl --apply             # 真的寫進去（只寫「直接匯入」那一類）
+```
+
+每行一筆 `{"text": "...", "type": "note", "project": "...", "date": "2026-01-02", "source": "ChatGPT"}`（只有 `text` 必填，也吃純文字一行一筆）。會自動補日期、統一專案名、擋疑似密碼金鑰、去掉重複；自稱是使用者決定的、超過 1000 字的另外列出來給人看，不會一次塞幾百筆給你審。重跑同一個指令不會重複寫入。
+
 ## 換 embedding 模型（不建議）
 
 向量維度在第一次啟動時就固定在 `rt_memories`（`EMB_DIMS`，預設 1024），圓桌啟動時會比對，不一樣就停。換成不同維度的模型，舊資料全部要重新算向量，目前沒有附自動工具。要換的話：先備份；改 `docker-compose.yml` 的 `embed` 指令和 `.env` 的 `EMB_DIMS`；把 `rt_memories.embedding` 欄位改成新維度（`alter table rt_memories alter column embedding type vector(新維度) using null`，舊向量清空、內文和紀錄都在）；再自己寫個小腳本逐筆呼叫 embedding 服務（`POST /v1/embeddings`）把向量填回去。沒填回去的列搜尋找不到。同維度、同模型的不同量化版本可以直接換。

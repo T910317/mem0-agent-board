@@ -1257,4 +1257,66 @@ const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hid
 const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
 const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+<!-- 3.0 記憶成長報表＋自動整理還原鈕 --><style id="mg">
+#allView>#sec-growth{order:2}
+.mg{margin:0 0 16px}.mg>.vh{margin-bottom:8px}
+.mgt{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.mgt div{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+.mgt b{display:block;font-size:24px;font-variant-numeric:tabular-nums;color:var(--tx)}.mgt span{font-size:12.5px;color:var(--mut)}
+.mgc{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.mgc h3{font-size:14px;margin:0 0 6px}.mgc svg{width:100%;height:auto;display:block}
+.mgc .lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--mut)}.mgc .lg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.mgbar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--track)}.mgbar span{display:block;height:100%}
+.mgrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:13px;padding:4px 0;border-bottom:1px solid var(--bd)}.mgrow b{font-variant-numeric:tabular-nums}
+.mgrow .sp{color:#b26a00;font-size:12px;margin-left:6px}.mgrow .cold{color:var(--mut);font-size:12px;margin-left:6px}
+.mgred{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:13.5px}
+.mgcols{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}@media(min-width:1000px){.mgcols{grid-template-columns:1fr 1fr}}
+.mgnote{font-size:12.5px;color:var(--mut);margin:4px 0 0}
+.cur-restore{margin:6px 0 0}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const C={decision:'#2a78d6',note:'#e8a33d',deleted:'#9aa3b2'},L={locked:'#0f7a4b',claimed:'#2a78d6',log:'#9aa3b2',casual:'#e8a33d'};
+function mount(){const w=document.getElementById('sec-writes');if(!w||document.getElementById('sec-growth'))return null;
+const s=document.createElement('section');s.className='mg';s.id='sec-growth';s.setAttribute('aria-labelledby','mgT');
+s.innerHTML='<div class="vh"><h2 id="mgT">記憶成長</h2><span class="vsub" id="mgSub">共用記憶（決策＋筆記）每週長多少、誰在寫、有多少重複</span></div><div id="mgBody"><p class="vnone">讀取中…</p></div>';
+w.after(s);const nav=document.querySelector('a[href="#sec-writes"]');if(nav&&!document.querySelector('a[href="#sec-growth"]')){const a=nav.cloneNode(false);a.href='#sec-growth';a.textContent='記憶成長';nav.after(a)}return s}
+function chart(curve){const W=640,H=180,P=28,n=curve.length,max=Math.max(1,...curve.map(c=>Math.max(c.decision+c.note,c.deleted))),bw=(W-P*2)/n;
+let g='';curve.forEach((c,i)=>{const x=P+i*bw+bw*0.15,w=bw*0.42,h1=c.note/max*(H-P*1.5),h2=c.decision/max*(H-P*1.5),hd=c.deleted/max*(H-P*1.5),y0=H-P;
+const tip=c.week+'：新增 決策 '+c.decision+'・筆記 '+c.note+'；刪除 '+c.deleted+(c.auto_deleted?'（自動 '+c.auto_deleted+'）':'');
+g+='<g><title>'+E(tip)+'</title><rect x="'+x+'" y="'+(y0-h1)+'" width="'+w+'" height="'+h1+'" fill="'+C.note+'" rx="2"/><rect x="'+x+'" y="'+(y0-h1-h2)+'" width="'+w+'" height="'+h2+'" fill="'+C.decision+'" rx="2"/>'
++'<rect x="'+(x+w+2)+'" y="'+(y0-hd)+'" width="'+w*0.6+'" height="'+hd+'" fill="'+C.deleted+'" rx="2"/>'
++(i%2===n%2||n<=8?'<text x="'+(x+w/2)+'" y="'+(H-P+14)+'" font-size="10" text-anchor="middle" fill="currentColor" opacity=".6">'+E(c.week.slice(5))+'</text>':'')+'</g>'});
+return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="每週新增與刪除筆數"><line x1="'+P+'" x2="'+(W-P)+'" y1="'+(H-P)+'" y2="'+(H-P)+'" stroke="currentColor" opacity=".2"/><text x="'+P+'" y="12" font-size="10" fill="currentColor" opacity=".6">最高 '+max+' 筆／週</text>'+g+'</svg>'}
+function render(j){const b=document.getElementById('mgBody');if(!b)return;
+if(!j||j.enabled===false){b.innerHTML='<p class="vnone">'+E((j&&j.error)||'讀不到成長報表')+'</p>';return}
+const cur=j.curve||[],wk=cur.length?cur[cur.length-1]:{decision:0,note:0,deleted:0},mode=j.mode||{},last=j.last_run||{},cu=j.curation||{};
+let h=(j.red||[]).map(r=>'<div class="mgred">⚠ '+E(r)+'</div>').join('');
+h+='<div class="mgt"><div><b>'+(+j.total||0)+'</b><span>目前共幾筆</span></div><div><b>+'+((+wk.decision||0)+(+wk.note||0))+'</b><span>本週新增（刪 '+(+wk.deleted||0)+'）</span></div>'
++'<div><b>'+Math.round((+j.dup_ratio||0)*100)+'%</b><span>一字不差的重複（'+(+j.dup_count||0)+' 筆）</span></div><div><b>'+Math.round((+j.cold_ratio||0)*100)+'%</b><span>在 30 天沒動的冷專案裡</span></div>'
++'<div><b>'+(mode.mode==='auto'?'自動':'演練')+'</b><span>自動整理模式'+(last.run?'・上輪 '+E(last.run)+' 丟 '+(+last.auto||0)+'、給你看 '+(+last.human||0):'・還沒跑過')+'</span></div>'
++'<div><b>'+(+cu.user_restored||0)+'/'+(+cu.auto_deleted||0)+'</b><span>自動丟掉後被你救回</span></div></div>';
+h+='<div class="mgc"><h3>每週新增與刪除</h3>'+chart(cur)+'<div class="lg"><span><i style="background:'+C.decision+'"></i>決策</span><span><i style="background:'+C.note+'"></i>筆記</span><span><i style="background:'+C.deleted+'"></i>刪除（進回收桶）</span></div></div>';
+const lb=j.labels||{},ln=j.label_names||{},lt=Object.values(lb).reduce((a,b)=>a+(+b||0),0)||1;
+h+='<div class="mgc"><h3>可信度分布</h3><div class="mgbar">'+Object.keys(lb).map(k=>'<span style="width:'+(lb[k]/lt*100)+'%;background:'+(L[k]||'#888')+'" title="'+E((ln[k]||k)+'：'+lb[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+Object.keys(lb).map(k=>'<span><i style="background:'+(L[k]||'#888')+'"></i>'+E(ln[k]||k)+' '+lb[k]+'</span>').join('')+'</div><p class="mgnote">鎖定的自動整理永遠不碰；自稱定案的只會送你看。</p></div>';
+h+='<div class="mgcols"><div class="mgc"><h3>誰在寫（累計・本週）</h3>'+(j.agents||[]).map(a=>'<div class="mgrow"><span>'+E(a.agent)+(a.spike?'<span class="sp">本週暴增</span>':'')+'</span><b>'+a.total+'・'+a.this_week+'</b></div>').join('')+'</div>'
++'<div class="mgc"><h3>前 10 大專案（共 '+(+j.project_count||0)+' 個）</h3>'+(j.projects||[]).map(p=>'<div class="mgrow"><span>'+E(p.project)+(p.cold?'<span class="cold">冷</span>':'')+'</span><b>'+p.count+'</b></div>').join('')+'</div></div>';
+const ar=j.archive||{};if(ar.cap)h+='<p class="mgnote">封存區 '+(+ar.count||0)+' / '+ar.cap+' 筆（回收桶 '+(+ar.trash||0)+'）・'+E(j.generated_at||'')+' 算的</p>';
+b.innerHTML=h}
+let busy=false;async function load(){if(busy||!mount()&&!document.getElementById('sec-growth'))return;busy=true;
+try{const r=await fetch('/board/api/memory/stats?weeks=12',{cache:'no-store',headers:{Accept:'application/json'}});
+if(r.status===404){render({enabled:false,error:'伺服器還沒更新到有成長報表的版本'});return}render(await r.json().catch(()=>null))}
+catch(e){render({enabled:false,error:'讀不到成長報表，等一下再試'})}finally{busy=false}}
+// 自動整理丟掉的卡片（審核分頁的唯讀分組）補「還原」鈕
+let tids=null,tbusy=false;
+async function trashIds(){if(tids||tbusy)return tids;tbusy=true;try{const r=await fetch('/board/api/review/list',{cache:'no-store',headers:{Accept:'application/json'}});const l=await r.json();const m={};
+for(const x of (Array.isArray(l)?l:[]).filter(x=>/^curate-/.test(x.id)).slice(0,8)){const q=await fetch('/board/api/review/'+encodeURIComponent(x.id),{cache:'no-store'});const j=await q.json().catch(()=>null);
+for(const t of ((j&&j.data&&j.data.tabs)||[]))for(const g of t.groups||[])if(g.readonly)for(const it of g.items||[])if(it.trash_id)m[it.id]=it.trash_id}tids=m}catch(e){}finally{tbusy=false}return tids}
+async function addButtons(){const cards=[...document.querySelectorAll('#rvPanel .card[id^="card-a"]')].filter(c=>!c.querySelector('.cur-restore'));if(!cards.length)return;const m=await trashIds();if(!m)return;
+for(const card of cards){const tid=m[card.id.slice(5)];if(!tid||card.querySelector('.cur-restore'))continue;
+const d=document.createElement('div');d.className='cur-restore';d.innerHTML='<button class="btn ghost" type="button">還原這筆</button>';
+d.firstChild.addEventListener('click',async ev=>{const bt=ev.currentTarget;bt.disabled=true;bt.textContent='還原中…';
+try{const r=await fetch('/board/api/memory/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trash_id:tid})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);bt.textContent='已還原 ✓'}catch(e){bt.disabled=false;bt.textContent='還原失敗：'+String(e.message||e).slice(0,60)}});card.append(d)}}
+const start=()=>{load();const p=document.getElementById('rvPanel');if(p)new MutationObserver(addButtons).observe(p,{childList:true,subtree:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})();</script>
 </body></html>
