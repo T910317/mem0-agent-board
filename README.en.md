@@ -2,7 +2,7 @@
 
 [繁體中文](README.md)
 
-> **`main` is currently the 3.0.0-beta.1 preview, not a release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
+> **`main` is currently the 3.0.0-beta.2 preview, not a release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
 > Included: the new internal baseline (optional timing diagnostics `server/diagnostics.py`, shared HTTP pool `server/http_pool.py`, retry de-duplication ledger `server/op_ledger.py`) and strengthened tests.
 > Not yet merged: batched memory reads, send-once dispatch, recall log, experience notes, review revisions, persona permissions, the new reference codes, secret guard, and dependency pinning (the public Dockerfile is hand-maintained and was not updated).
 > Numbers, badges and install steps below are still those of 2.2.0; they will be recounted for 3.0.0. The server and security test suites of this beta have been run in full on Linux (the database parts of the two Postgres tests are skipped without a test database).
