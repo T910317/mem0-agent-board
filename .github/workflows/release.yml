@@ -36,3 +36,15 @@ jobs:
           flags=(--target "$GITHUB_SHA" --title "$VER" --notes-file notes.md)
           case "$VER" in *-*) flags+=(--prerelease --latest=false) ;; esac
           gh release create "$tag" "${flags[@]}"
+      - name: 補空白的發佈說明
+        # 發佈頁說明是空的（例如 v3.0.0-beta.1 當初沒帶到），就從 CHANGELOG 同版號那段補上；已經有說明的不動。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
+            body=$(gh release view "$tag" --json body --jq .body </dev/null)
+            [ -z "$(printf '%s' "$body" | tr -d '[:space:]')" ] || continue
+            ver=${tag#v}
+            awk -v h="## $ver" 'f && /^## /{exit} index($0, h)==1 && (length($0)==length(h) || substr($0, length(h)+1, 1)!~/[0-9A-Za-z.-]/){f=1; next} f' CHANGELOG.md > "fill-$ver.md"
+            if [ -s "fill-$ver.md" ]; then gh release edit "$tag" --notes-file "fill-$ver.md" </dev/null && echo "$tag 說明已補"; else echo "$tag 在 CHANGELOG 找不到段落，略過"; fi
+          done

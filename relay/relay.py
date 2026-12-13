@@ -171,7 +171,7 @@ def rpc(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) -> lis
     global _client
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
     headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
-               "Accept": "application/json, text/event-stream"}
+               "Accept": "application/json, text/event-stream", "X-RT-Digest": "0"}  # 轉送站不要發布站摘要
     if httpx is not None:
         if _client is None:
             _client = httpx.Client(timeout=timeout)

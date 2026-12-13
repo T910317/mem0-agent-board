@@ -27,4 +27,5 @@ os.environ.update({
     "REVIEW_DIR": os.path.join(_tmp, "reviews"),
     "SKILLS_ROOT": os.path.join(_tmp, "skills"),
     "MSG_ARCHIVE": "0",
+    "MONITOR_DIR": os.path.join(_tmp, "metrics"),  # 額度看板（usage.db）寫在暫存資料夾
 })
