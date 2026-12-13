@@ -6,6 +6,9 @@
       查詢失敗、逾時一律安靜結束，不會擋住使用者。
   python3 rt_client.py wait [--session 串名] [--projects a,b] [--interval 30] [--mode action|all|user] [--max-hours 24]
       在背景等新信，一有該處理的信就印出來並結束（讓 Claude Code 把閒著的對話叫醒）。
+  python3 rt_client.py skill-push <技能資料夾> [--note 說明] [--base-sha 舊版指紋]
+      把本機一個技能資料夾（裡面要有 SKILL.md）交到圓桌共用技能庫的待審區（skill_submit），金魚審過才上架。
+      資料夾名稱就是技能名稱；只收文字檔，隱藏檔與 .rt-sha 標記會略過。
 
 設定（環境變數，或 ~/.config/roundtable/client.json 裡同名的小寫鍵）：
   RT_URL        圓桌 MCP 網址，例如 https://roundtable.example.com/mcp（沒設就用 ~/.claude.json 那一節的網址，再沒有用 http://localhost:8890/mcp）
@@ -242,6 +245,78 @@ def wait(a) -> int:
     return 0
 
 
+SKIP_NAMES = {".rt-sha", ".DS_Store"}
+PUSH_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".py", ".sh", ".js", ".mjs", ".ts", ".ps1", ".bat", ".cmd", ".rb", ".pl"}
+
+
+def collect_skill(folder: str) -> tuple:
+    """讀技能資料夾成 (名稱, {相對路徑: 文字})。連結、隱藏檔略過；非 UTF-8 文字直接報錯（共用庫只收文字檔）。"""
+    root = Path(folder).expanduser().resolve()
+    if not (root / "SKILL.md").is_file():
+        raise SystemExit(f"{root} 裡沒有 SKILL.md")
+    files = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if p.is_symlink() or any(part.startswith(".") for part in rel.parts) or p.name in SKIP_NAMES or not p.is_file():
+            continue
+        real = p.resolve()
+        if root != real and root not in real.parents:  # 經過連結資料夾跑出去的檔案不上傳
+            continue
+        if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", part) for part in rel.parts):
+            raise SystemExit(f"{rel.as_posix()}：檔名只能用英數與 . _ -（共用庫的規則）")
+        if p.suffix.lower() not in PUSH_EXT:
+            raise SystemExit(f"{rel.as_posix()}：共用庫不收 {p.suffix or '沒有副檔名'} 檔（只收 {', '.join(sorted(PUSH_EXT))}）")
+        try:
+            files[rel.as_posix()] = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise SystemExit(f"{rel.as_posix()} 不是 UTF-8 文字檔，共用庫不收")
+    return root.name, files
+
+
+def call_text(ep: tuple, tool: str, args: dict, timeout: float = 60) -> tuple:
+    """呼叫工具，回 (是否錯誤, 回應文字)；錯誤時文字就是伺服器的錯誤說明。"""
+    url, tok = ep
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
+                                          "Accept": "application/json, text/event-stream"})
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as r:
+        raw = r.read(8 << 20).decode("utf-8", errors="replace")
+    for ln in [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]:
+        try:
+            msg = json.loads(ln)
+        except ValueError:
+            continue
+        res = msg.get("result") if isinstance(msg, dict) else None
+        if isinstance(res, dict):
+            texts = [c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict)]
+            return bool(res.get("isError")), "\n".join(texts)
+        if isinstance(msg, dict) and msg.get("error"):
+            return True, str((msg["error"] or {}).get("message", "")) if isinstance(msg["error"], dict) else str(msg["error"])
+    return True, "看不懂伺服器的回應"
+
+
+def skill_push(a) -> int:
+    name, files = collect_skill(a.folder)
+    ep = endpoint()
+    if not ep[1]:
+        print("沒有權杖：請設 RT_TOKEN 或 RT_TOKEN_FILE", file=sys.stderr)
+        return 2
+    args = {"name": name, "files": files, "note": a.note}
+    if a.base_sha:
+        args["base_sha"] = a.base_sha
+    try:
+        err, text = call_text(ep, "skill_submit", args)
+    except urllib.error.HTTPError as e:
+        print(f"圓桌回 HTTP {e.code}（權杖或網址不對？）", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print(f"連不到圓桌：{type(e).__name__}", file=sys.stderr)
+        return 1
+    print(text)
+    return 1 if err else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="圓桌 AI 端小工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -252,9 +327,15 @@ def main() -> int:
     w.add_argument("--interval", type=float, default=30)
     w.add_argument("--mode", choices=("action", "all", "user"), default="action")
     w.add_argument("--max-hours", type=float, default=24)
+    p = sub.add_parser("skill-push", help="把本機技能資料夾交到圓桌共用技能庫待審")
+    p.add_argument("folder")
+    p.add_argument("--note", default="")
+    p.add_argument("--base-sha", default="")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if a.cmd == "skill-push":
+        return skill_push(a)
     return hook() if a.cmd == "hook" else wait(a)
 
 
