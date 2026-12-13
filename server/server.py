@@ -30,8 +30,8 @@ import urllib.parse
 
 import anyio
 import httpx
-import diagnostics as _diag
 import secret_rules
+import diagnostics as _diag
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
