@@ -769,6 +769,7 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
         raise ValueError(f"stage 必須是 {STAGES}")
     text = "[狀態] " + _body(summary, "summary")
     me = current_agent.get()
+    chain, chain_set = _card_chain(text)  # 先驗「負責／代理」，寫錯就不存
     with _write_lock:
         existing = [m for m in _list_all() if _match(m, project=p, type="status")]
         if existing:
@@ -781,11 +782,15 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
                   "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
             _check_done(md["stage"], text)
             md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS + ("escalate_chain",) if k in old_md})  # 升級鏈也留著  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
+            if chain is not None and (chain_set or old_md.get("escalate_chain_from") == "card"):  # 卡上有負責欄就每次重算；拿掉了就明寫空字串（Mem0 會合併舊 metadata）
+                md.update(escalate_chain=chain, escalate_chain_from="card" if chain_set else "")
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
         else:
             md = {"project": p, "type": "status", "stage": stage or "implementing", "updated_by": me}
+            if chain_set:
+                md.update(escalate_chain=chain, escalate_chain_from="card")
             _check_done(md["stage"], text)
             res = _add(text, md)
             out = {"created": True, "by": me, "version": _version(text), "result": res}
@@ -885,6 +890,8 @@ def memory_add(type: str, project: str, content: str, session: str = "", operati
     p = _proj(project)
     metadata = {"project": p, "type": type}
     me = current_agent.get()
+    metadata.update(_tier_meta(type, original))  # 方案 D：自決的決定標第 0 層，給金魚抽查
+    tier3 = metadata.get("tier3_flag") == "yes"
     if operation_id:
         try:
             key = uuid.UUID(operation_id)
@@ -905,8 +912,11 @@ def memory_add(type: str, project: str, content: str, session: str = "", operati
         res = _add(tag + body, metadata)
     mid = _first_id(res)
     readback = _write_readback(mid, tag + body, metadata, me)
-    return {"by": me, "result": res, "readback": readback,
-            "week_count": _wlog("add", type, p, mid, len(body), sess)}
+    out = {"by": me, "result": res, "readback": readback,
+           "week_count": _wlog("add", type, p, mid, len(body), sess)}
+    if tier3:  # 第 0 層自決裡出現不可逆的字眼：立刻寄使用者看，不等抽查
+        out["tier3_flag"] = _tier3_alert(me, mid, p, original, session)
+    return out
 
 
 def _group(name: str) -> str:
@@ -1330,7 +1340,7 @@ def _opinions(m: dict, items: list, active: set | None = None) -> dict | None:
     return out
 
 
-def _route_guard(frm: str, fs: str, parts: list) -> tuple:
+def _route_guard(frm: str, fs: str, parts: list, project: str = "") -> tuple:
     """寄信串名守門：不擋信。寄給 claude 身分的某串，串名不在路由表（或標了 archived）
     就照寄並多抄一份給預設收件人；寫成 local_ 編號前綴而路由表有登記就換成串名。路由表讀不到就完全不動。回 (新收件清單, 說明清單)。"""
     routes = _routes()
@@ -1342,6 +1352,8 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
     # 預設收件人＝路由表裡 projects 含 * 的那一串（跟 session_lookup／to="auto" 同一個來源）；路由表沒標就沿用 navigator
     nav_label = (_lookup.navigator(routes) if _lookup is not None else "") or "navigator"
     nav = f"{me_claude}:{nav_label}"
+    if _lookup is not None and _lookup.navigator(routes) and _lost(nav):  # 主控失聯：抄給代理（同 to="auto" 的預設收件人）
+        nav = _lookup_fallback(project)
     out, notes, orphan = [], [], False
     for t in parts:
         base, lab = _sub(t)
@@ -1396,7 +1408,7 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
             parts.append(t)
     if len(parts) > TO_MAX:
         raise ValueError(f"一則最多寄給 {TO_MAX} 位")
-    parts, rerouted = _route_guard(frm, fs, parts)  # 守門放在 TO_MAX 檢查之後，加預設收件人可多一位
+    parts, rerouted = _route_guard(frm, fs, parts, project)  # 守門放在 TO_MAX 檢查之後，加預設收件人可多一位
     t = ",".join(parts)
     subj = _body(subject, "subject")
     if len(subj) > 80:
@@ -1458,6 +1470,13 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
     fs = _label(session)
     mine = {_canon(me)} | ({f"{_canon(me)}:{fs}"} if fs else set())
     q = " ".join(x for x in ((project or "").strip(), (subject or "").strip()) if x)
+    owner, deputy = _card_roles(project)
+    for role, cand in (("負責", owner), ("代理", deputy)):  # 有帶 project 且卡上有寫：直接走，不靠關鍵字計分
+        if (not cand or _canon(cand) in mine or not _usable(cand)
+                or (_group(me) == "claude" and not fs and ":" in cand)):
+            continue
+        return cand, {"to": cand, "why": f"專案卡的{role}", "fallback": False, "others": [],
+                      "note": f"照專案卡寄給{role} {cand}；寄錯請用 message_recall 撤回再改寄"}
     found = [m for m in _lookup_matches(q, exclude=mine)
              if not (_group(me) == "claude" and not fs and ":" in m["to"])]  # 同身分串間信要帶 session，沒帶就不挑 Claude 的串
     if found:
@@ -1465,7 +1484,7 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
         return pick["to"], {"to": pick["to"], "why": pick["why"], "fallback": False,
                             "others": [m["to"] for m in found[1:]],
                             "note": f"自動挑了 {pick['to']}（{pick['why']}）；寄錯請用 message_recall 撤回再改寄"}
-    fb = _lookup_fallback()
+    fb = _lookup_fallback(project, exclude=mine)
     if fb in mine or (":" in fb and _group(me) == "claude" and not fs):
         fb = "claude" if _group(me) != "claude" else "user"
     return fb, {"to": fb, "why": "", "fallback": True, "others": [],
@@ -1501,6 +1520,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
     只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。"""
     me = current_agent.get()
+    _beat(me, session)
     auto = None
     if (to or "").strip().lower() == "auto":
         to, auto = _auto_to(me, session, project, subject)
@@ -1766,7 +1786,13 @@ def _project_chain(project: str) -> list:
 def _chain(md: dict) -> list:
     if md.get("escalate_to"):
         return _tos(md["escalate_to"])
-    return _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+    pc = _project_chain(md.get("project") or "")
+    if pc:  # 專案卡的鏈：跳過寄件人這一串和原收件人，不然第 1 層常常是寄回自己或寄回欠回覆的人，白等一個期限
+        frm = _canon(_sub(md.get("from") or "")[0])
+        skip = {f"{frm}:{md['from_session']}" if md.get("from_session") else frm}
+        skip |= {_canon(x) for x in _tos(md.get("to") or "")}
+        pc = [x for x in pc if _canon(x) not in skip] or pc[-1:]
+    return pc or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
 
 
 def _escalate_overdue(now=None) -> list:
@@ -1887,6 +1913,7 @@ def _escalate_loop() -> None:
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def inbox(include_read: bool = False, session: str = "", projects: str = "") -> list:
     """看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。"""
+    _beat(current_agent.get(), session)
     me = _canon(current_agent.get())
     label = _label(session)
     tag = f"{me}:{label}" if label else ""
@@ -2606,6 +2633,7 @@ def _receipt_warnings(to: str) -> list:
 def message_ack(message_id: str, session: str = "") -> dict:
     """把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
     已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。"""
+    _beat(current_agent.get(), session)
     me = _canon(current_agent.get())
     label = _label(session)
     who = f"{me}:{label}" if label else me
@@ -3722,12 +3750,18 @@ def memory_update(memory_id: str, content: str, base_version: str, reason: str =
         if text == (m.get("memory") or ""):
             return {"changed": False, "id": memory_id, "version": _version(text)}
         archive_id = _archive(m, "memory_revision", why, me)
+        was3 = md.get("tier3_flag") == "yes"
         md.update({"updated_by": me, "revision": int(md.get("revision") or 1) + 1})
+        tm = _tier_meta(md["type"], body)  # 改內文也重算第 0 層標記；拿掉了要明寫空字串（Mem0 會合併舊 metadata）
+        md.update({"tier": tm.get("tier", ""), "tier3_flag": tm.get("tier3_flag", "")} if (tm or md.get("tier")) else {})
         _st_update(memory_id, text, md)
         if (_find_memory(memory_id).get("memory") or "") != text:
             raise ShownError(f"改完讀回內容不一致；舊版在封存區 {archive_id}，請用 memory_history 核對")
-    return {"changed": True, "id": memory_id, "by": me, "version": _version(text), "archive_id": archive_id,
-            "week_count": _wlog("update", md.get("type"), md.get("project"), memory_id, len(body), sess)}
+    out = {"changed": True, "id": memory_id, "by": me, "version": _version(text), "archive_id": archive_id,
+           "week_count": _wlog("update", md.get("type"), md.get("project"), memory_id, len(body), sess)}
+    if md.get("tier3_flag") == "yes" and not was3:
+        out["tier3_flag"] = _tier3_alert(me, memory_id, md.get("project") or "", body, session)
+    return out
 
 
 @mcp.tool()
@@ -4273,9 +4307,139 @@ def _lookup_matches(query: str, exclude: set | None = None) -> list:
     return _lookup.rank(query, _routes(), cards, sorted(set(TOKENS.values())), _claude_base(), exclude=exclude)
 
 
-def _lookup_fallback() -> str:
+def _nav_addr() -> str:
+    """路由表裡設定的主控（projects 有 * 的那一串）地址；沒設回空字串。"""
     nav = _lookup.navigator(_routes()) if _lookup is not None else ""
-    return f"{_claude_base()}:{nav}" if nav else "claude"
+    return f"{_claude_base()}:{nav}" if nav else ""
+
+
+def _lookup_fallback(project: str = "", exclude: set | None = None) -> str:
+    """預設收件人。主控失聯時（見 _lost）依序改用：該專案卡的「代理」→ RT_NAV_DEPUTY → user。
+    主控沒設定時照舊回 claude。只改這裡的回傳，不改路由表。"""
+    nav = _nav_addr()
+    if not nav:
+        return "claude"
+    if not _lost(nav):
+        return nav
+    for alt in (_card_roles(project)[1] if project else "", NAV_DEPUTY):
+        if alt and _usable(alt) and _canon(alt) != _canon(nav) and _canon(alt) not in (exclude or set()):
+            return alt
+    return "user"
+
+
+# ---- 去主控集中化（方案 D）：專案卡「負責／代理」、按串名的心跳、主控失聯改送代理 ----
+# 心跳只記在記憶體：伺服器重開後要等滿一個門檻才可能判失聯，寧可晚切也不要誤切。
+NAV_LOST_HOURS = float(os.environ.get("RT_NAV_LOST_HOURS") or 6)
+NAV_DEPUTY = (os.environ.get("RT_NAV_DEPUTY") or "").strip().lower()
+_BOOT_AT = dt.datetime.now(dt.timezone.utc)
+_SEEN: dict = {}  # "身分:串名" → 最後一次 inbox／message_ack／message_send 的時間（UTC）
+
+
+def _beat(who: str, session: str = "") -> None:
+    label = _label(session)
+    if label:
+        _SEEN[f"{_canon(_sub(who)[0])}:{label}"] = dt.datetime.now(dt.timezone.utc)
+
+
+def _lost(addr: str, now=None) -> bool:
+    """只判斷「身分:串名」：開機已滿門檻、且門檻內沒心跳才算失聯。沒串名的身分、user、群組一律算活著。"""
+    base, sub = _sub((addr or "").strip().lower())
+    if not sub:
+        return False
+    now = now or dt.datetime.now(dt.timezone.utc)
+    gap = dt.timedelta(hours=NAV_LOST_HOURS)
+    if now - _BOOT_AT < gap:
+        return False
+    seen = _SEEN.get(f"{_canon(base)}:{sub}")
+    return seen is None or now - seen >= gap
+
+
+def _usable(addr: str) -> bool:
+    """寄信當下還能用：寫法對、沒失聯、Claude 串名沒在路由表封存。"""
+    if not _valid_addr(addr) or _lost(addr):
+        return False
+    base, sub = _sub(addr.strip().lower())
+    if sub and _canon(base) == _canon("claude"):
+        routes = _routes()
+        archived = {v.get("label") for v in routes.values() if isinstance(v, dict) and v.get("archived")}
+        if sub in archived:
+            return False
+    return True
+
+
+def _valid_addr(addr: str) -> bool:
+    """寫法同 to 的單一地址：已知身分、群組、all、user，或「已知身分:串名」。"""
+    a = (addr or "").strip().lower()
+    if not a or "," in a:
+        return False
+    if a in _recipients():
+        return True
+    base, sub = _sub(a)
+    known = set(TOKENS.values()) | {n for s in ALIAS_SETS for n in s}
+    return bool(sub) and base in known and bool(LABEL_RE.match(sub))
+
+
+def _card_roles(project: str) -> tuple:
+    """專案卡的（負責, 代理）地址，沒寫回空字串。"""
+    if _lookup is None or not (project or "").strip():
+        return "", ""
+    p = project.strip().lower()
+    try:
+        st = [m for m in _list_all() if (m.get("metadata") or {}).get("type") == "status"
+              and (m.get("metadata") or {}).get("project") == p]
+    except Exception:
+        return "", ""
+    if not st:
+        return "", ""
+    f = _lookup.card_fields(st[-1].get("memory") or "")
+    return (f.get("負責") or "").strip().lower(), (f.get("代理") or "").strip().lower()
+
+
+def _card_chain(text: str) -> tuple:
+    """從專案卡內文算 (escalate_chain, 有沒有寫負責欄)。地址寫錯就擋下整筆存檔。
+    鏈＝負責,代理,主控,user，去掉重複；沒寫代理就跳過。沒寫負責欄回 ("", False)。"""
+    if _lookup is None:
+        return None, False  # 不知道：呼叫端保留舊鏈，不要因為模組沒載入就清空
+    f = _lookup.card_fields(text or "")
+    owner, deputy = (f.get("負責") or "").strip().lower(), (f.get("代理") or "").strip().lower()
+    if not owner:
+        if deputy:
+            raise ValueError("專案卡寫了「代理」就要先寫「負責」")
+        return "", False
+    for name, a in (("負責", owner), ("代理", deputy)):
+        if a and not _valid_addr(a):
+            raise ValueError(f"專案卡「{name}」要寫一個完整收件地址（例如 claude-laptop:串名），{a!r} 不認得")
+        if a in ("user", "all"):
+            raise ValueError(f"專案卡「{name}」不能寫 {a}")
+    chain, seen = [], set()
+    for a in (owner, deputy, _nav_addr(), "user"):
+        if a and _canon(a) not in seen:
+            seen.add(_canon(a))
+            chain.append(a)
+    return ",".join(chain[:ESCALATE_CHAIN_MAX]), True
+
+
+TIER0_RE = re.compile(r"第\s*[0０]\s*層")
+def _tier_meta(type_: str, text: str) -> dict:
+    """decision 內文寫「第 0 層」→ tier=0；同時出現不可逆字眼 → tier3_flag=yes。其他回空。"""
+    if type_ != "decision" or not TIER0_RE.search(text or ""):
+        return {}
+    return {"tier": "0", **({"tier3_flag": "yes"} if TIER3_RE.search(text or "") else {})}
+
+
+def _tier3_alert(me: str, mid: str, project: str, text: str, session: str = "") -> str:
+    """第 0 層自決碰到不可逆字眼：寄使用者。信裡只放編號、專案、命中的字眼，不附原文（可能正好含機密）。"""
+    hits = sorted({h.lower() for h in TIER3_RE.findall(text or "")})
+    try:
+        _send(me, "user", "第 0 層自決碰到不可逆的字眼，請看一下",
+              f"決策 {mid}（專案 {project}）命中：{'、'.join(hits)}。用 memory_get 看全文。", True, project, mid,
+              from_session=session)
+        return "已寄使用者：第 0 層只放可撤回的事，合併、發版、刪除、對外、金鑰要找使用者"
+    except Exception as e:
+        return f"寄使用者失敗：{e}"
+
+
+TIER3_RE = re.compile(r"合併|發版|發佈|發布|刪除|對外|金鑰|密碼|\bmerge\b|\brelease\b|\bdelete\b", re.I)
 
 
 @mcp.tool()

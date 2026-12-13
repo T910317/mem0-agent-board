@@ -10,7 +10,7 @@ import re
 
 ASCII_RE = re.compile(r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?")
 CJK_RE = re.compile(r"[㐀-鿿豈-﫿]+")
-FIELD_RE = re.compile(r"^\s*(名稱|主管|做事|現在)\s*[:：]\s*(.+?)\s*$")
+FIELD_RE = re.compile(r"^\s*(名稱|主管|做事|現在|負責|代理)\s*[:：]\s*(.+?)\s*$")
 TAG_RE = re.compile(r"^(\s*\[[^\]]{1,6}\]\s*)+")  # 專案卡開頭的「[狀態] 」
 STOP = {"的", "了", "和", "與", "跟", "要", "請", "誰", "給", "寄", "信", "哪", "一", "個", "串", "是", "在", "有", "我"}
 MIN_SCORE = 1.0  # 至少要有一個詞對上
@@ -35,7 +35,7 @@ def terms(text: str) -> list:
 
 
 def card_fields(text: str) -> dict:
-    """專案卡內文裡的「名稱／主管／做事／現在」。"""
+    """專案卡內文裡的「名稱／主管／做事／現在／負責／代理」。負責、代理寫完整收件地址（例如 claude-laptop:串名）。"""
     out = {}
     for ln in TAG_RE.sub("", text or "").splitlines():
         m = FIELD_RE.match(ln)
