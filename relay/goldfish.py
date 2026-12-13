@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as R  # noqa: E402  只借 rpc（呼叫圓桌 MCP）
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 BODY_MAX = 1000  # 圓桌 message_send 本文上限
 SUBJECT_MAX = 80
 DEFAULT_ENGINES = {
@@ -82,6 +82,7 @@ class Config:
                                "github.com,raw.githubusercontent.com,gist.githubusercontent.com").split(",") if x.strip())
         self.ref_max = int(env.get("GOLDFISH_REF_MAX_BYTES") or 60000)
         self.github_token = env.get("GITHUB_TOKEN") or ""  # 選填：讀私人倉庫的材料
+        add_secrets(self.relay_token, self.github_token, *self.tokens.values())
 
     def problems(self) -> list[str]:
         out = []
@@ -97,19 +98,53 @@ class Config:
 
 
 # ---------- 遮罩：送出去之前拿掉像祕密、內網的字串 ----------
+# 鍵名可以帶前綴（XXX_TOKEN=、DB_PASSWORD=、"api_key":），值可以有引號；鍵名前面只要不是英數就算開頭。
+_SECRET_KEY = r"[A-Za-z0-9_.-]*(?:token|api[_-]?key|secret|password|passwd|pwd|credential|private[_-]?key|access[_-]?key|auth)"
 _REDACT = [
-    (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [已遮]"),
-    (re.compile(r"(?i)\b(token|api[_-]?key|secret|password|passwd|pwd)\s*[=:]\s*\S+"), r"\1=[已遮]"),
-    (re.compile(r"\b(sk|ghp|gho|ghs|github_pat|xox[abpr])[-_][A-Za-z0-9_-]{10,}"), "[已遮金鑰]"),
-    (re.compile(r"\b(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b"), "[內網位址]"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[已遮私鑰]"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [已遮]"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s*[=:]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
+     r"\1\2[已遮]"),
+    (re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"), "[已遮帳密]@"),  # scheme://帳號:密碼@主機
+    (re.compile(r"(?<![A-Za-z0-9])(sk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abprs]|hf|npm|pypi)[-_][A-Za-z0-9_-]{10,}"), "[已遮金鑰]"),
+    (re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"), "[已遮金鑰]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[已遮金鑰]"),  # JWT
+    (re.compile(r"\b(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01])|127\.\d{1,3}|169\.254|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
+                r"\.\d{1,3}\.\d{1,3}\b"), "[內網位址]"),
+    (re.compile(r"(?i)(?<![0-9a-f:])(f[cd][0-9a-f]{2}|fe80):[0-9a-f:]*[0-9a-f]"), "[內網位址]"),  # IPv6 私有／鏈路本地
+    (re.compile(r"(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(lan|local|internal|home\.arpa|intranet|corp)\b"), "[內網主機]"),
     (re.compile(r"\b[A-Fa-f0-9]{40,}\b"), "[已遮長字串]"),
+    (re.compile(r"(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])(?=[A-Za-z0-9+/_-]*[A-Z])"
+                r"[A-Za-z0-9+/_-]{48,}={0,2}(?![A-Za-z0-9+/=])"), "[已遮長字串]"),  # 長串亂碼（要有數字和大寫，分隔線不算）
 ]
+_SECRETS: list[str] = []  # 跑腿手上真的權杖原文：不管長什麼樣，出現就遮
+
+
+def add_secrets(*values: str) -> None:
+    for v in values:
+        v = (v or "").strip()
+        if len(v) >= 6 and v not in _SECRETS:
+            _SECRETS.append(v)
+    _SECRETS.sort(key=len, reverse=True)
 
 
 def redact(text: str) -> str:
+    for v in _SECRETS:
+        text = text.replace(v, "[已遮權杖]")
     for pat, rep in _REDACT:
         text = pat.sub(rep, text)
     return text
+
+
+def protect_process() -> bool:
+    """把跑腿設成「不可傾印」：同一個使用者身分的其他程式（包括金魚）就讀不到 /proc/<跑腿>/environ、mem，
+    也不能 ptrace 它，權杖只留在跑腿身上。子程序 exec 後不繼承這個設定，不影響金魚本身。只在 Linux 有效。"""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE = 4
+    except (OSError, AttributeError):
+        return False
 
 
 def rpc_all(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) -> list:
@@ -271,8 +306,9 @@ def packet(it: dict, mats: list[tuple[str, str]]) -> str:
 
 def verdict_of(answer: str) -> str:
     first = (answer or "").strip().splitlines()[:1]
-    head = first[0] if first else ""
-    return next((v for v in VERDICTS if v in head), "無法判斷")
+    head = (first[0] if first else "").strip().lstrip("#*> ").strip()
+    m = re.match(r"^\**\s*判定\s*[：:]\s*\**\s*(有條件通過|通過|退回|無法判斷)", head)
+    return m.group(1) if m else "無法判斷"  # 只認開頭那個詞：「判定：退回（不是通過）」不會被當成通過
 
 
 def engine_of(label: str) -> str:
@@ -312,13 +348,21 @@ class Runner:
             argv = [a.replace("{prompt}", prompt) for a in argv]
             env = {k: os.environ[k] for k in self.cfg.pass_env if k in os.environ}
             try:
-                p = subprocess.run(argv, cwd=work, env=env, input=prompt if use_stdin else None,
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   timeout=self.cfg.timeout)
-            except subprocess.TimeoutExpired:
-                return 124, f"（超過 {self.cfg.timeout:g} 秒沒審完，已停掉）"
+                proc = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                        errors="replace", start_new_session=True)
             except OSError as e:
                 return 127, f"（引擎起不來：{e}）"
+            try:
+                out, err = proc.communicate(input=prompt if use_stdin else None, timeout=self.cfg.timeout)
+            except subprocess.TimeoutExpired:
+                try:  # 整個程序群組一起殺，金魚自己再開的子程序也不留
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                proc.communicate()
+                return 124, f"（超過 {self.cfg.timeout:g} 秒沒審完，已停掉）"
+            p = subprocess.CompletedProcess(argv, proc.returncode, out, err)
             ans = ""
             if "{out}" in spec and os.path.exists(out_file):
                 ans = Path(out_file).read_text(encoding="utf-8", errors="replace")
@@ -335,6 +379,7 @@ class Runner:
         if not tok:
             log(f"{label}：沒有這個身分的權杖，回不了信")
             return
+        answer = redact(answer)  # 金魚的回答也可能被誘導吐出祕密：寄出前再遮一次
         v = verdict_of(answer) if ok else "審查失敗"
         subj = f"金魚審查（{label}）：{v}｜{it.get('subject', '')}"[:SUBJECT_MAX]
         body = answer if len(answer) <= BODY_MAX else answer[:BODY_MAX - 20] + "\n…（超過上限，後面截掉）"
@@ -351,6 +396,7 @@ class Runner:
 
     def verdict_ticket(self, it: dict, t: dict, answer: str) -> bool:
         """有審查單：判定寫回單子（review_verdict），成功就標已讀並回 True；無法判斷或寫不進去回 False，改走一般回信。"""
+        answer = redact(answer)  # 寫回審查單前也遮一次
         code = VERDICT_CODE.get(verdict_of(answer))
         label = it.get("label") or ""
         tok = self.cfg.tokens.get(label)
@@ -439,6 +485,8 @@ def main(argv: list[str]) -> int:
         for p in probs:
             log("設定不完整：" + p)
         return 2
+    if not protect_process():
+        log("注意：沒辦法把跑腿設成不可傾印（不是 Linux？），同一使用者身分的程式可能讀得到權杖")
     r = Runner(cfg)
     signal.signal(signal.SIGTERM, lambda *_: r.stop.set())
     log(f"金魚審查員 {VERSION} 開始；管 {','.join(cfg.labels)}，最多同時 {cfg.max_parallel} 份")
