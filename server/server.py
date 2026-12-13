@@ -2440,10 +2440,9 @@ def _sshkey_remove(actor: str, fingerprint: str) -> dict:
 
 def _sshkey_list(agent: str = "", host: str = "") -> dict:
     by, clusters = _sshkey_view()
-    host = (host or "").strip().lower()
+    host = (host or "").strip()
     if host:
-        if not _sshk.HOST_RE.match(host):
-            raise ValueError("host 只能寫主機名或 IP")
+        host = _sshk.norm_host(host)
         who = []
         for a, ents in sorted(by.items()):
             r = _sshk.reach(ents, clusters)

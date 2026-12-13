@@ -14,7 +14,9 @@
 import base64
 import binascii
 import hashlib
+import ipaddress
 import re
+import unicodedata
 
 FP_SHOW = 8            # 顯示用：SHA256: 後面前幾碼（跟 ssh-keygen -lf 印出來的開頭一樣，終端機一眼對得上）
 MAX_KEYS_PER_AGENT = 20
@@ -32,32 +34,51 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 # 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
     r"-----\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-----|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|"
-    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:|\bpriv\s*:|"
-    r"privateExponent|\bprime[12]\b|\"d\"\s*:|\"kty\"", re.I)
-# 會被原樣存下來的欄位（hosts、cluster、note）：連續 24 個以上 base64／hex 字元就當成可能是鑰匙本體拒收。
-# ed25519 私鑰最短的寫法（32 位元組 base64 44 字、hex 64 字、PKCS#8 64 字）都會撞到；正常主機名、路徑、說明不會這麼長一串。
-_SECRETISH = re.compile(r"[A-Za-z0-9+/=]{24,}")
-_HEX_PAIRS = re.compile(r"(?:\b[0-9a-fA-F]{2}[:\s-]){6,}")  # aa:bb:cc… 或 aa bb cc…（openssl 印私鑰的樣子）
-_TOKEN = re.compile(r"[A-Za-z0-9]+")
-RANDOM_BUDGET = 24  # 所有存下來的欄位加起來，「像亂碼」的英數片段總長到這個數就拒收
+    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:|"
+    r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
+# 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
+# 因為貼錯時常見的寫法是 aa:bb:cc…、每 4 碼空一格、或 base64 被斷行。把一串的片段接起來看：
+# - 全是 hex、又有數字又有字母、用到 9 種以上不同字元、總長 24 以上 → 拒（db-01 db-02 這種重複短詞用到的字元很少，不會中）
+# - 有大寫、小寫、數字，用到 12 種以上不同字元、總長 24 以上，而且片段內「字元類別切換」很頻繁（亂碼約 65%，
+#   一般英文單字、路徑、主機名只有 30% 以下）→ 拒
+# - 不管長相，連續 40 個以上英數（不含分隔）→ 拒
+_RUN = re.compile(r"[A-Za-z0-9+=]+(?:[\s:,\-_./]{1,3}[A-Za-z0-9+=]+)*")
+_PIECE = re.compile(r"[A-Za-z0-9+=]+")
+_LONG_RUN = re.compile(r"[A-Za-z0-9+=]{40,}")
+RUN_MIN = 24
+SWITCH_RATE = 0.45
 
 
-def _classes(tok: str) -> int:
-    """字元類別（數字／大寫／小寫）切換幾次：亂碼切得很頻繁，正常字（pve-node01、MyServer、id_ed25519）切得少。"""
-    k = [0 if c.isdigit() else 1 if c.isupper() else 2 for c in tok]
-    return sum(1 for a, b in zip(k, k[1:]) if a != b)
+def _kind(c: str) -> int:
+    return 0 if c.isdigit() else 1 if c.isupper() else 2 if c.islower() else 3
 
 
-def _randomish_len(text: str) -> int:
-    """把私鑰拆碎（夾冒號、空白、-、_、逗號）塞進主機名／備註也算：看每個英數片段像不像亂碼，總長加起來。"""
-    total = 0
-    for tok in _TOKEN.findall(text or ""):
-        n, sw = len(tok), _classes(tok)
-        hexy = n >= 4 and all(c in "0123456789abcdefABCDEF" for c in tok) and any(c.isdigit() for c in tok) \
-            and any(c.isalpha() for c in tok)
-        if (n >= 10 and sw >= 5) or (5 <= n < 10 and sw >= 3) or (3 <= n < 5 and sw >= 2) or (hexy and sw >= 2):
-            total += n
-    return total
+def _looks_random(run: str) -> bool:
+    pieces = _PIECE.findall(run)
+    joined = "".join(pieces)
+    if len(joined) < RUN_MIN:
+        return False
+    distinct = len(set(joined))
+    has_d, has_u, has_l = (any(_kind(c) == k for c in joined) for k in (0, 1, 2))
+    if all(c in "0123456789abcdefABCDEF" for c in joined) and has_d and (has_u or has_l) and distinct >= 9:
+        return True
+    if has_d and has_u and has_l and distinct >= 12:
+        pairs = sw = 0
+        if len(pieces) >= 6 and max(map(len, pieces)) <= 4:  # 切得很碎（每段都 4 碼以內）：接起來整串看；一般句子總有長一點的字
+            pieces = [joined]
+        for p in pieces:
+            for a, b in zip(p, p[1:]):
+                pairs += 1
+                sw += _kind(a) != _kind(b)
+        return pairs > 0 and sw / pairs >= SWITCH_RATE
+    return False
+
+
+def secretish(text: str) -> bool:
+    text = text or ""
+    return bool(_LONG_RUN.search(text)) or any(_looks_random(m.group(0)) for m in _RUN.finditer(text))
+
+
 SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 主機名或 IP（不收帳號@、不收路徑）
 CLUSTER_RE = HOST_RE
@@ -84,9 +105,8 @@ def _guard(*fields: str) -> None:
 
 
 def _guard_stored(*fields: str) -> None:
-    """會原樣存下來、顯示在公告欄的欄位：再多擋一層「一長串 base64／hex」。"""
-    if any(_SECRETISH.search(f or "") or _HEX_PAIRS.search(f or "") for f in fields) \
-            or sum(_randomish_len(f) for f in fields) >= RANDOM_BUDGET:
+    """會原樣存下來、顯示在公告欄的欄位：再多擋一層「像鑰匙內容的亂碼」（見 secretish）。"""
+    if any(secretish(f) for f in fields):
         raise SshKeyError("hosts／cluster／note 裡有像鑰匙內容的亂碼（一長串英數、或拆成一段段的 hex／base64），整筆已拒收、沒有存；"
                           "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
 
@@ -121,14 +141,23 @@ def parse_fingerprint(s: str) -> tuple:
     return fp, algo
 
 
+def norm_host(h: str) -> str:
+    """主機名／IPv4（照原樣轉小寫）或 IPv6（轉標準寫法）；都不是就拒收（不引用原文）。"""
+    h = (h or "").strip()
+    if HOST_RE.match(h):
+        return h.lower()
+    try:
+        return str(ipaddress.IPv6Address(h))
+    except ValueError:
+        raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，63 字內；用逗號或空白隔開），不要寫帳號@或路徑")
+
+
 def split_hosts(s: str) -> list:
     out = []
     for h in re.split(r"[\s,，、;；]+", (s or "").strip()):
         if not h:
             continue
-        if not HOST_RE.match(h):
-            raise SshKeyError("hosts 只能寫主機名或 IP（英數與 . _ -，每個 63 字內，用逗號或空白隔開），不要寫帳號@或路徑")
-        hl = h.lower()
+        hl = norm_host(h)
         if hl not in out:
             out.append(hl)
     if len(out) > MAX_HOSTS_PER_KEY:
@@ -145,6 +174,9 @@ def clean_cluster(s: str) -> str:
 
 def clean_note(s: str) -> str:
     s = " ".join((s or "").split())
+    # 只收看得見的字（跟布告欄一樣）：零寬字元、方向控制、私用區、tag 字元會讓公告欄顯示跟實際內容不同
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") for c in s):
+        raise SshKeyError("note 只能用看得見的字（不收零寬字元、方向控制字元等）")
     if len(s) > NOTE_MAX:
         raise SshKeyError(f"note 最多 {NOTE_MAX} 字（例如：995 上的 ~/.ssh/id_ed25519）")
     return s

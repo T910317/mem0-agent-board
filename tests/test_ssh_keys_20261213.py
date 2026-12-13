@@ -275,11 +275,47 @@ def test_hex_split_across_hosts_refused(db):
     assert db == []
 
 
-@pytest.mark.parametrize("note", ["private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙",
-                                  "C:\\Users\\LH317\\.ssh\\id_ed25519", "backup key 2026-12-13", "MyServerName key"])
+@pytest.mark.parametrize("note", [
+    "private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙", "C:\\Users\\LH317\\.ssh\\id_ed25519",
+    "backup key 2026-12-13", "MyServerName key", "/etc/pve/priv/authorized_keys", "995 上的 /home/administrator/keys/id_rsa",
+    "C:/ProgramData/ssh/administrators_authorized_keys", "網卡 aa:bb:cc:dd:ee:ff 那台", "prime1 機房", "priv: 放 vault",
+    "Backup Key For Prod Server Number 2 In Rack A", "D:/HomeLab/Keys/R740_iDRAC9_Enterprise.pub",
+    "Proxmox VE 8.3 cluster key, ProxyJump via pve1"])
 def test_plain_notes_not_misflagged(db, note):
     _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740, 192.168.100.97, nas-ds920plus", note=note)
     assert db[0]["metadata"]["note"] == note
+
+
+@pytest.mark.parametrize("hosts", ["db-01 db-02 db-03 db-04", "k8s-m1 k8s-w1 k8s-w2 k8s-w3 k8s-w4 k8s-w5 k8s-w6 k8s-w7",
+                                   "r740xd2 r640xd1 r730xd3 r750xd4", "codex-desk.h.lh317.net, basalt.h.lh317.net",
+                                   "nas-ds920plus w680 vm219 vm305 mac-mini-m4"])
+def test_plain_hosts_not_misflagged(db, hosts):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts)
+    assert len(db) == 1
+
+
+def test_ipv6_hosts_and_lookup(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="fe80::1, 2001:DB8:0::10")
+    assert db[0]["metadata"]["hosts"] == "fe80::1,2001:db8::10"
+    assert [w["agent"] for w in _as("claude", server.ssh_key_list, host="2001:db8::10")["who_can_reach"]] == ["codex"]
+
+
+@pytest.mark.parametrize("ch", ["\u200b", "\u202e", "\U000e0041", "\x07"])
+def test_note_invisible_chars_refused(db, ch):
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="正常" + ch + "備註")
+    assert db == []
+
+
+@pytest.mark.parametrize("sep", [" ", ":", "-"])
+@pytest.mark.parametrize("step", [2, 4, 8])
+def test_chunked_seed_in_note_refused(db, sep, step):
+    """每幾碼夾一個分隔字元（貼錯時常見的樣子）。"""
+    for raw in (_SEED.hex(), base64.b64encode(_SEED).decode()):
+        note = sep.join(raw[i:i + step] for i in range(0, len(raw), step))[:80]
+        with pytest.raises(ValueError):
+            _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note=note)
+    assert db == []
 
 
 def test_cluster_reach_is_transitive():

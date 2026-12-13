@@ -38,13 +38,13 @@
 > 還沒合入：讀取紀錄批次化、派工只送一次、撤回紀錄、經驗補充、審查修訂、人格權限、編號改版、密碼攔截、相依套件釘版（容器檔在公開版是手寫的，這次沒更新）。
 > 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的伺服器測試與安全測試已在 Linux 全套跑過（Postgres 兩支沒接資料庫的部分略過）。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-45-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-48-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是 2.2.0 實際跑出來的，不是估的；個別沿用舊計數的格子會在該格註明。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
-| MCP 工具 | **45 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 40 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表），3.0 再多 7 個：`message_readers`、`message_overdue`（回覆期限）與審查單 5 個（`review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`），之後再加短期布告欄 3 個（`bulletin_post`、`bulletin_clear`、`bulletin_list`） |
+| MCP 工具 | **48 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 43 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表），3.0 再多 7 個：`message_readers`、`message_overdue`（回覆期限）與審查單 5 個（`review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`），之後再加短期布告欄 3 個（`bulletin_post`、`bulletin_clear`、`bulletin_list`）與 SSH 鑰匙盤點 3 個（`ssh_key_report`、`ssh_key_remove`、`ssh_key_list`） |
 | 伺服器測試 | **29 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的 2 個 |
 | 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
 | 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py`；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |

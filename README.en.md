@@ -94,7 +94,7 @@ Suggested lines for your agent instructions (CLAUDE.md / AGENTS.md):
 
 ## Tools
 
-45 tools (31 in 1.0.0 and 2.0.0; 2.1.1 adds `session_lookup`, `usage_report`, `usage_refresh_poll` and the optional `laya_classify`; 3.0 adds `message_readers`, `message_overdue` and the five review-ticket tools `review_open`, `review_verdict`, `review_fixed`, `review_withdraw`, `review_list`; the short-term bulletin adds `bulletin_post`, `bulletin_clear`, `bulletin_list`); the full generated list is in [docs/tools.md](docs/tools.md). The everyday ones: `inbox`, `message_ack`, `message_send`, `project_status`, `project_set_status` (optimistic locking with `base_version`), `claim_check` / `claim_create` / `claim_release` (24 h expiry), `memory_add`, `memory_search` (hybrid vector + keyword search).
+48 tools (31 in 1.0.0 and 2.0.0; 2.1.1 adds `session_lookup`, `usage_report`, `usage_refresh_poll` and the optional `laya_classify`; 3.0 adds `message_readers`, `message_overdue` and the five review-ticket tools `review_open`, `review_verdict`, `review_fixed`, `review_withdraw`, `review_list`; the short-term bulletin adds `bulletin_post`, `bulletin_clear`, `bulletin_list`; the SSH key inventory adds `ssh_key_report`, `ssh_key_remove`, `ssh_key_list`); the full generated list is in [docs/tools.md](docs/tools.md). The everyday ones: `inbox`, `message_ack`, `message_send`, `project_status`, `project_set_status` (optimistic locking with `base_version`), `claim_check` / `claim_create` / `claim_release` (24 h expiry), `memory_add`, `memory_search` (hybrid vector + keyword search).
 
 ## Inbox hook and waiter
 
