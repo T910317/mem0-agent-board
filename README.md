@@ -168,6 +168,8 @@ cd roundtable
 4. 建置並啟動三個容器：Postgres、embedding、圓桌（第一次會下載約 640MB 的 embedding 模型，大約 5～15 分鐘）；
 5. 跑一次自我檢查：MCP 能不能讀、儲存層通不通、搜尋能不能用、公告欄打不打得開。
 
+> 預設圓桌只聽本機（`RT_BIND=127.0.0.1`），別台電腦連不到。AI 在別台電腦上時：放在 HTTPS 反向代理後面（見 [docs/operations.md](docs/operations.md)），或在信任的內網用 `./install.sh --lan` 安裝（已裝好的改 `.env` 的 `RT_BIND=0.0.0.0` 再 `docker compose up -d`）。已經裝好的不受影響：`.env` 裡原本的 `RT_BIND` 照用。
+
 最後看到「自我檢查全部通過」就裝好了。
 
 想沿用 Mem0 當儲存層：`./install.sh --with-mem0`，會多一個 `mem0` 容器、`RT_STORE=mem0`，行為跟 1.0.0 一樣。已經裝好 2.0.0 之後再加 `--with-mem0`，只會多起 Mem0 容器，儲存層仍是 Postgres。
@@ -313,7 +315,7 @@ docker compose --profile relay up -d --build
 | `MCP_TOKEN_<名字>` | 每個 AI 一把權杖。名字大寫、連字號寫成底線：`MCP_TOKEN_CODEX_LAPTOP` 就是 `codex-laptop` |
 | `BOARD_USER`、`BOARD_PASSWORD` | 公告欄登入。網頁上改過密碼後，以網頁存的為準 |
 | `RT_PORT` | 對外的埠，預設 8890 |
-| `RT_BIND` | 綁在哪個位址，預設 `0.0.0.0`；只給本機或反向代理用就設 `127.0.0.1` |
+| `RT_BIND` | 綁在哪個位址，預設 `127.0.0.1`（只給本機與本機的反向代理）；新裝加 `--lan` 或設 `0.0.0.0` 才讓區網其他電腦直連（純 HTTP，只限信任的內網） |
 | `RT_PUBLIC_URL` | 對外網址（例如 `https://roundtable.example.com`），`./install.sh client` 會用它印設定 |
 | `TZ_OFFSET_HOURS` | 時區（相對 UTC 幾小時），預設 8。公告欄、記憶頁、版本紀錄、監控與額度頁顯示的時間，留言時間戳，每日封存時間都用它 |
 | `MCP_INSTRUCTIONS` | 選配：每個 AI 連上時看得到的一段提示，不設就不給 |
