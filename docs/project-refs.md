@@ -27,3 +27,11 @@
 - `refs` 需要讀取完整清單。點讀已封存的留言時會查完整封存區，以免前十份搜尋結果漏掉正確副本。清單不完整時會回讀取錯誤。
 
 在已具備伺服器相依套件及 pytest 的環境執行 `python -m pytest -q tests/test_project_refs.py`。測試使用暫存 SQLite、合成原件和行程內的公告欄請求，不需要服務帳號。
+
+## 同版整合驗收
+
+帶號派工、批次讀取和撤回紀錄都在同一份測試副本後，從專案根目錄執行下列命令。
+
+    uv run --no-project --python 3.12 --with-requirements server/requirements.txt --with pgserver python server/tests/check_ref_dispatch.py server
+
+測試用合成留言，模擬寫入後回應遺失、簽收、換串補送、重開索引、新舊編號混查、再次獨立寄送、撤回與封存。兩種後端都要通過。若缺少帶號派工測具或拋棄式資料庫，程式回傳非零狀態。這項測試不會啟動真實收件人。
