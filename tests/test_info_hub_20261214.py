@@ -548,3 +548,25 @@ def test_goldfish_receipt_round3(db):
     assert [r["day"] for r in usage.receipts_recent(now=now)] == [d]
     k, p = usage.price_for("gemini-2.5-flash-preview")
     assert k != "gemini-2.5-flash"
+
+
+def test_codex_review_pr53(db, monkeypatch):
+    """Codex 審查 PR 53：空的一天不算活躍、日均只看前 30 個日曆天、收集器沒收到 ok 要算失敗。"""
+    import datetime as dt
+    now = time.time()
+    today = dt.datetime.fromtimestamp(now, dt.timezone(dt.timedelta(hours=8))).date()
+    D = lambda i: (today - dt.timedelta(days=i)).isoformat()
+    one = [{"client": "codex", "model": "x", "input": 1, "cost": 1}]
+    usage.receipt_put({"day": D(0), "machine": "a", "entries": one}, now=now)
+    usage.receipt_put({"day": D(1), "machine": "a", "entries": []}, now=now)  # 報了但沒用
+    usage.receipt_put({"day": D(2), "machine": "a", "entries": one}, now=now)
+    usage.receipt_put({"day": D(100), "machine": "a", "entries": [{"client": "codex", "model": "x", "input": 1, "cost": 999}]}, now=now)
+    r = usage.receipt(D(0), now=now)
+    assert r["streak_days"] == 1
+    assert r["vs_daily_avg"] is None or r["vs_daily_avg"] < 10  # 100 天前那筆 $999 不算進日均
+    import collect_tokscale as ct
+    monkeypatch.setattr(ct, "run_tokscale", lambda cmd, day: [{"client": "codex", "model": "x", "input": 1}])
+    monkeypatch.setattr(ct.rt_client, "call", lambda *a, **k: [])
+    monkeypatch.setattr(ct.rt_client, "endpoint", lambda *a, **k: "http://x")
+    monkeypatch.setattr(sys, "argv", ["x", "--days", "1"])
+    assert ct.main() == 1
