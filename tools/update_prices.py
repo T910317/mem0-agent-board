@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "server" / "prices.json"
 SRC = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
-KEEP_PREFIX = ("gemini/", "xai/", "deepseek/", "mistral/", "moonshot/", "zai/", "minimax/", "dashscope/")
+KEEP_PREFIX = ("gemini/", "vertex_ai/", "xai/", "deepseek/", "mistral/", "moonshot/", "zai/", "minimax/", "dashscope/")
 NAME = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,79}$")
 
 
@@ -42,7 +42,7 @@ def trim(raw: dict) -> dict:
             if name.startswith(pre):
                 name = name[len(pre):]
                 break
-        if "/" in name or not NAME.match(name) or re.match(r"^(us|eu|apac|jp|in|au|global|us-gov)\.", name):
+        if "/" in name or not NAME.match(name) or name.startswith("ft:") or re.match(r"^[a-z][a-z-]*\.[a-z]", name):  # 區域前綴（us.）、Bedrock 廠商前綴（anthropic.、amazon.）
             continue
         pin, pout = per_m(v.get("input_cost_per_token")), per_m(v.get("output_cost_per_token"))
         if pin is None or pout is None or (pin == 0 and pout == 0):

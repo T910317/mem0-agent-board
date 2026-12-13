@@ -1327,6 +1327,7 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
 # 模型名稱對不到時依序試：去掉供應商前綴（xxx/）、[1m] 這類括號尾巴、日期尾巴、-latest，再從後面一段一段拿掉。
 PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prices.json")
 _prices = {"key": None, "data": None}
+_MODE_TAIL = re.compile(r"-(thinking|reasoning|non-reasoning|high|low|medium|xhigh|minimal|preview|exp|experimental|fast-mode)$")
 _DATE_TAIL = re.compile(r"-(20\d{6}|20\d{2}-\d{2}-\d{2}|\d{4}|v\d+(:\d+)?)$")
 
 
@@ -1374,6 +1375,9 @@ def _price_row(p):
     if pin is None or pout is None:
         return None
     out = {"in": pin, "out": pout, "cr": _num(p.get("cr"), 0, 1e5), "cw": _num(p.get("cw"), 0, 1e5)}
+    via = _txt(p.get("via"), 60)
+    if via:
+        out["via"] = via
     if out["cr"] is None:
         out["cr"] = pin  # 沒列快取價就照一般輸入價算（寧可算貴，不要算便宜）
     return out
@@ -1398,10 +1402,13 @@ def _price_candidates(model: str):
             break
         m = m2
         add(m)
-    parts = m.split("-")
-    while len(parts) > 2:
-        parts = parts[:-1]
-        add("-".join(parts))
+    # 只拿掉「模式」尾巴（思考強度、預覽版…），不碰 mini／pro／版本號這種會換價錢的段（金魚 12/14：截斷會套到別的模型的價）
+    for _ in range(3):
+        m2 = _MODE_TAIL.sub("", m)
+        if m2 == m:
+            break
+        m = m2
+        add(m)
     return seen
 
 
@@ -1412,13 +1419,13 @@ def price_for(model: str):
     for c in cands:
         for sec in ("official", "litellm"):
             if c in pr[sec]:
-                return c, pr[sec][c]
+                return c, dict(pr[sec][c], exact=c == cands[0])
     return None, None
 
 
 def _model_cost(v: dict, price: dict) -> float:
     return ((v.get("in") or 0) * price["in"] + (v.get("out") or 0) * price["out"]
-            + (v.get("cache") or 0) * price["cr"] + (v.get("cw") or 0) * (price["cw"] or price["in"])) / 1e6
+            + (v.get("cache") or 0) * price["cr"] + (v.get("cw") or 0) * (price["in"] if price["cw"] is None else price["cw"])) / 1e6
 
 
 def _mt_row(c):
@@ -1435,7 +1442,10 @@ def prices_for_models(models) -> dict:
     for m in list(models)[:MT_MODELS * 4]:
         k, p = price_for(m)
         if p:
-            out[m] = {"in": p["in"], "out": p["out"], "cr": p["cr"], "cw": p["cw"] or p["in"], "as": k, "src": p["src"]}
+            out[m] = {"in": p["in"], "out": p["out"], "cr": p["cr"], "cw": p["in"] if p["cw"] is None else p["cw"],
+                      "as": k, "src": p["src"], "exact": p["exact"]}
+            if p.get("via"):
+                out[m]["via"] = p["via"]
     return out
 
 
@@ -1470,7 +1480,7 @@ def invoice(month: str = "", now: float = None) -> dict:
             unpriced.append(base)
             continue
         usd = _model_cost(v, p)
-        lines.append(dict(base, priced_as=k, price_source=p["src"],
+        lines.append(dict(base, priced_as=k, price_source=p["src"], price_exact=p["exact"],
                           unit_usd_per_m={"in": p["in"], "out": p["out"], "cache_read": p["cr"]}, usd=round(usd, 4)))
     lines.sort(key=lambda r: -r["usd"])
     total = sum(r["usd"] for r in lines)

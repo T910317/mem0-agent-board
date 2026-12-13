@@ -439,3 +439,12 @@ def test_update_prices_trim():
 
 def test_dockerfile_ships_prices():
     assert "prices.json" in (ROOT / "server" / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_no_wrong_price_by_truncation():
+    for m in ("gpt-5.2-mini", "gpt-6-sol-mini", "gpt-6-astra-pro", "claude-fable-5-3"):
+        assert usage.price_for(m) == (None, None), m
+    k, p = usage.price_for("claude-opus-5-5-thinking")
+    assert k == "claude-opus-5-5" and p["exact"] is False
+    assert usage.price_for("codex-auto-review")[1]["via"] == "gpt-5.6-luna"
+    assert usage.price_for("gpt-5.4")[1]["exact"] is True  # 帶點的模型名沒被當成廠商前綴濾掉

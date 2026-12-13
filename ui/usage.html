@@ -1866,7 +1866,7 @@ const PRICE={"p": {"claude-fable-5-1": {"in": 10, "out": 50, "cr": 0.25, "cw": 1
 // 2.25.3：伺服器送來的價目（server/prices.json，官方價優先、LiteLLM 補缺、模型名稱伺服器先對好）優先，沒有才用這頁內建的
 const SPR=()=>(data&&data.prices&&data.prices.p)||{},FX=()=>(data&&data.prices&&data.prices.fx&&+data.prices.fx.rate)||PRICE.fx.rate;
 const costOf=r=>{if(r.p==='local')return {kind:'local'};const p=SPR()[r.m]||PRICE.p[r.m];if(!p)return {kind:'na'};
-return {kind:'ok',usd:((r.v.in||0)*p.in+(r.v.out||0)*p.out+(r.v.cache||0)*p.cr+(r.v.cw||0)*p.cw)/1e6,via:p.via}};
+return {kind:'ok',usd:((r.v.in||0)*p.in+(r.v.out||0)*p.out+(r.v.cache||0)*p.cr+(r.v.cw||0)*p.cw)/1e6,via:p.via||(p.exact===false&&p.as?p.as:undefined)}};
 const USD=v=>'$'+(v>=100?Math.round(v).toLocaleString('en-US'):v.toFixed(2)),NTD=v=>'NT$'+Math.round(v*FX()).toLocaleString('en-US');
 const costTd=c=>c.kind==='local'?'<td class="r pr"><span class="na">本地，不算 API 費</span></td>':c.kind==='na'?'<td class="r pr"><span class="na" title="查不到官方價格">—</span></td>':'<td class="r pr">'+USD(c.usd)+'<small>'+NTD(c.usd)+(c.via?'・照 '+esc(c.via)+' 的價':'')+'</small></td>';
 // 排序：點欄位標題，再點一次反過來；預設照合計由大到小

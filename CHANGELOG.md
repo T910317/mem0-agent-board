@@ -26,7 +26,7 @@
 
 **發票：各模型用量折算 API 牌價**
 - 新工具 `usage_invoice(month)`：某個月（或全部）各模型用量照 API 牌價折算，由貴到便宜，附一句話總結（例如「最貴：某模型 US$xx（佔 40%）」）、單價、佔比，查不到價的另列。
-- 價目表搬到 `server/prices.json`：`official` 段人工照官方價目表填（優先），`litellm` 段由新工具 `tools/update_prices.py` 從 LiteLLM 公開價目表補（目前約 500 個模型）；`MONITOR_DIR/prices.json` 可以蓋掉。模型名稱帶日期、供應商前綴、`[1m]` 也對得到。
+- 價目表搬到 `server/prices.json`：`official` 段人工照官方價目表填（優先），`litellm` 段由新工具 `tools/update_prices.py` 從 LiteLLM 公開價目表補（目前約 400 個模型）；`MONITOR_DIR/prices.json` 可以蓋掉。模型名稱帶日期、供應商前綴、`[1m]`、思考強度尾巴也對得到；不會把 mini／pro 或新版號套成別的模型的價（對不到就列「查不到價」）。
 - 額度頁（網頁 2.25.3）「各模型 token 用量」的 API 價格改用伺服器這份價目表，以前顯示「—」的模型大多有價格了。
 
 **Grok**
