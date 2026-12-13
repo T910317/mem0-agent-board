@@ -1963,7 +1963,8 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     "opinion": op})
         if md.get("receipt") == "yes":  # 要求查收的信才多這兩欄
             out[-1]["receipt_requested"] = True
-            out[-1]["receipt_hint"] = "寄件人要求查收：讀完請 message_ack 簽收；要動手的做完再用 reply_to 回覆"
+            out[-1]["receipt_hint"] = ("寄件人要求查收：讀完請 message_ack 簽收（有串名的要帶 session=串名，不然不算）；"
+                                       "要動手的做完再用 reply_to 回覆")
         report = _report_from_metadata(md)
         if report is not None:
             out[-1]["report"] = report
@@ -2044,9 +2045,11 @@ def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
         acked = [{"by": r, "at": ra.get(r) or "舊版已讀，沒記時間"} for r in _signers(m, to) if _handled(to, [r])]
         rep = next((r for r in replies if _answered_by(to, r["_got"], sender)), None)
         answered = _answered_by(to, got, sender)
-        stage = ("recalled" if recalled else "done" if closed else "replied" if answered
-                 else "acked" if acked else "pending")
+        before = "replied" if answered else "acked" if acked else "pending"
+        stage = "recalled" if recalled else "done" if closed else before
         row = {"to": to, "stage": stage, "stage_label": RECEIPT_STAGES[stage]}
+        if stage in ("done", "recalled"):  # 結案／撤回時這位原本到哪一格，看得出誰從沒簽收
+            row["before_close"] = before
         if acked:
             row["acked"] = acked if times else [{"by": a["by"]} for a in acked]
         if rep and times:  # 回信編號、誰回、幾點只給寄件人；其他人只看到格子
@@ -2132,7 +2135,12 @@ def message_ack(message_id: str, session: str = "") -> dict:
                     changed = True
             if changed:
                 _st_update(message_id, m.get("memory") or "", md)
-            return {"acked": message_id, "by": who}
+            out = {"acked": message_id, "by": who}
+            threads = [x for x in subs if x]
+            if md.get("receipt") == "yes" and not label and threads:  # 要求查收、寄給某一串：不帶串名的簽收不算查收
+                out["warning"] = (f"這封要求查收、是寄給 {'、'.join(threads)} 那一串的；不帶 session 的簽收記不到哪一串，"
+                                  f"不算查收。請用 message_ack(message_id, session=\"{threads[0]}\") 再簽一次")
+            return out
     raise ValueError("找不到這則留言")
 
 
@@ -3015,7 +3023,9 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
     簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
     mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
     只讀不寫：不標已讀、不結案、不改信；不回內文。"""
-    if mine and not (ids or "").strip():
+    if mine:
+        if (ids or "").strip():
+            raise ValueError("ids 和 mine=true 擇一：查特定幾封給 ids，列自己寄的查收信用 mine=true")
         return _receipt_mine(session)
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
@@ -3058,7 +3068,7 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
             # 要求查收的信才給四格；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
-            extra_cols = {k: rr[k] for k in (("stage", "stage_label", "acked", "replied") if md.get("receipt") == "yes"
+            extra_cols = {k: rr[k] for k in (("stage", "stage_label", "before_close", "acked", "replied") if md.get("receipt") == "yes"
                                              else ("acked",)) if k in rr}
             if _sub(to)[0] == "user":
                 recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄", **extra_cols})

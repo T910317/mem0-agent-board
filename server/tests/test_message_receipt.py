@@ -177,14 +177,17 @@ pc = [x for x in st["recipients"] if x["to"] == "codex-pc"][0]
 check("沒先簽收直接回也算已回覆，附回信編號", pc["stage"] == "replied" and pc["replied"]["id"] == rep)
 as_("claude-laptop").message_close(a, "大家都知道了", session="writer")
 check("寄件人結案後全部已辦完", set(stages(a).values()) == {"done", "n/a"})
+bc = {r["to"]: r.get("before_close") for r in rr(a)["recipients"]}
+check("結案後仍看得出每位原本在哪一格", bc["codex-laptop"] == "acked" and bc["codex-pc"] == "replied")
 
 # ---- 寄給某一串：別串不能代簽，也不能用回覆繞過 ----
 b = sid(as_("codex-laptop").message_send("claude-laptop:t1", "請 t1 查收", receipt=True))
 check("別串代簽被擋", raises(lambda: as_("claude-laptop").message_ack(b, session="t2")))
 as_("claude-laptop").message_send("codex-laptop", "我是 t2 我來回", reply_to=b, session="t2")
 check("別串回覆不推進那一串的格子", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
-as_("claude-laptop").message_ack(b)
+wa = as_("claude-laptop").message_ack(b)
 check("寄給某一串：不帶串名簽收不算（記不到哪一串）", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
+check("不帶串名簽收時，回傳告訴收件人要帶 session", "session=\"t1\"" in wa.get("warning", ""))
 as_("claude-laptop").message_ack(b, session="t1")
 r = as_("codex-laptop").message_readers(b)[0]["recipients"][0]
 check("那一串自己簽收才算，記成 身分:串名", r["stage"] == "acked" and r["acked"][0]["by"] == "claude-laptop:t1")
@@ -206,6 +209,7 @@ ids = [x["id"] for x in mine]
 check("mine 列我寄的、要求查收、沒結案的", old in ids and g in ids and a not in ids and b not in ids)
 check("mine 帶 session 只看本串", as_("claude-laptop").message_readers(mine=True, session="writer") == [])
 check("沒給 ids 也沒 mine 擋下", raises(lambda: as_("claude-laptop").message_readers()))
+check("ids 和 mine 同時給擋下", raises(lambda: as_("claude-laptop").message_readers(old, mine=True)))
 
 # ---- 逾期沒查收 ----
 c = sid(as_("claude-laptop").message_send("codex-laptop,codex-pc", "限時查收", receipt=True, due_hours=1, escalate_to="user"))
