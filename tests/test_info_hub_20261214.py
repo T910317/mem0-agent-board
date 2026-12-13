@@ -347,3 +347,17 @@ def test_grok_bad_shape_is_one_line_error(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["x"])
     assert collect_grok_usage.main() == 1
     assert "讀 xAI 餘額失敗" in capsys.readouterr().err
+
+
+def test_goldfish_round3_lows(db, monkeypatch):
+    now = time.time()
+    long_agent = "a" * 50
+    assert usage.tokens_add("long-one", 1, agent=long_agent, now=now)["ok"]
+    assert "error" in usage.tokens_forget("long-one", "a" * 40)
+    assert usage.tokens_forget("long-one", long_agent)["ok"]
+    usage.tokens_add("idle", 1, now=now - 40 * 86400)
+    assert not any(p["id"] == "idle" for p in usage.overview(now=now)["providers"])
+    monkeypatch.setenv("TZ_OFFSET_HOURS", "abc")
+    assert usage.tokens_add("tz-bad", 1, now=now)["ok"]
+    monkeypatch.setenv("RT_TOKEN", "t")
+    assert rt_tokens.add("x", input_tokens="zz") is None  # 不會讓實驗掛掉

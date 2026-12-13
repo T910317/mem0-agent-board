@@ -1041,7 +1041,10 @@ def _safe(v, n=24) -> str:
 
 
 def _tz():
-    return dt.timezone(dt.timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "8"))))
+    try:
+        return dt.timezone(dt.timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "8"))))
+    except (ValueError, OverflowError):  # 設錯了照台北算，不讓寫入跟著壞
+        return dt.timezone(dt.timedelta(hours=8))
 
 
 def _local(iso_or_ts) -> str:
@@ -1175,8 +1178,9 @@ def overview(now: float = None) -> dict:
                          "runs_out_before_reset": w.get("runs_out_before_reset"), "stale": w["stale"],
                          "age_hours": round((now - as_of) / 3600, 1) if as_of else None})
         today = next((d for d in p.get("daily") or [] if d.get("day") == v["days"][-1]), None)
-        mine = str(p.get("source") or "") == TOKENS_SOURCE  # usage_tokens_add 開的名字：今天還沒用也照列（0）
-        if mine and not today:
+        as_of = _ts(p.get("updated"))
+        mine = str(p.get("source") or "") == TOKENS_SOURCE and as_of and now - as_of <= TOKENS_ACTIVE_DAYS * 86400
+        if mine and not today:  # usage_tokens_add 開、近 30 天用過的名字：今天還沒用也照列（0）；更久沒用的就不列
             today = {"input": 0, "output": 0, "cache_read": 0, "total": 0, "requests": 0}
         if not wins and p.get("credits") is None and not today:
             continue  # 只有連線健康、沒有額度也沒有今天 token 的不列
@@ -1284,7 +1288,7 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
                              "請沿用既有的名字，或用 usage_tokens_forget 放掉不用的"}
         if row and row[1] != TOKENS_SOURCE:
             return {"error": f"{pid} 是收集程式整包回報的，不能再累加；請換一個名字（例如 {pid[:18]}-exp）"}
-        info = json.loads(row[0]) if row else {"labels": {}, "created_by": _safe(agent, 40)}
+        info = json.loads(row[0]) if row else {"labels": {}, "created_by": _txt(agent, 64)}
         nm = _safe(name, 40)
         if nm or not row:
             info["name"] = nm or pid

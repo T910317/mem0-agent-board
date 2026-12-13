@@ -44,13 +44,13 @@ def from_openai_usage(obj) -> dict:
 
 def add(provider: str, input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0, requests: int = 1,
         model: str = "", name: str = "", timeout: float = 10):
-    ep = rt_client.endpoint()
-    if not ep[1]:
-        print("rt_tokens：找不到圓桌權杖（設 RT_TOKEN）", file=sys.stderr)
-        return None
-    args = {"provider": provider, "input_tokens": int(input_tokens), "output_tokens": int(output_tokens),
-            "cache_read": int(cache_read), "requests": int(requests), "model": model, "name": name}
     try:
+        ep = rt_client.endpoint()
+        if not ep[1]:
+            print("rt_tokens：找不到圓桌權杖（設 RT_TOKEN）", file=sys.stderr)
+            return None
+        args = {"provider": provider, "input_tokens": int(input_tokens or 0), "output_tokens": int(output_tokens or 0),
+                "cache_read": int(cache_read or 0), "requests": int(requests or 0), "model": str(model or ""), "name": str(name or "")}
         res = rt_client.call(ep, "usage_tokens_add", args, timeout=timeout)
     except Exception as e:  # noqa: BLE001  統計失敗不能拖垮實驗
         print(f"rt_tokens：送圓桌失敗（{type(e).__name__}）", file=sys.stderr)
