@@ -1,0 +1,242 @@
+"""離線測試：要求查收（receipt）、簽收記時間、四格狀態、寄件端回顯、逾期沒查收升級。
+用法：python test_message_receipt.py <新版 server.py 目錄>（不連任何真實服務）"""
+import copy
+import json
+import datetime as dt
+import importlib.util
+import os
+import sys
+import types
+import uuid
+
+NEW_DIR = sys.argv[1]
+
+
+class _Any:
+    def __init__(self, *a, **k): pass
+    def __call__(self, *a, **k):
+        if len(a) == 1 and callable(a[0]) and not k:
+            return a[0]
+        return _Any()
+    def __getattr__(self, name): return _Any()
+
+
+def _stubmod(name, **attrs):
+    m = types.ModuleType(name)
+    m.__getattr__ = lambda n: _Any()
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    sys.modules[name] = m
+    return m
+
+
+class FastMCP:
+    def __init__(self, *a, **k): pass
+    def tool(self, *a, **k): return lambda f: f
+    def __getattr__(self, n): return _Any()
+
+
+for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "starlette.responses",
+          "mcp", "mcp.server", "mcp.server.transport_security"]:
+    _stubmod(n)
+_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("experience_store", register=lambda *a, **k: None)
+
+for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
+    del os.environ[k]
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
+                   "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_PC": "t3", "MCP_TOKEN_CODEX_MAX": "t4",
+                   "MCP_TOKEN_HERMES_GAMMA": "t5", "MCP_TOKEN_HERMES_BETA": "t6"})
+
+NOW = dt.datetime.now(dt.timezone.utc)
+STORE = []
+
+
+def _ts(days_ago=0.0):
+    return (NOW - dt.timedelta(days=days_ago)).isoformat()
+
+
+class FakeResp:
+    def __init__(self, data=None): self._d = data or {}
+    def raise_for_status(self): pass
+    def json(self): return self._d
+
+
+class FakeClient:
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def post(self, path, json=None, **k):
+        mid = str(uuid.uuid4())
+        STORE.append({"id": mid, "memory": json["messages"][0]["content"], "metadata": dict(json["metadata"]),
+                      "agent_id": json.get("agent_id"), "created_at": _ts(), "updated_at": _ts()})
+        return FakeResp({"results": [{"id": mid, "event": "ADD"}]})
+    def put(self, path, json=None, **k):
+        mid = path.rsplit("/", 1)[1]
+        for m in STORE:
+            if m["id"] == mid:
+                m["metadata"] = dict(json["metadata"])
+        return FakeResp()
+
+
+def load(d, name):
+    sys.path.insert(0, d)
+    spec = importlib.util.spec_from_file_location(name, os.path.join(d, "server.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sys.path.pop(0)
+    mod._list_all = lambda: copy.deepcopy(STORE)
+    if hasattr(mod, "STORE"):  # 2.0.0 起走儲存層；舊版（1.0.0）還是 _http
+        mod.STORE.http = lambda: FakeClient()
+    else:
+        mod._http = lambda: FakeClient()
+    mod._proj = lambda p: p.strip().lower()
+    return mod
+
+
+
+new = load(NEW_DIR, "server_new")
+
+
+def as_(who):
+    new.current_agent.set(who)
+    return new
+
+
+fails = []
+
+
+def check(name, cond):
+    print(("PASS " if cond else "FAIL ") + name)
+    if not cond:
+        fails.append(name)
+
+
+def raises(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
+def get(mid): return [m for m in STORE if m["id"] == mid][0]
+def sid(res): return res["result"]["results"][0]["id"]
+def age(mid, hours):  # 把期限往前推，模擬時間過去
+    md = get(mid)["metadata"]
+    md["due_at"] = (dt.datetime.fromisoformat(md["due_at"]) - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+STORE.append({"id": str(uuid.uuid4()), "memory": "x", "metadata": {"type": "note", "project": "p"}, "agent_id": "codex-laptop",
+              "created_at": _ts(0.1), "updated_at": _ts(0.1)})
+
+
+def rr(mid, who="claude-laptop"):
+    return as_(who).message_readers(mid)[0]
+
+
+def stages(mid, who="claude-laptop"):
+    return {r["to"]: r["stage"] for r in rr(mid, who)["recipients"]}
+
+
+# ---- 沒要求查收的信：行為不變，只是簽收多記時間 ----
+plain = sid(as_("claude-laptop").message_send("codex-laptop", "一般信"))
+check("一般信沒有 receipt 欄", "receipt" not in get(plain)["metadata"])
+check("一般信 inbox 不多查收欄", "receipt_requested" not in [x for x in as_("codex-laptop").inbox() if x["id"] == plain][0])
+check("沒勾要動手／徵求意見／查收，還是不能設期限", raises(lambda: as_("claude-laptop").message_send("codex-laptop", "x", due_hours=1)))
+as_("codex-laptop").message_ack(plain)
+ra = json.loads(get(plain)["metadata"]["read_at"])
+check("簽收記誰＋時間（所有信都記）", list(ra) == ["codex-laptop"] and ra["codex-laptop"].endswith("+00:00"))
+first = ra["codex-laptop"]
+as_("codex-laptop").message_ack(plain)
+check("重複簽收不改時間", json.loads(get(plain)["metadata"]["read_at"])["codex-laptop"] == first)
+
+# ---- 要求查收：四格 ----
+res = as_("claude-laptop").message_send("codex-laptop,codex-pc,user", "請確認收到新規則", receipt=True, session="writer")
+a = sid(res)
+check("receipt 記在信上、內文有提示", get(a)["metadata"].get("receipt") == "yes" and "要求查收" in get(a)["memory"])
+check("寄出回傳有查進度的說明", "message_readers" in res.get("receipt", ""))
+row = [x for x in as_("codex-laptop").inbox() if x["id"] == a][0]
+check("收件人 inbox 看得到要求查收", row.get("receipt_requested") is True and "message_ack" in row.get("receipt_hint", ""))
+check("一開始兩位待查收、使用者不適用",
+      stages(a) == {"codex-laptop": "pending", "codex-pc": "pending", "user": "n/a"})
+as_("codex-laptop").message_ack(a)
+r = rr(a)
+cl = [x for x in r["recipients"] if x["to"] == "codex-laptop"][0]
+check("簽收後變已查收，寄件人看得到誰＋時間", cl["stage"] == "acked" and cl["acked"][0]["by"] == "codex-laptop"
+      and cl["acked"][0]["at"].endswith("+00:00"))
+check("summary 一行看得懂", r["summary"] == "待查收 1／已查收 1／不適用 1" and r["receipt"] is True)
+o = [x for x in as_("codex-pc").message_readers(a)[0]["recipients"] if x["to"] == "codex-laptop"][0]
+check("不是寄件人只看到格子、看不到時間", o["stage"] == "acked" and "at" not in o["acked"][0])
+check("已讀不等於辦完：簽收後不會變已辦完", stages(a)["codex-laptop"] != "done")
+rep = sid(as_("codex-pc").message_send("claude-laptop:writer", "收到，照辦", reply_to=a))
+st = rr(a)
+pc = [x for x in st["recipients"] if x["to"] == "codex-pc"][0]
+check("沒先簽收直接回也算已回覆，附回信編號", pc["stage"] == "replied" and pc["replied"]["id"] == rep)
+as_("claude-laptop").message_close(a, "大家都知道了", session="writer")
+check("寄件人結案後全部已辦完", set(stages(a).values()) == {"done", "n/a"})
+
+# ---- 寄給某一串：別串不能代簽，也不能用回覆繞過 ----
+b = sid(as_("codex-laptop").message_send("claude-laptop:t1", "請 t1 查收", receipt=True))
+check("別串代簽被擋", raises(lambda: as_("claude-laptop").message_ack(b, session="t2")))
+as_("claude-laptop").message_send("codex-laptop", "我是 t2 我來回", reply_to=b, session="t2")
+check("別串回覆不推進那一串的格子", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
+as_("claude-laptop").message_ack(b, session="t1")
+r = as_("codex-laptop").message_readers(b)[0]["recipients"][0]
+check("那一串自己簽收才算，記成 身分:串名", r["stage"] == "acked" and r["acked"][0]["by"] == "claude-laptop:t1")
+
+# ---- 舊信：改版前簽過、沒時間 ----
+old = sid(as_("claude-laptop").message_send("codex-laptop", "舊信", receipt=True))
+get(old)["metadata"]["read_by"] = "codex-laptop"
+r = rr(old)["recipients"][0]
+check("舊版已讀算已查收、時間寫舊版", r["stage"] == "acked" and r["acked"][0]["at"] == "舊版已讀，沒記時間")
+
+# ---- 群組算一位 ----
+g = sid(as_("claude-laptop").message_send("codex", "全組查收", receipt=True))
+as_("codex-pc").message_ack(g)
+check("寄給群組算一位，任一成員簽收就算", stages(g) == {"codex": "acked"})
+
+# ---- mine：寄件端列表 ----
+mine = as_("claude-laptop").message_readers(mine=True)
+ids = [x["id"] for x in mine]
+check("mine 列我寄的、要求查收、沒結案的", old in ids and g in ids and a not in ids and b not in ids)
+check("mine 帶 session 只看本串", as_("claude-laptop").message_readers(mine=True, session="writer") == [])
+check("沒給 ids 也沒 mine 擋下", raises(lambda: as_("claude-laptop").message_readers()))
+
+# ---- 逾期沒查收 ----
+c = sid(as_("claude-laptop").message_send("codex-laptop,codex-pc", "限時查收", receipt=True, due_hours=1, escalate_to="user"))
+age(c, 2)
+od = [x for x in as_("claude-laptop").message_overdue() if x["id"] == c][0]
+check("只要求查收：沒簽也沒回就欠", sorted(od["owed"]) == ["codex-laptop", "codex-pc"])
+as_("codex-laptop").message_ack(c)
+od = [x for x in as_("claude-laptop").message_overdue() if x["id"] == c][0]
+check("簽收就還清（不用回信）", od["owed"] == ["codex-pc"])
+mine = as_("claude-laptop").message_readers(mine=True)
+check("mine 逾期的排最前面", mine[0]["id"] == c and mine[0]["overdue"]["owed"] == ["codex-pc"])
+n0 = len(STORE)
+done = new._escalate_overdue()
+esc = STORE[-1]["metadata"]
+check("逾期沒查收會升級，主旨寫清楚", c in done and esc["to"] == "user" and esc["subject"].startswith("逾期沒查收"))
+check("升級信寫查收進度", "查收進度" in esc["body"] and "codex-pc 待查收" in esc["body"])
+as_("codex-pc").message_send("claude-laptop", "看到了", reply_to=c)
+check("回覆也算還清", c not in [x["id"] for x in as_("claude-laptop").message_overdue()])
+
+# ---- 要求查收＋要動手：照舊以回覆為準 ----
+d = sid(as_("claude-laptop").message_send("codex-laptop", "查收並動手", receipt=True, needs_action=True, due_hours=1))
+as_("codex-laptop").message_ack(d)
+age(d, 2)
+od = [x for x in as_("claude-laptop").message_overdue() if x["id"] == d]
+check("要動手的信：簽收不算還清，要回覆", len(od) == 1 and od[0]["owed"] == ["codex-laptop"])
+
+# ---- 撤回 ----
+e = sid(as_("claude-laptop").message_send("codex-laptop", "寄錯了", receipt=True))
+as_("claude-laptop").message_recall(e, "寄錯對象")
+check("撤回的信顯示已撤回", stages(e) == {"codex-laptop": "recalled"})
+
+# ---- 寄件時提醒：收件人從沒簽收過 ----
+w = as_("claude-laptop").message_send("hermes-gamma", "你有在讀嗎", receipt=True)
+check("點名從沒簽收過的身分會提醒", any("hermes-gamma" in x for x in w.get("receipt_warnings", [])))
+w = as_("claude-laptop").message_send("codex-laptop", "你有在讀", receipt=True)
+check("有簽收紀錄的不提醒", "receipt_warnings" not in w)
+
+print(f"\n{'全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)}")
+sys.exit(1 if fails else 0)

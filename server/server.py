@@ -1368,8 +1368,8 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
 
 def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
            attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
-           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None) -> dict:
-    due_at = _due_at(due_hours, needs_action, ask_opinion)
+           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False) -> dict:
+    due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
         _file_path(a)
@@ -1427,6 +1427,9 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
     if ask_opinion:
         md["ask_opinion"] = "yes"
         text += "｜徵求意見：每位收件者都要用 reply_to 回覆這則"
+    if receipt:
+        md["receipt"] = "yes"
+        text += "｜要求查收：讀完請 message_ack 簽收"
     if extra:  # 伺服器內部用（例如升級信標 escalation_of），工具參數不開放
         md.update(extra)
     if (escalate_to or "").strip() and not due_at:
@@ -1468,7 +1471,8 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
-                  session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "") -> dict:
+                  session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "",
+                  receipt: bool = False) -> dict:
     """留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
     "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
     細節放 body（簡短）或寫成檔案後把路徑放 ref，不要貼長篇內容。needs_action=true 表示對方需要動手。
@@ -1488,7 +1492,10 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     不能有自己、不能重複）。升級過的那幾層有人代替原收件人回了原信，也算解決。
     沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
     不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
-    有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。"""
+    有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
+    receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
+    →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+    只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。"""
     me = current_agent.get()
     auto = None
     if (to or "").strip().lower() == "auto":
@@ -1504,9 +1511,20 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
-                ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to)
+                ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to,
+                receipt=receipt)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
+    if receipt:
+        out["receipt"] = "已要求查收；用 message_readers(ids=這封編號) 或 message_readers(mine=true) 看誰簽了"
+        new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
+        try:
+            final_to = (_find_message(new_id).get("metadata") or {}).get("to") or to
+        except ValueError:
+            final_to = to
+        warn = _receipt_warnings(me, final_to)
+        if warn:
+            out["receipt_warnings"] = warn
     report = _parse_report(_body(body, "body") if (body or "").strip() else "", me, _label(session))
     if report is not None:
         out["report"] = report
@@ -1578,7 +1596,7 @@ except ValueError:
 ESCALATE_ON = os.environ.get("ESCALATE", "1") != "0"
 
 
-def _due_at(hours, needs_action: bool, ask_opinion: bool) -> str:
+def _due_at(hours, needs_action: bool, ask_opinion: bool, receipt: bool = False) -> str:
     if not hours:
         return ""
     try:
@@ -1587,8 +1605,8 @@ def _due_at(hours, needs_action: bool, ask_opinion: bool) -> str:
         raise ValueError("due_hours 要是數字（幾小時內回）")
     if not (0 < h <= DUE_MAX_HOURS):
         raise ValueError(f"due_hours 要在 0～{DUE_MAX_HOURS} 小時之間")
-    if not (needs_action or ask_opinion):
-        raise ValueError("期限只給要對方動手（needs_action）或徵求意見（ask_opinion）的信")
+    if not (needs_action or ask_opinion or receipt):
+        raise ValueError("期限只給要對方動手（needs_action）、徵求意見（ask_opinion）或要求查收（receipt）的信")
     return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=h)).isoformat(timespec="seconds")
 
 
@@ -1651,6 +1669,10 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
         return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
+    if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清
+        readers = _readers(m)
+        return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
+                and not _handled(t, readers)]
     return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
 
 
@@ -1772,15 +1794,17 @@ def _escalate_overdue(now=None) -> list:
         if now < dt.datetime.fromisoformat(od["due_at"]) + step * level:
             continue
         target = chain[level]
-        subj = f"逾期沒回（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
+        ronly = _receipt_only(md)
+        subj = f"逾期沒{'查收' if ronly else '回'}（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
         # 大象金魚：升級信要讓沒看過前情的人（金魚）也看得懂，原信主旨、內文摘錄、誰欠、晚多久、能做什麼都寫在信裡
         orig = (md.get("body") or "").strip()
         body = (f"原信：{md.get('subject') or ''}\n"
                 + (f"原信內文摘錄：{orig[:ESCALATE_EXCERPT]}{'…' if len(orig) > ESCALATE_EXCERPT else ''}\n" if orig else "")
                 + (f"原信附檔／路徑：{md.get('ref')}\n" if md.get("ref") else "")
                 + f"寄件：{md.get('from')}{':' + md['from_session'] if md.get('from_session') else ''} → {md.get('to')}"
-                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要動手'}，原信編號 {m.get('id')}）\n"
-                f"期限 {_due_label(od['due_at'])}，已晚 {od['late_hours']} 小時；還沒回：{'、'.join(od['owed'])}。\n"
+                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要求查收' if ronly else '要動手'}，原信編號 {m.get('id')}）\n"
+                f"期限 {_due_label(od['due_at'])}，已晚 {od['late_hours']} 小時；{'還沒簽收也沒回' if ronly else '還沒回'}：{'、'.join(od['owed'])}。\n"
+                + (f"查收進度：{_receipt_line(m, items)}\n" if md.get("receipt") == "yes" else "")
                 + (f"之前已升級給：{'、'.join(chain[:level])}，都還沒解決。\n" if level else "")
                 + "你可以：直接替他們回原信（reply_to 原信編號，回了就算解決、不再往下升級）、催原收件人、或請寄件人 message_close 放棄等待。"
                 "這封由伺服器自動寄出，每層只寄一次。")
@@ -1938,6 +1962,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     "created": m.get("created_at"), "read": read, "reply_to": md.get("reply_to") or "",
                     "reply_to_info": info, "ask_opinion": bool(op), "you_owe_opinion": owe,
                     "opinion": op})
+        if md.get("receipt") == "yes":  # 要求查收的信才多這兩欄
+            out[-1]["receipt_requested"] = True
+            out[-1]["receipt_hint"] = "寄件人要求查收：讀完請 message_ack 簽收；要動手的做完再用 reply_to 回覆"
         report = _report_from_metadata(md)
         if report is not None:
             out[-1]["report"] = report
@@ -1950,9 +1977,114 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     return out
 
 
+# ── 要求查收（掛號信）──
+# 寄件時 receipt=true 記 receipt=yes。每位收件人分四格：待查收 → 已查收（message_ack，read_at 記誰＋哪串＋第一次幾點）
+# → 已回覆（reply_to，規則同逾期的「誰回過」）→ 已辦完（寄件人或使用者把整封結案）。已讀不等於辦完。
+# 收件人單位跟 to 欄一樣：寄給群組或 all 算一位，成員任何一位簽收／回覆就算；要每位都簽就把他們分開寫在 to。
+RECEIPT_STAGES = {"pending": "待查收", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
+                  "recalled": "已撤回", "n/a": "不適用"}
+RECEIPT_MINE_MAX = 20
+
+
+def _read_at(m: dict) -> dict:
+    """read_at 欄（{"身分:串名": UTC 時間}）；沒有或壞掉回空字典。"""
+    raw = (m.get("metadata") or {}).get("read_at") or ""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+
+
+def _receipt_only(md: dict) -> bool:
+    """只要求查收（沒勾要動手、沒徵求意見）：逾期以「沒簽收也沒回」算；其他信照舊以「沒回」算。"""
+    return md.get("receipt") == "yes" and md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes"
+
+
+def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
+    """每位收件人的查收狀態。times=False 不給時間（不是寄件人的人只看得到格子）。"""
+    md = m.get("metadata") or {}
+    readers = [_canon(r) for r in _readers(m)]
+    ra = {_canon(k): v for k, v in _read_at(m).items()}
+    got = _repliers(m, items)
+    sender = _canon(_sub(md.get("from") or "")[0])
+    fs = md.get("from_session") or ""
+    replies = []  # 直接回這封的信（不算撤回的、伺服器代寄的升級信、寄件人同一串自己的追問）
+    for x in items:
+        xm = x.get("metadata") or {}
+        if (xm.get("type") != "message" or xm.get("reply_to") != m.get("id") or _recalled(x) or xm.get("escalation_of")
+                or (_canon(_sub(xm.get("from") or "")[0]) == sender and (xm.get("from_session") or "") == fs)):
+            continue
+        base = _canon(_sub(xm.get("from") or "")[0])
+        who = base + (f":{xm['from_session']}" if xm.get("from_session") else "")
+        replies.append({"id": x.get("id"), "by": who, "at": str(x.get("created_at") or ""),
+                        "_got": {base} | ({who} if who != base else set())})
+    replies.sort(key=lambda r: r["at"])
+    closed, recalled = _closed(m), _recalled(m)
+    rows = []
+    for to in _tos(md.get("to")):
+        if _sub(to)[0] == "user":
+            rows.append({"to": to, "stage": "n/a", "stage_label": "不適用（AI 不替使用者簽收，要看公告欄）"})
+            continue
+        acked = [{"by": r, "at": ra.get(r) or "舊版已讀，沒記時間"} for r in readers if _handled(to, [r])]
+        rep = next((r for r in replies if _answered_by(to, r["_got"], sender)), None)
+        answered = _answered_by(to, got, sender)
+        stage = ("recalled" if recalled else "done" if closed else "replied" if answered
+                 else "acked" if acked else "pending")
+        row = {"to": to, "stage": stage, "stage_label": RECEIPT_STAGES[stage]}
+        if acked:
+            row["acked"] = acked if times else [{"by": a["by"]} for a in acked]
+        if rep:
+            row["replied"] = {"id": rep["id"], "by": rep["by"]} | ({"at": rep["at"]} if times else {})
+        elif answered:
+            row["replied"] = {"note": "回在寄件人的追問信上"}
+        rows.append(row)
+    return rows
+
+
+def _receipt_summary(rows: list) -> str:
+    n = {}
+    for r in rows:
+        n[r["stage"]] = n.get(r["stage"], 0) + 1
+    return "／".join(f"{RECEIPT_STAGES[k]} {n[k]}" for k in RECEIPT_STAGES if n.get(k))
+
+
+def _receipt_line(m: dict, items: list) -> str:
+    """升級信用的一行：每位收件人在哪一格（不給時間）。"""
+    return "、".join(f"{r['to']} {r['stage_label'][:3]}" for r in _receipt_rows(m, items, times=False))
+
+
+def _receipt_warnings(frm: str, to: str) -> list:
+    """寄要求查收的信時提醒：點名的收件人在還沒封存的留言裡從沒簽收過任何信，多半沒有東西在幫它讀信。"""
+    try:
+        items = _list_all()
+    except Exception:
+        return []
+    signed = set()
+    for m in items:
+        if (m.get("metadata") or {}).get("type") != "message":
+            continue
+        for r in _readers(m):
+            rc = _canon(r)
+            signed.add(rc)
+            signed.add(_sub(rc)[0])
+    out = []
+    for t in _tos(to):
+        base, sub = _sub(t)
+        if base == "user" or t == "all" or t in _groups():
+            continue
+        want = f"{_canon(base)}:{sub}" if sub else _canon(base)
+        if want not in signed and _canon(base) not in signed:
+            out.append(f"{t} 最近沒有簽收過任何信（可能沒有程式幫它讀信）；要它做事請另外叫醒，或改寄負責的串")
+        elif sub and want not in signed:
+            out.append(f"{t} 這一串最近沒簽收過信（同身分其他串有）；確認串名沒寫錯、那一串還在")
+    return out
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_ack(message_id: str, session: str = "") -> dict:
-    """把一則留言標為已讀。Claude 串要帶 session=串名，只標本串。"""
+    """把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
+    已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。"""
     me = _canon(current_agent.get())
     label = _label(session)
     who = f"{me}:{label}" if label else me
@@ -1972,6 +2104,9 @@ def message_ack(message_id: str, session: str = "") -> dict:
             changed = False
             if who not in {_canon(r) for r in readers}:  # 舊名已標過也算，不重複寫
                 md["read_by"] = ",".join(readers + [who])
+                ra = _read_at(m)  # 第一次簽收的時間（誰＋哪串＋幾點）；舊信沒有這欄就從這次開始記
+                ra[who] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                md["read_at"] = json.dumps(ra, ensure_ascii=False, separators=(",", ":"))
                 changed = True
             if _recalled(m):  # 看過撤回通知：記進 recall_seen，收件匣就不再列
                 seen = [x for x in (md.get("recall_seen") or "").split(",") if x]
@@ -2827,13 +2962,43 @@ def memory_list(project: str = "", type: str = "", limit: int = LIST_PAGE, offse
             "items": [_fmt(m) if full else _brief(m, []) for m in page]}
 
 
+def _receipt_mine(session: str = "") -> list:
+    """message_readers(mine=true)：我寄出、要求查收、還沒結案的信。逾期的先列，其餘新的在前。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    items = _list_all()
+    active = _active(items)
+    rows = []
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "message" or md.get("receipt") != "yes" or _closed(m) or _is_test(m):
+            continue
+        if _canon(_sub(md.get("from") or "")[0]) != me or (label and (md.get("from_session") or "") != label):
+            continue
+        rr = _receipt_rows(m, items, times=True)
+        od = _overdue(m, items, None, active) if md.get("due_at") else None
+        row = {"id": m.get("id"), "to": md.get("to"), "subject": md.get("subject"), "created": m.get("created_at"),
+               "summary": _receipt_summary(rr), "waiting": [r["to"] for r in rr if r["stage"] in ("pending", "acked")]}
+        if od:
+            row["overdue"] = {"late_hours": od["late_hours"], "owed": od["owed"]}
+        rows.append(row)
+    rows.sort(key=lambda r: str(r.get("created") or ""), reverse=True)
+    rows.sort(key=lambda r: -(r.get("overdue") or {}).get("late_hours", -1))
+    return rows[:RECEIPT_MINE_MAX]
+
+
 @mcp.tool()
-def message_readers(ids: str) -> list:
-    """唯讀查信：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人讀了沒、有沒有結案。
-    只讀不寫：不標已讀、不結案、不改信；不回內文。已讀名單沒有存時間，所以不回已讀時間。"""
+def message_readers(ids: str = "", mine: bool = False, session: str = "") -> list:
+    """唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
+    待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+    簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
+    mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
+    只讀不寫：不標已讀、不結案、不改信；不回內文。"""
+    if mine and not (ids or "").strip():
+        return _receipt_mine(session)
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
-        raise ValueError("ids 至少給一個留言編號")
+        raise ValueError("ids 至少給一個留言編號（或用 mine=true 列你寄出、要求查收的信）")
     if len(want) > 10:
         raise ValueError("一次最多 10 個")
     bad = [x for x in want if not re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", x)]
@@ -2867,18 +3032,23 @@ def message_readers(ids: str) -> list:
             continue
         md = m.get("metadata") or {}
         readers = [_canon(r) for r in _readers(m)]
+        mine_view = _canon(_sub(md.get("from") or "")[0]) == _canon(current_agent.get())
+        rrows = _receipt_rows(m, items, times=mine_view)
         recips, matched = [], set()
-        for to in _tos(md.get("to")):
+        for to, rr in zip(_tos(md.get("to")), rrows):
+            extra_cols = {k: rr[k] for k in ("stage", "stage_label", "acked", "replied") if k in rr}
             if _sub(to)[0] == "user":
-                recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄"})
+                recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄", **extra_cols})
                 continue
             by = [r for r in readers if _handled(to, [r])]
             matched.update(by)
-            recips.append({"to": to, "read": bool(by), "read_by": by})
+            recips.append({"to": to, "read": bool(by), "read_by": by, **extra_cols})
         row = {"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
                "to": md.get("to"), "subject": md.get("subject"), "project": md.get("project"),
                "created": m.get("created_at"), "needs_action": md.get("needs_action") == "yes",
-               "recipients": recips, "read_by": readers, "read_time": "沒存（已讀名單只記名字）",
+               "recipients": recips, "read_by": readers,
+               "read_time": "見各收件人的 acked（第一次簽收時間）" if mine_view else "只給寄件人看",
+               "receipt": md.get("receipt") == "yes", "summary": _receipt_summary(rrows),
                "closed": _closed(m)}
         extra = [r for r in readers if r not in matched]
         if extra:
