@@ -8,7 +8,7 @@
 - 任何欄位看起來像私鑰（PEM 標頭、OpenSSH／PuTTY 私鑰格式、很長一段 base64）整筆拒收、什麼都不存，
   錯誤訊息也不引用使用者給的內容（不會把私鑰抄進回應、紀錄或錯誤）。
 - 防的是「不小心貼錯」（整塊私鑰、整行、整串 base64／hex，或拆成一段段的常見寫法）。
-  手上有私鑰的 AI 存心把它切成很碎的小片段偷渡，這裡擋不完（它用 message_send 也一樣送得出去），
+  手上有私鑰的 AI 存心把它切成很碎的小片段、或拆成好幾台「主機名」偷渡，這裡擋不完（它用 message_send 也一樣送得出去），
   那是信任問題，不在君子協定的範圍；指紋欄格式本身也無法分辨「43 碼的指紋」和「43 碼的別的東西」。
 """
 import base64
@@ -34,18 +34,18 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 # 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
     r"-{4,}\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-{4,}|-{4,}\s*BEGIN\s+(OPENSSH|RSA|DSA|EC|ENCRYPTED)\b|"
-    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:|"
+    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:\s*\(|"
     r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
 # 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
 # 因為貼錯時常見的寫法是 aa:bb:cc…、每 4 碼空一格、或 base64 被斷行。把一串的片段接起來看：
 # - 全是 hex、又有數字又有字母、用到 9 種以上不同字元、總長 24 以上 → 拒（單一欄位裡 db-01 db-02 這種重複短詞用到的字元很少，不會中；
-#   hosts 跨主機接起來看時另外先拿掉「字首＋編號」的名字，見 _guard_hosts）
+#   hosts 每台各看各的，見 _guard_hosts）
 # - 有大寫、小寫、數字，用到 12 種以上不同字元、總長 24 以上，而且片段內「字元類別切換」很頻繁（亂碼約 65%，
 #   一般英文單字、路徑、主機名只有 30% 以下）→ 拒
 # - 不管長相，連續 40 個以上英數（不含分隔）→ 拒
 _RUN = re.compile(r"[A-Za-z0-9+=]+(?:[\s:,\-_./]{1,3}[A-Za-z0-9+=]+)*")
 _PIECE = re.compile(r"[A-Za-z0-9+=]+")
-_LONG_RUN = re.compile(r"[A-Za-z0-9+=_-]{40,}")  # 不含 /：長路徑不算
+_LONG_RUN = re.compile(r"[A-Za-z0-9+=]{40,}")  # 不含 / - _：長路徑、長主機名不算（被切開的交給 _looks_random 接起來看）
 RUN_MIN = 24
 SWITCH_RATE = 0.40
 
@@ -98,7 +98,6 @@ def secretish(text: str) -> bool:
 SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9][A-Za-z0-9_-]{0,62}(\.[A-Za-z0-9_-]{1,63})*\.?$")  # 主機名（FQDN 253 字、每段 63）或 IPv4；不收帳號@、路徑
 CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
-HOSTS_JOIN_MIN = 40  # 跨主機接起來看亂碼的門檻（比單一欄位高：一串 hex 樣子的短主機名很常見，拆開的私鑰則是 64 碼）
 _ALGO_TAIL = re.compile(r"\(([A-Z0-9-]{2,12})\)\s*$")
 
 PRIVATE_REFUSED = ("看起來像私鑰，整筆已拒收，什麼都沒有存。請只給公鑰（.pub 檔裡那一行）或 "
@@ -136,15 +135,11 @@ def _is_ip(h: str) -> bool:
         return False
 
 
-_SERIAL_NAME = re.compile(r"^[A-Za-z]{1,8}[-_]?\d{1,4}$")
-
-
 def _guard_hosts(hs: list) -> None:
-    """主機清單：IP 不看（IPv6 天生就是一串 hex）；每台單獨看，再把非 IP 的接起來用較高門檻看（擋把私鑰拆成好幾台主機名）。"""
-    names = [h for h in hs if not _is_ip(h)]
-    # 跨主機接起來看時，「字首＋編號」的命名（db01、dc-12、web7）先拿掉：成排的機群名接起來會像一串 hex
-    rest = [h for h in names if not _SERIAL_NAME.match(h)]
-    if any(secretish(h) for h in names) or _looks_random(",".join(rest), HOSTS_JOIN_MIN):
+    """主機清單：IP 不看（IPv6 天生就是一串 hex）；其他每台單獨看像不像亂碼。"""
+    # 每台各看各的，不跨主機接起來看：成排的機群名（db01…db10、k8sWorker1…）接起來很容易像亂碼，
+    # 而「把私鑰拆成好幾台主機名」不是不小心貼錯會出現的樣子（屬於存心偷渡，不在範圍內）
+    if any(secretish(h) for h in hs if not _is_ip(h)):
         raise SshKeyError("hosts 裡有像鑰匙內容的亂碼（一長串英數、或拆成好幾段的 hex／base64），整筆已拒收、沒有存；"
                           "hosts 只寫主機名或 IP")
 
@@ -231,7 +226,8 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
     """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
     _guard(fingerprint, public_key, hosts, cluster, note)
     _guard_stored(cluster, note)
-    if ((fingerprint or "").split(None, 1) or [""])[0] in KEY_ALGOS and not (public_key or "").strip():
+    fparts = (fingerprint or "").split()
+    if len(fparts) >= 2 and fparts[0] in KEY_ALGOS and fparts[1].startswith("AAAA") and "SHA256:" not in fingerprint.upper() and not (public_key or "").strip():
         fingerprint, public_key = "", fingerprint  # 把 .pub 那一行貼到 fingerprint 欄：當成 public_key 收
     if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
         raise SshKeyError("fingerprint 和 public_key 二選一給一個（只給公開的那部分）")

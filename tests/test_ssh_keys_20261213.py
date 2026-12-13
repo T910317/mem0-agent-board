@@ -268,16 +268,40 @@ def test_split_or_labelled_private_forms_refused(db, note):
     assert db == []
 
 
-def test_hex_split_across_hosts_refused(db):
-    h = _SEED.hex()
-    with pytest.raises(ValueError):
-        _as("codex", server.ssh_key_report, fingerprint=FP, hosts=f"{h[:22]},{h[22:44]},{h[44:]}")
+@pytest.mark.parametrize("hosts", ["gke-prod-cluster-default-pool-3f2a1b9c-x7kq", "kubernetes-production-worker-node-group-01.example.com",
+                                   "k8sMaster1,k8sWorker1,k8sWorker2,k8sWorker3,k8sWorker4",
+                                   "ESX7-HostA,ESX7-HostB,vCSA8-Prod,NSX4-Mgr01,vROps8-Node1",
+                                   "MyNAS,HomeLab01,GPU-Box3,Win11-Dev,Ubuntu22-Srv,Debian12-Ct"])
+def test_long_and_mixed_case_fleet_names_ok(db, hosts):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts, cluster="production-kubernetes-cluster-ap-northeast-1",
+        note="~/.ssh/id_ed25519_github_actions_deploy_production")
+    assert len(db) == 1
+
+
+def test_whole_secret_as_one_host_refused(db):
+    for h in (_SEED.hex()[:60], base64.b64encode(_SEED).decode().rstrip("=").replace("+", "a").replace("/", "b")):
+        with pytest.raises(ValueError):
+            _as("codex", server.ssh_key_report, fingerprint=FP, hosts=h)
     assert db == []
+
+
+@pytest.mark.parametrize("q", [dict(agent=_SEED.hex()), dict(host=base64.b64encode(_SEED).decode()[:40].replace("+", "a").replace("/", "b")),
+                               dict(agent="-----BEGIN OPENSSH PRIVATE KEY-----")])
+def test_list_query_secret_not_echoed(db, q):
+    with pytest.raises(ValueError) as e:
+        _as("codex", server.ssh_key_list, **q)
+    v = list(q.values())[0]
+    assert v not in str(e.value) and v.lower() not in str(e.value)
+
+
+def test_putty_fingerprint_line_accepted(db):
+    out = _as("codex", server.ssh_key_report, fingerprint=f"ssh-ed25519 255 {FP}", hosts="r740")
+    assert out["fingerprint"] == FP and out["action"] == "added"
 
 
 @pytest.mark.parametrize("note", [
     "private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙", "C:\\Users\\LH317\\.ssh\\id_ed25519",
-    "backup key 2026-12-13", "MyServerName key", "/etc/pve/priv/authorized_keys", "995 上的 /home/administrator/keys/id_rsa",
+    "backup key 2026-12-13", "MyServerName key", "private-key: 存在 KeePass", "/etc/pve/priv/authorized_keys", "995 上的 /home/administrator/keys/id_rsa",
     "C:/ProgramData/ssh/administrators_authorized_keys", "網卡 aa:bb:cc:dd:ee:ff 那台", "prime1 機房", "priv: 放 vault",
     "Backup Key For Prod Server Number 2 In Rack A", "D:/HomeLab/Keys/R740_iDRAC9_Enterprise.pub",
     "Proxmox VE 8.3 cluster key, ProxyJump via pve1"])

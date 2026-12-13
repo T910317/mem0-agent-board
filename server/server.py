@@ -2417,7 +2417,7 @@ def _sshkey_report(actor: str, fingerprint: str = "", public_key: str = "", host
             _st_add(OPS_UID, base, text, md)
             action = "added"
     return {"action": action, "fingerprint": k["fp"], "short": _sshk.short(k["fp"]),
-            "mine": _sshkey_list(agent=base)}
+            "mine": _sshkey_list(agent=base, _internal=True)}
 
 
 def _sshkey_remove(actor: str, fingerprint: str) -> dict:
@@ -2435,11 +2435,17 @@ def _sshkey_remove(actor: str, fingerprint: str) -> dict:
             raise ValueError("這個前綴對到好幾把，請多給幾碼")
         for m in hits:
             _st_delete(m["id"])
-    return {"removed": _sshk.short(hits[0]["metadata"]["fingerprint"]), "mine": _sshkey_list(agent=base)}
+    return {"removed": _sshk.short(hits[0]["metadata"]["fingerprint"]), "mine": _sshkey_list(agent=base, _internal=True)}
 
 
-def _sshkey_list(agent: str = "", host: str = "") -> dict:
+def _sshkey_list(agent: str = "", host: str = "", _internal: bool = False) -> dict:
     by, clusters = _sshkey_view()
+    if not _internal:  # 查詢參數會出現在回應裡：誤貼私鑰的話拒收、不回顯（認得的身分名不必再看）
+        _sshk._guard(agent, host)
+        known = set(TOKENS.values()) | set(by)
+        ag = _canon(_sub((agent or "").strip().lower())[0])
+        if (agent and ag not in known and _sshk.secretish(agent)) or _sshk.secretish(host):
+            raise ValueError("查詢參數看起來像鑰匙內容，已拒絕（沒有回顯）；agent 填身分名、host 填主機名或 IP")
     host = (host or "").strip()
     if host:
         host = _sshk.norm_host(host)
