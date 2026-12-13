@@ -6066,6 +6066,48 @@ def _curate_item(prefix: str, it: dict, versions: dict, readonly: bool, trash_id
     return out
 
 
+def _curate_journal(data=None):
+    """自動模式的帳本：刪之前先寫、每丟一筆追加回收桶編號、清單上傳成功才標 uploaded。
+    程序中途掛掉或上傳一直失敗，下一輪先照帳本把那批的卡片和還原鈕補上，不會變成只能去翻回收桶。"""
+    path = _curate_file("curate-journal.json")
+    if data is None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                j = json.load(f)
+            return j if isinstance(j, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    os.makedirs(REVIEW_DIR, exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def _curate_recover() -> str:
+    """帳本裡有丟了但清單沒傳上去的：補進那週的清單（已丟回收桶分組），回補了哪一週；沒有要補的回空字串。"""
+    j = _curate_journal()
+    if not j or j.get("uploaded") or not j.get("items"):
+        return ""
+    rid = f"curate-{j['run']}"
+    review = _review_read(rid, ".json") or {
+        "id": rid, "title": f"記憶自動整理 {j['run']}", "created": _now_tw(), "executor": {"name": "記憶自動整理"},
+        "tabs": [{"key": "curate", "label": "自動整理", "intro": ["這週的清單是事後補上的（上次整理時沒傳成功）。"],
+                  "groups": [{"label": "要你決定", "items": []}]}]}
+    tab = review["tabs"][0]
+    ro = next((g for g in tab.get("groups") or [] if g.get("readonly")), None)
+    if ro is None:
+        ro = {"label": "已自動丟回收桶（可還原）", "readonly": True, "collapsed": True, "items": []}
+        tab.setdefault("groups", []).append(ro)
+    ro["label"] = "已自動丟回收桶（可還原）"
+    ro["items"] = [x for x in ro.get("items") or [] if x.get("trash_id")]
+    have = {x.get("trash_id") for x in ro["items"]}
+    ro["items"] += [_curate_item("a", it, {}, True, it["trash_id"]) for it in j["items"] if it.get("trash_id") not in have]
+    _review_upload(_cur.CURATOR, {"review": review, "dry_run": False})
+    j["uploaded"] = True
+    _curate_journal(j)
+    return j["run"]
+
+
 def _curate_run(apply=None, now=None, force=False) -> dict:
     """跑一輪整理。apply=None 照模式決定；回這輪的摘要，並把清單上傳到記憶頁「審核」。
     同一個 ISO 週已經跑過就跳過（force=True 才重跑），免得補跑＋週日排程把清單整份換掉、或一週丟兩批。"""
@@ -6074,6 +6116,11 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
     now = now or dt.datetime.now(LOCAL_TZ)
     y, w, _ = now.isocalendar()
     run_id = f"{y}-W{w:02d}"
+    pending = _curate_journal()
+    if pending.get("items") and not pending.get("uploaded"):
+        recovered = _curate_recover()  # 上次丟了但清單沒傳成：先補，這週那批就不重挑
+        if recovered == run_id:
+            return {"skipped": True, "run": run_id, "reason": "補上這週上次沒傳成功的清單", "recovered": recovered}
     if not force and _curate_last().get("run") == run_id:
         return {"skipped": True, "run": run_id, "reason": "這週已經跑過"}
     st = _curate_stats()
@@ -6133,12 +6180,16 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         upload(review, False)
     done, failed, upload_failed = [], [], []
     if do:
+        journal = {"run": run_id, "at": _now_tw(), "uploaded": False, "items": []}
+        _curate_journal(journal)  # 寫不了帳本就不刪
         token = current_agent.set(_cur.CURATOR)
         try:
             for it in p["auto"]:
                 try:
                     r = memory_delete(it["id"], _cur.auto_reason(run_id, it), versions.get(it["id"], ""))
                     done.append((it, r["trash_id"]))
+                    journal["items"].append({**it, "trash_id": r["trash_id"]})
+                    _curate_journal(journal)
                 except Exception as e:  # 剛被改過、已被刪：跳過，下一輪再看
                     failed.append({"id": it["id"], "error": str(e)[:200]})
         finally:
@@ -6147,6 +6198,8 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         for attempt in range(2):
             try:
                 upload(review, True)
+                journal["uploaded"] = True
+                _curate_journal(journal)
                 break
             except Exception as e:  # 已經丟了但清單沒傳上去：回收桶編號記進 log 和 curate-last.json，回收桶照樣救得回來
                 print(f"[記憶整理] 已丟回收桶但清單上傳失敗（第 {attempt + 1} 次）：{e!r}；trash_id={[t for _, t in done]}", flush=True)

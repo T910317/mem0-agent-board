@@ -333,3 +333,40 @@ def test_ops_stats():
     assert o["claims"]["open"] == 4 and o["claims"]["stale_7d"] == 1 and o["claims"]["piled"][0]["agent"] == "hermes"
     st = {x["project"]: x["card"] for x in o["status"]["examples"]}
     assert st == {"p": "超過 7 天沒更新", "q": "沒有"}
+
+
+def test_edited_near_duplicate_goes_to_human():
+    base = "轉送站 1.1.0 已經在 VM219 上線，快照 pre-relay110-20261213，測試信通過，路由表同步成本機版"
+    old = mem(base, days_ago=3)
+    old["updated_at"] = (NOW - dt.timedelta(hours=1)).isoformat()  # 舊的那筆後來被改過（可能才是更正版）
+    new = mem(base + "。", days_ago=1)
+    p = C.plan([old, new], now=NOW)
+    assert p["auto"] == [] and p["human"][0]["rule"] == "near_diff"
+
+
+def test_keep_of_duplicate_not_stale_log():
+    batch = [mem(f"【金魚結果 {i}】PASS 第 {i} 塊", project="audit", days_ago=40) for i in range(12)]
+    for i, m in enumerate(batch):
+        m["created_at"] = m["updated_at"] = (NOW - dt.timedelta(days=40, minutes=i)).isoformat()
+    later = (NOW - dt.timedelta(days=40) + dt.timedelta(minutes=5)).isoformat()
+    twin = dict(batch[0], id=str(uuid.uuid4()), created_at=later, updated_at=later)
+    p = C.plan(batch + [twin], now=NOW)
+    ids = {x["id"] for x in p["auto"]}
+    assert batch[0]["id"] not in ids and twin["id"] in ids  # 留下那筆不會又被當過期流水帳丟掉
+
+
+def test_upload_failure_recovered_next_round(db, monkeypatch):
+    monkeypatch.setattr(server, "CURATE_MODE", "auto")
+    _seed(db, "同一句話", days_ago=5)
+    b = _seed(db, "同一句話", days_ago=1)
+    real = server._review_upload
+    monkeypatch.setattr(server, "_review_upload", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    r = server._curate_run()
+    assert r["upload_failed_trash_ids"] and b["id"] not in {x["id"] for x in server._list_all()}
+    monkeypatch.setattr(server, "_review_upload", real)
+    r2 = server._curate_run()  # 同一週：只補清單，不重挑
+    assert r2["skipped"] and r2["recovered"] == r["run"]
+    items = server._review_get(r["review_id"])["data"]["tabs"][0]["groups"][-1]["items"]
+    assert [x["trash_id"] for x in items] == r["upload_failed_trash_ids"]
+    assert server._curate_journal()["uploaded"] is True

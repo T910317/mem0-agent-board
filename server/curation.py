@@ -197,6 +197,8 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
     def order(m):
         return (born(m) or now, m["id"])
 
+    kept = set()  # 這輪被當成「留下那筆」的：後面的規則不能再把它丟掉
+
     # R1 一字不差（去掉時間戳、標籤、註腳後）：同專案留最早那筆
     by_fp = defaultdict(list)
     for m in mems:
@@ -207,6 +209,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
             continue  # 使用者從回收桶救回過其中一筆：這組整組不碰，免得救回來又刪掉它的雙胞胎
         rows.sort(key=order)
         keep = next((r for r in rows if labels[r["id"]] == "locked"), rows[0])
+        kept.add(keep["id"])
         for r in rows:
             if r is not keep:
                 pick(r, "exact", f"跟 {keep['id'][:8]} 一字不差", keep["id"])
@@ -219,7 +222,6 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
         if m["id"] not in picked and not imported(m):
             by_ap[(m.get("agent_id") or "", (m.get("metadata") or {}).get("project") or "")].append(m)
     thr = RULES["near_dup_jaccard"]
-    kept = set()
     for rows in by_ap.values():
         rows.sort(key=order)
         ts = [born(r) or now for r in rows]
@@ -240,10 +242,13 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
                     continue
                 if min(len(a), len(b)) < thr * max(len(a), len(b)) or jaccard(a, b) < thr:
                     continue
-                differ = (NUM_RE.findall(body(old.get("memory") or "")) != NUM_RE.findall(body(new.get("memory") or ""))
+                edited = any((touched(x) or now) - (born(x) or now) > dt.timedelta(minutes=1) for x in (old, new))
+                differ = edited or (NUM_RE.findall(body(old.get("memory") or "")) != NUM_RE.findall(body(new.get("memory") or ""))
                           or len(NEG_RE.findall(body(old.get("memory") or ""))) != len(NEG_RE.findall(body(new.get("memory") or ""))))
                 why = f"跟較新的 {new['id'][:8]} 幾乎一樣（同作者同專案 {RULES['near_dup_days']} 天內），留新的"
-                pick(old, "near_diff" if differ else "near", why + ("；但數字或否定字眼不同，可能是兩件事" if differ else ""), new["id"])
+                pick(old, "near_diff" if differ else "near",
+                     why + ("；但其中一筆後來被改過，不確定哪筆才是對的" if edited else "；但數字或否定字眼不同，可能是兩件事" if differ else ""),
+                     new["id"])
                 kept.add(new["id"])  # 這輪當成「留下那筆」的，不再被更新的丟掉，免得 A→B→C 一路串到只剩 C
             for g in pre:
                 index[g].append(i)
@@ -257,7 +262,7 @@ def plan(items: list, now: dt.datetime | None = None, run_id: str = "") -> dict:
             last[p] = t
     stale, cold = dt.timedelta(days=RULES["log_stale_days"]), dt.timedelta(days=RULES["cold_project_days"])
     for m in mems:
-        if labels[m["id"]] != "log" or m["id"] in picked:
+        if labels[m["id"]] != "log" or m["id"] in picked or m["id"] in kept:
             continue
         p = (m.get("metadata") or {}).get("project") or ""
         if now - (born(m) or now) > stale and now - last.get(p, now) > cold:
