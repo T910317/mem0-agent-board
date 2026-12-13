@@ -435,3 +435,39 @@ def test_regex_worst_cases_fast():
     with pytest.raises(ValueError):
         server._sshkey_remove("codex", "-" * 50000)
     assert time.perf_counter() - t < 0.5
+
+
+@pytest.mark.parametrize("sep", ["    ", "\n    ", "\n", "\t"])
+def test_indented_or_wide_spaced_secret_refused(db, sep):
+    """檢查的是收合空白後實際會存的樣子：縮排、多個空白隔開也擋。"""
+    for raw, step in ((_SEED.hex(), 16), (base64.b64encode(_SEED).decode(), 4), (base64.b64encode(_SEED).decode(), 11)):
+        note = sep.join(raw[i:i + step] for i in range(0, len(raw), step))
+        with pytest.raises(ValueError):
+            _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note=note)
+    assert db == []
+
+
+@pytest.mark.parametrize("note", ["~/.ssh/id_rsa_GitLab_CI on MacBookPro M1 (2021)", "~/.ssh/id_ed25519_GitHub on MacBookAir M2",
+                                  "WSL2 Ubuntu on ThinkPad X1C Gen9", "Termius on iPadPro M4 and iPhone15Pro",
+                                  "Key for K8s v1.29 cluster nodes M1 M2 W1 W2 W3 on ESXi 8U2", "priv: 10 台機器用", "權限 priv: 00 級",
+                                  '"d": 盤 D 槽', "exponent1: 12 次", "Private-MAC 不知道是什麼",
+                                  "1Password SSH agent on MacStudio M2Ultra", "from Win11 23H2 OpenSSH 9.5p1"])
+def test_more_plain_notes_not_misflagged(db, note):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note=note)
+    assert len(db) == 1
+
+
+def test_ip_normalized_for_lookup(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="10.0.0.5, R740.LAN.")
+    assert db[0]["metadata"]["hosts"] == "10.0.0.5,r740.lan"
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP2, hosts="192.168.001.010")
+    assert _as("claude", server.ssh_key_list, host="r740.lan")["who_can_reach"][0]["agent"] == "codex"
+
+
+def test_reach_long_chain_fast():
+    import time
+    clusters = {f"c{i}": [f"h{i}", f"h{i + 1}"] for i in range(600)}
+    t = time.perf_counter()
+    r = ssh_keys.reach([{"hosts": ["h600"], "cluster": ""}], clusters)
+    assert len(r["all"]) == 601 and time.perf_counter() - t < 0.2

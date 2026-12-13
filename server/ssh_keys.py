@@ -34,19 +34,25 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 # 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
     r"(?<!-)-{4,}\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]{0,3}KEY\s*-{4}|(?<!-)-{4,}\s*BEGIN\s+(OPENSSH|RSA|DSA|EC|ENCRYPTED)\b|"
-    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:\s*\(|"
-    r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
-# 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
-# 因為貼錯時常見的寫法是 aa:bb:cc…、每 4 碼空一格、或 base64 被斷行。把一串的片段接起來看：
-# - 全是 hex、又有數字又有字母、用到 9 種以上不同字元、總長 24 以上 → 拒（單一欄位裡 db-01 db-02 這種重複短詞用到的字元很少，不會中；
-#   hosts 每台各看各的，見 _guard_hosts）
-# - 有大寫、小寫、數字，用到 12 種以上不同字元、總長 24 以上，而且片段內「字元類別切換」很頻繁（亂碼約 65%，
-#   一般英文單字、路徑、主機名只有 30% 以下）→ 拒
-# - 不管長相，連續 40 個以上英數（不含分隔）→ 拒
-_RUN = re.compile(r"[A-Za-z0-9+=]+(?:[\s:,\-_./]{1,3}[A-Za-z0-9+=]+)*")
+    r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines\s*:|Private-MAC\s*:|Private-Key\s*:\s*\(|"
+    r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*(?:[0-9a-f]{2}:){3}|\"d\"\s*:\s*\"[A-Za-z0-9_-]{20}|"
+    r"\"kty\"\s*:", re.I)
+# 會被原樣存下來的欄位（hosts、cluster、note）：找「像鑰匙內容的亂碼」。貼錯時常見的樣子：一整串、aa:bb:cc…、
+# 每幾碼空一格或換行縮排。三條規則（任一條中就拒）：
+# 1. hex：一串片段（中間夾空白或 : , - _ . /）接起來全是 hex、有數字也有字母、9 種以上不同字元、總長 24 以上。
+#    一般文字幾乎不會整串都是 0-9a-f；單一欄位裡 db-01 db-02 這種重複短詞用到的字元很少，不會中。
+# 2. 長亂碼：單一個不含空白的片段（base64url 的 - _ 也算在片段裡）20 碼以上，大小寫數字都有、字元類別切換頻繁。
+#    MacBookPro、id_rsa_GitLab_CI 這種產品名、檔名太短或切換不夠頻繁，不會中。
+# 3. 等長切塊：6 段以上幾乎等長的短片段（或 2 段以上等長、每段 8 碼以上），接起來 24 碼以上且大小寫數字都有、切換頻繁。
+#    一般句子的單字長短不一，不會中。
+# 另外不管長相，連續 40 個以上英數（不含 - _ /）一律拒。
+_RUN = re.compile(r"[A-Za-z0-9+=]+(?:[\s:,\-_./]+[A-Za-z0-9+=]+)*")  # 片段與分隔字元不重疊，不會回溯爆炸
 _PIECE = re.compile(r"[A-Za-z0-9+=]+")
-_LONG_RUN = re.compile(r"[A-Za-z0-9+=]{40,}")  # 不含 / - _：長路徑、長主機名不算（被切開的交給 _looks_random 接起來看）
+_WORD = re.compile(r"[A-Za-z0-9+=_-]+")
+_CHUNK = re.compile(r"[A-Za-z0-9+/=_-]+")
+_LONG_RUN = re.compile(r"[A-Za-z0-9+=]{40,}")
 RUN_MIN = 24
+WORD_MIN = 20
 SWITCH_RATE = 0.40
 
 
@@ -54,24 +60,40 @@ def _kind(c: str) -> int:
     return 0 if c.isdigit() else 1 if c.isupper() else 2 if c.islower() else 3
 
 
-def _looks_random(run: str, min_len: int = RUN_MIN) -> bool:
+def _mixed_switchy(s: str) -> bool:
+    s = "".join(c for c in s if c.isalnum())
+    kinds = [_kind(c) for c in s]
+    if not (0 in kinds and 1 in kinds and 2 in kinds) or len(set(s)) < 12:
+        return False
+    sw = sum(1 for a, b in zip(kinds, kinds[1:]) if a != b)
+    return len(kinds) > 1 and sw / (len(kinds) - 1) >= SWITCH_RATE
+
+
+_PATH_PART = re.compile(r"^[A-Z]?[a-z]{3,}$")
+
+
+def _pathish(chunk: str) -> bool:
+    """含 / 而且有一段是普通單字（HomeLab、Keys、home）：當成路徑，不當 base64。"""
+    return "/" in chunk and any(_PATH_PART.match(p) for p in re.split(r"[/_-]", chunk))
+
+
+def _looks_random(run: str) -> bool:
     pieces = _PIECE.findall(run)
     joined = "".join(pieces)
-    if len(joined) < min_len:
-        return False
-    distinct = len(set(joined))
-    has_d, has_u, has_l = (any(_kind(c) == k for c in joined) for k in (0, 1, 2))
-    if all(c in "0123456789abcdefABCDEF" for c in joined) and has_d and (has_u or has_l) and distinct >= 9:
+    if len(joined) >= RUN_MIN and all(c in "0123456789abcdefABCDEF" for c in joined) \
+            and any(c.isdigit() for c in joined) and any(c.isalpha() for c in joined) and len(set(joined.lower())) >= 9:
         return True
-    if has_d and has_u and has_l and distinct >= 12:
-        pairs = sw = 0
-        if len(pieces) >= 6 and max(map(len, pieces)) <= 4:  # 切得很碎（每段都 4 碼以內）：接起來整串看；一般句子總有長一點的字
-            pieces = [joined]
-        for p in pieces:
-            for a, b in zip(p, p[1:]):
-                pairs += 1
-                sw += _kind(a) != _kind(b)
-        return pairs > 0 and sw / pairs >= SWITCH_RATE
+    words = _WORD.findall(run)
+    chunks_all = [c for c in _CHUNK.findall(run) if not _pathish(c)]
+    if any(len(w) >= WORD_MIN and _mixed_switchy(w) for w in words + chunks_all):
+        return True
+    chunks = _CHUNK.findall(run)  # 切塊看「段」：只按空白和 : , . 切（base64 自己的 + / - _ 算在段裡）
+    if len(joined) >= RUN_MIN and len(chunks) >= 2:
+        body = chunks[:-1] if len(chunks) > 2 else chunks  # 最後一段可能比較短
+        lens = {len(p) for p in body}
+        even = max(lens) - min(lens) <= 1
+        if even and (len(chunks) >= 6 or min(lens) >= 8) and _mixed_switchy(joined):
+            return True
     return False
 
 
@@ -183,12 +205,13 @@ def norm_host(h: str) -> str:
         raise SshKeyError("hosts 的 IPv6 不要帶 %網卡（scope id），寫位址本身就好")
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]  # [2001:db8::1] 這種寫法
-    if HOST_RE.match(h):
-        return h.lower().rstrip(".")
     try:
-        return str(ipaddress.IPv6Address(h))
+        return str(ipaddress.ip_address(h))  # IPv4／IPv6 都轉成標準寫法（::ffff:1.2.3.4 這類照 ipaddress 的寫法）
     except ValueError:
-        raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，每段 63 字內；用逗號或空白隔開），不要寫帳號@、:埠號或路徑")
+        pass
+    if HOST_RE.match(h) and not re.fullmatch(r"[0-9.]+", h):  # 純數字點號卻不是合法 IPv4（192.168.001.010）不收
+        return h.lower().rstrip(".")
+    raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，每段 63 字內；用逗號或空白隔開），不要寫帳號@、:埠號或路徑")
 
 
 _HOST_SPLIT = re.compile(r"[\s,，、;；]+")
@@ -239,7 +262,7 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
     """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先卡長度、再擋私鑰、再解析；任何錯誤都不引用原文。"""
     check_len(fingerprint=fingerprint or "", public_key=public_key or "", hosts=hosts or "", cluster=cluster or "", note=note or "")
     _guard(fingerprint, public_key, hosts, cluster, note)
-    _guard_stored(cluster, note)
+    _guard_stored(cluster, " ".join((note or "").split()))  # 看收合空白後、實際會存的樣子
     fparts = (fingerprint or "").split()
     if len(fparts) >= 2 and fparts[0] in KEY_ALGOS and fparts[1].startswith("AAAA") and "SHA256:" not in fingerprint.upper() and not (public_key or "").strip():
         fingerprint, public_key = "", fingerprint  # 把 .pub 那一行貼到 fingerprint 欄：當成 public_key 收
@@ -293,15 +316,25 @@ def reach(entries: list, clusters: dict) -> dict:
         c = e.get("cluster") or ""
         if c:
             cl[c] = clusters.get(c, [])
+    host_to_cl: dict = {}
+    for c, members in clusters.items():
+        for h in members:
+            host_to_cl.setdefault(h, []).append(c)
     allh = set(direct)
+    todo = list(direct)
     for members in cl.values():
-        allh.update(members)
-    grew = True
-    while grew:
-        grew = False
-        for c, members in clusters.items():
-            if c not in cl and allh.intersection(members):
-                cl[c] = members
-                allh.update(members)
-                grew = True
+        for h in members:
+            if h not in allh:
+                allh.add(h)
+                todo.append(h)
+    while todo:  # 廣度優先：每台主機、每個 cluster 各只看一次
+        h = todo.pop()
+        for c in host_to_cl.get(h, ()):
+            if c in cl:
+                continue
+            cl[c] = clusters[c]
+            for m in clusters[c]:
+                if m not in allh:
+                    allh.add(m)
+                    todo.append(m)
     return {"hosts": sorted(direct), "clusters": {k: cl[k] for k in sorted(cl)}, "all": sorted(allh)}

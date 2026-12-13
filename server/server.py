@@ -2443,7 +2443,6 @@ def _sshkey_list(agent: str = "", host: str = "", _internal: bool = False) -> di
         _sshk.check_len(agent=agent or "", host=host or "")  # 先卡長度，再讀資料、跑檢查
     by, clusters = _sshkey_view()
     if not _internal:  # 查詢參數會出現在回應裡：誤貼私鑰的話拒收、不回顯（認得的身分名不必再看）
-        _sshk.check_len(agent=agent or "", host=host or "")
         _sshk._guard(agent, host)
         known = set(TOKENS.values()) | set(by)
         ag = _canon(_sub((agent or "").strip().lower())[0])
