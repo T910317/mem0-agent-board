@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 55 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 59 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -272,6 +272,64 @@ red 有字代表要人注意。只讀，不改任何記憶。
 
 列短期布告欄的公告全文（預設只列生效中的；include_inactive=true 連已解除、已到期的一起列）。
 
+## 額度與資訊發布站
+
+### `usage_report`
+
+參數：`report`（dict，必填）
+
+額度頁的資料入口，給電腦上的收集程式和剛讀過 get_usage 的串用，平常做事不用呼叫。
+report = {"source": "claude-session", "providers": [{"id": "claude", "windows": [{"key": "weekly", "label": "每週・全部模型",
+"used": 93, "resets_at": "2026-10-27T13:59:59Z", "minutes": 10080}]}]}；used 是已用百分比。
+Claude 的三個窗 key 用 five_hour／weekly／weekly_fable，minutes 是 300／10080／10080。沒帶的欄位沿用上次。
+hook 連線健康，只送 ping：{"source": "claude-hook", "providers": [{"id": "claude", "hook": {"name": "Stop hook"}}]}（ts 秒可省，省了用伺服器時間）。
+近 15 分鐘 token：provider 加 "tok15": {"tokens": 1490000, "ts": 秒, "minutes": 15}。只帶 hook／tok15 的回報不改「多久前更新」、不清舊額度。
+2.18 起另收：m5（[[UTC 時間, token], ...] 每 5 分鐘一格）、credits（{balance, has_credits, unlimited, seen_at, changes}）、
+hook 裡的 error（存成 hook_error＋hook_error_ts）和 version（Codex 版本，依誰送的記到 codex-laptop／codex-max／codex-mini，
+附伺服器時間的 hook_last_seen）；沒帶就沿用上次，/board/api/usage 原樣回傳。
+hook 裡的 ms（掛勾這次自己跑了幾毫秒，整數）：依機器存成 hook_ms 清單，最近 30 筆，附在 codex_machines 裡。
+
+### `usage_refresh_poll`
+
+參數：無
+
+額度頁「請立刻收」旗標，只給電腦上的收集程式（collect_usage.py --check-flag，每分鐘一次）用，平常做事不要呼叫：
+讀一次旗標就清掉，別人呼叫會把使用者按的「更新」吃掉。
+有人在額度頁按了「更新」回 {"pending": true, "requested_at": ISO}；沒有回 {"pending": false}。
+
+### `usage_overview`
+
+參數：無
+
+看大家的額度（唯讀）：每家（claude、codex、grok…）每個額度窗用了幾 %、剩幾 %、幾點重置、照最近速度會不會在重置前用完、
+資料多久沒更新；最上面 alerts 是白話警訊（快見底、會提早用完、資料過期、對帳對不上）。排工作前、要分派給別的 AI 前看一下。
+時間是伺服器時區（預設台北）的「月/日 時:分」。
+
+### `usage_crosscheck`
+
+參數：`provider`（str，必填）、`window`（str，必填）、`used`（float，必填）、`note`（str，預設 ''）
+
+對帳：把「你自己介面上看到」某家某窗已用幾 % 報上來，跟看板最新讀數比。只記對帳結果，不會改看板的數字。
+provider／window 用 usage_overview 列的 id／key（例如 claude＋weekly、codex＋five_hour）；used 是 0～100 的已用百分比；
+note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 個百分點會記成「對不上」，其他 AI 在警訊裡看得到。
+
+### `usage_tokens_add`
+
+參數：`provider`（str，必填）、`input_tokens`（int，預設 0）、`output_tokens`（int，預設 0）、`cache_read`（int，預設 0）、`requests`（int，預設 1）、`name`（str，預設 ''）、`model`（str，預設 ''）
+
+記一筆 token 用量（累加）：本地框架、實驗（LM Studio、Mac mini、Max…）每跑完一次就把「這一次」的量丟進來，
+圓桌加進今天和這個小時的統計，額度頁和 usage_overview 都看得到。平常聊天做事不用呼叫，給腳本或框架的掛勾用
+（現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
+provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
+name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+
+### `usage_tokens_forget`
+
+參數：`provider`（str，必填）
+
+放掉一個 usage_tokens_add 開的名字（連同它的每日、每小時 token 統計）。只有當初開這個名字的身分可以；
+打錯字、實驗結束不用了、或不小心佔到收集程式要用的名字時用。收集程式回報的那幾家不能刪。
+
 ## 共用技能庫與技能投稿
 
 ### `skill_list`
@@ -429,29 +487,6 @@ items＝新增的待改項（一行一項；退回時必填，有條件通過時
 回最像的 1～3 個收件地址（to，例如 claude-laptop:board-ui、codex-laptop）、負責的專案、一句說明。
 查完用 message_send(to=matches[0].to, ...) 寄；或直接 message_send(to="auto", project=..., subject=...)
 讓伺服器用同一套比對自己挑，挑不到就寄給預設收件人。都沒對上時 matches 是空的，fallback 是預設收件人的地址。
-
-### `usage_report`
-
-參數：`report`（dict，必填）
-
-額度頁的資料入口，給電腦上的收集程式和剛讀過 get_usage 的串用，平常做事不用呼叫。
-report = {"source": "claude-session", "providers": [{"id": "claude", "windows": [{"key": "weekly", "label": "每週・全部模型",
-"used": 93, "resets_at": "2026-10-27T13:59:59Z", "minutes": 10080}]}]}；used 是已用百分比。
-Claude 的三個窗 key 用 five_hour／weekly／weekly_fable，minutes 是 300／10080／10080。沒帶的欄位沿用上次。
-hook 連線健康，只送 ping：{"source": "claude-hook", "providers": [{"id": "claude", "hook": {"name": "Stop hook"}}]}（ts 秒可省，省了用伺服器時間）。
-近 15 分鐘 token：provider 加 "tok15": {"tokens": 1490000, "ts": 秒, "minutes": 15}。只帶 hook／tok15 的回報不改「多久前更新」、不清舊額度。
-2.18 起另收：m5（[[UTC 時間, token], ...] 每 5 分鐘一格）、credits（{balance, has_credits, unlimited, seen_at, changes}）、
-hook 裡的 error（存成 hook_error＋hook_error_ts）和 version（Codex 版本，依誰送的記到 codex-laptop／codex-max／codex-mini，
-附伺服器時間的 hook_last_seen）；沒帶就沿用上次，/board/api/usage 原樣回傳。
-hook 裡的 ms（掛勾這次自己跑了幾毫秒，整數）：依機器存成 hook_ms 清單，最近 30 筆，附在 codex_machines 裡。
-
-### `usage_refresh_poll`
-
-參數：無
-
-額度頁「請立刻收」旗標，只給電腦上的收集程式（collect_usage.py --check-flag，每分鐘一次）用，平常做事不要呼叫：
-讀一次旗標就清掉，別人呼叫會把使用者按的「更新」吃掉。
-有人在額度頁按了「更新」回 {"pending": true, "requested_at": ISO}；沒有回 {"pending": false}。
 
 ### `laya_classify`
 

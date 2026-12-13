@@ -45,7 +45,7 @@ need_docker() {
 
 mcp_call() {  # mcp_call 權杖 工具名 JSON參數 → 印出回應
   curl -s -m 60 -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
+    -H "Accept: application/json, text/event-stream" -H "X-RT-Digest: 0" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" \
     "http://127.0.0.1:$(port)/mcp"
 }

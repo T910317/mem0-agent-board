@@ -114,7 +114,8 @@ def call(ep: tuple, tool: str, args: dict, timeout: float = 20) -> list:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
-                                          "Accept": "application/json, text/event-stream"})
+                                          "Accept": "application/json, text/event-stream",
+                                          "X-RT-Digest": "0"})  # 腳本不要發布站摘要（留給 AI 自己看）
     with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as r:
         raw = r.read(8 << 20).decode("utf-8", errors="replace")  # 回應最多讀 8MB
     lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]  # 可能是純 JSON 或 SSE

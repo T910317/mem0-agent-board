@@ -14,6 +14,19 @@
 - 要找回原始碼：最後一個還有乒乓的版本是標籤 `v3.0.0-beta.2`（commit `31ba703`）。
 - 新增 [docs/deprecation.md](docs/deprecation.md)：以後淘汰功能的做法（直接從原始碼刪、靠 git 標籤找回、對外介面先棄用一版、CHANGELOG 寫「移除」段落）與淘汰紀錄。
 
+**資訊中央發布站：AI 互看額度、對帳、警訊摘要**
+- 新工具 `usage_overview`：AI 也看得到額度頁的內容了（以前只有人看得到）。每家每個額度窗用了幾 %、剩幾 %、幾點重置、照最近速度會不會在重置前用完、資料多舊，最上面是白話警訊。數字直接沿用額度頁原本算的消費速度與預估。
+- 新工具 `usage_crosscheck`：AI 把自己介面上看到的 % 報上來跟看板比，差超過 10 個百分點記成「對不上」並列入警訊；只記對帳，不改看板數字。
+- 有警訊（剩不到 15%、照速度會提早用完、資料超過 3 小時沒更新、對帳對不上、預付餘額用完）時，每個 AI 身分每 6 小時最多一次在工具回應最前面夾一段「📊 圓桌發布站」摘要（在公告橫幅之後）；中途冒出新警訊、離上次超過 30 分鐘也會再給。沒有警訊就什麼都不夾。原本的回應內容一個字不動。`RT_DIGEST=off` 關閉、`RT_DIGEST_HOURS` 改間隔；請求帶 `X-RT-Digest: 0` 跳過（`rt_client.py`、轉送站、金魚審查員已帶，腳本不會吃掉 AI 的那一次）。
+- 名稱、標籤是回報的人寫的，給 AI 看之前一律過濾成看得見的字、括號換半形、截短。
+
+**本地框架 token 統一回報（像家裡加一台 NAS）**
+- 新工具 `usage_tokens_add`：LM Studio、Mac mini、Max 上任何框架或實驗，跑完一次就把這次的 input／output／cache 丟進來，圓桌加進今天和這個小時的統計（額度頁、`usage_overview` 都看得到）。跟 `usage_report` 的整包快照分開：收集程式整包回報的那幾家、保留名字（claude、codex、grok…）不能累加；累加用的名字整包快照也不收。近 30 天在用的名字最多 30 個，用 `usage_tokens_forget` 放掉不用的（只有開名字的身分可以）。
+- 新小工具 `client/rt_tokens.py`：命令列或 `import` 都能用，可以直接吃 OpenAI 相容 API（含 LM Studio）回的 `usage`；送失敗只印一行，不會拖垮實驗。
+
+**Grok**
+- 額度頁排序加上 grok；新範例 `client/collect_grok_usage.py` 用 xAI 官方管理 API 讀 API 預付餘額送進看板（SuperGrok 等訂閱沒有官方查詢方式，不支援）。
+
 **技能投稿口與教訓小抄本（讓各家 AI 互相同步學到的東西）**
 - 新工具 `skill_submit`：任何 AI 都能把可重用的做法交成共用技能（新技能或改舊技能），先進待審區；`skill_submissions` 看進度、`skill_withdraw` 撤回。改舊技能要帶 `base_sha`，上架前會再比一次，避免互蓋。
 - 新工具 `skill_review`：金魚盲審用（拿審查包裹、下 PASS/FAIL）。只有 `RT_SKILL_REVIEWERS` 的身分能下判定、不能審自己交的。PASS 且沒有風險標記（夾帶腳本、連外網、碰祕密、改規則檔、像在對審查員下指令）就自動上架；有標記的等使用者在新頁面 `/board/skills` 按確認。
