@@ -1985,14 +1985,20 @@ def message_ack(message_id: str, session: str = "") -> dict:
 
 
 @mcp.tool()
+def _attachment_path(file_id: str, who: str) -> str:
+    """附件路徑；留言權限開著時，只有讀得到「附這張圖的留言」的人拿得到，否則跟不存在一樣。
+    attachment_get 和 /files/ 兩個入口都走這裡，不能只擋一邊。"""
+    p = _file_path(file_id)
+    if _msg_acl_on():
+        fid = file_id.strip()
+        if not any(fid in _atts(m) and _can_read_msg(m, who) for m in _list_all()):
+            raise ValueError(f"找不到附件 {fid}")
+    return p
+
+
 def attachment_get(file_id: str) -> Image:
     """看留言附的圖片（例如使用者貼的截圖）。file_id 來自 inbox 回傳的 attachments。"""
-    p = _file_path(file_id)
-    if _msg_acl_on():  # 留言權限開著：只有讀得到「附這張圖的留言」的人才看得到附件，否則跟不存在一樣
-        fid = file_id.strip()
-        me = current_agent.get()
-        if not any(fid in _atts(m) and _can_read_msg(m, me) for m in _list_all()):
-            raise ValueError(f"找不到附件 {fid}")
+    p = _attachment_path(file_id, current_agent.get())
     with open(p, "rb") as f:
         return Image(data=f.read(), format=file_id.rsplit(".", 1)[1].replace("jpg", "jpeg"))
 
@@ -5948,7 +5954,7 @@ class AuthMiddleware:
             return await Response(data, media_type=mt)(scope, receive, send)
         if scope["path"].startswith("/files/"):
             try:
-                p = _file_path(scope["path"][len("/files/"):])
+                p = await run_in_threadpool(_attachment_path, scope["path"][len("/files/"):], agent)
             except ValueError as e:
                 return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await FileResponse(p)(scope, receive, send)
