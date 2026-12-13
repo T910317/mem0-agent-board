@@ -2014,7 +2014,17 @@ _bulletin_cache_lock = threading.Lock()
 import unicodedata as _unicodedata
 _BULLETIN_HIDDEN = ("Cc", "Cf", "Co", "Cs", "Cn")
 # 橫幅的框字元由伺服器專用：發布內容裡的（含長得像的括號）換成一般括號，標題／內文就沒辦法提早結束框、偽造一行署名
-_BULLETIN_FRAME = str.maketrans({c: "(" for c in "「〔｢〘【『〖〚"} | {c: ")" for c in "」〕｣〙】』〗〛"})
+_BULLETIN_OPEN, _BULLETIN_CLOSE = ("Ps", "Pi"), ("Pe", "Pf")  # 所有開括號／開引號、收括號／收引號（不管長什麼樣子）
+
+
+def _bulletin_unframe(s: str) -> str:
+    """發布內容裡所有括號、引號類字元（Unicode 類別 Ps/Pi/Pe/Pf）一律換成 ASCII 的 ( )：伺服器用的「」〔〕
+    以及任何長得像的字元都不會出現在發布者寫的字裡，沒辦法提早結束框、偽造一段署名。"""
+    out = []
+    for c in s:
+        cat = _unicodedata.category(c)
+        out.append("(" if (cat in _BULLETIN_OPEN or c in "⌜⌞") and c != "(" else ")" if (cat in _BULLETIN_CLOSE or c in "⌝⌟") and c != ")" else c)
+    return "".join(out)
 
 
 def _bulletin_posters() -> set | None:
@@ -2027,7 +2037,8 @@ def _bulletin_posters() -> set | None:
 
 def _bulletin_text(s: str, name: str, limit: int, required: bool = True) -> str:
     s = "".join(c for c in (s or "").replace("\r\n", "\n")
-                if c in "\n\t" or _unicodedata.category(c) not in _BULLETIN_HIDDEN).translate(_BULLETIN_FRAME).strip()
+                if c in "\n\t" or _unicodedata.category(c) not in _BULLETIN_HIDDEN)
+    s = _bulletin_unframe(s).strip()
     if not s:
         if required:
             raise ValueError(f"{name} 不可為空")
@@ -2243,7 +2254,7 @@ def _bulletin_post(actor: str, title: str, body: str = "", level: str = "critica
     body = _bulletin_text(body, "body", BULLETIN_BODY_MAX, required=False)
     level = (level or "critical").strip().lower()
     if level not in BULLETIN_LEVELS:
-        raise ValueError("level 只能是 critical（緊急，橫幅附內文）或 warning（注意，橫幅只放標題）")
+        raise ValueError("level 只能是 critical（緊急）或 warning（注意）")
     try:
         hours = float(hours)
     except (TypeError, ValueError):
@@ -2309,7 +2320,8 @@ def _bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
 def bulletin_post(title: str, body: str = "", level: str = "critical", hours: float = 24,
                   replaces: str = "", session: str = "") -> dict:
     """短期布告欄：發一則全體緊急公告（例如某台節點下線、某服務暫停）。生效期間每個 AI 叫任何圓桌工具，回應最前面都會附上這則，
-    直到解除或到期。level=critical（緊急，橫幅附內文）或 warning（注意，只放標題）；hours 幾小時後自動到期
+    直到解除或到期。level=critical（緊急）或 warning（注意）。AI 發的公告橫幅只放標題（內文要用 bulletin_list 看），
+    所以重點（哪台機器、影響什麼、怎麼避開）請寫進 title；hours 幾小時後自動到期
     （預設 24；AI 最長 24 小時、最短 0.25，同時最多 3 則 AI 公告；使用者在公告欄發可到 168 小時）。
     要改內容或延長：replaces=舊公告編號，會發新的並解除舊的。不是聊天用，一般事情請用 message_send。"""
     me = _canon(current_agent.get())
@@ -2384,11 +2396,13 @@ def _bulletin_html(rows: list) -> bytes:
                         f'<span style="font-weight:400">AI {html.escape(str(r["posted_by"]))} 說：{html.escape(_bulletin_oneline(r["title"], BULLETIN_TITLE_MAX))}</span>')
                      + f'{body}</div>')
     more = f'<div style="font-size:13px">……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則</div>' if len(rows) > BULLETIN_BANNER_SHOW else ""
-    return (f'<div id="rt-bulletin" role="alert" style="position:relative;background:{bg};color:{fg};max-height:30vh;overflow:auto;'
+    # <details open>：預設展開，點標題列可以收成一行（公告欄主頁整頁不捲動，橫幅會一直佔著畫面；手機上要能收）
+    return (f'<details open id="rt-bulletin" role="alert" style="position:relative;flex:none;background:{bg};color:{fg};max-height:30vh;overflow:auto;'
             f'overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box;'
-            f'font:600 16px/1.5 system-ui,sans-serif;padding:10px 16px;border-bottom:3px solid rgba(0,0,0,.25)">📢 圓桌緊急公告（{len(rows)} 則生效中）'
-            f'<a href="/board/bulletin" style="color:inherit;float:right;font-size:13px">管理公告 →</a>'
-            f'{"".join(items)}{more}</div>').encode()
+            f'font:600 16px/1.5 system-ui,sans-serif;padding:8px 16px;border-bottom:3px solid rgba(0,0,0,.25)">'
+            f'<summary style="cursor:pointer">📢 圓桌緊急公告（{len(rows)} 則生效中，點這裡收合／展開）'
+            f'<a href="/board/bulletin" style="color:inherit;float:right;font-size:13px">管理公告 →</a></summary>'
+            f'{"".join(items)}{more}</details>').encode()
 
 
 _BODY_TAG = re.compile(rb"<body[^>]*>", re.I)
