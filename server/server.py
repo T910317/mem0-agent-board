@@ -1988,6 +1988,11 @@ def message_ack(message_id: str, session: str = "") -> dict:
 def attachment_get(file_id: str) -> Image:
     """看留言附的圖片（例如使用者貼的截圖）。file_id 來自 inbox 回傳的 attachments。"""
     p = _file_path(file_id)
+    if _msg_acl_on():  # 留言權限開著：只有讀得到「附這張圖的留言」的人才看得到附件，否則跟不存在一樣
+        fid = file_id.strip()
+        me = current_agent.get()
+        if not any(fid in _atts(m) and _can_read_msg(m, me) for m in _list_all()):
+            raise ValueError(f"找不到附件 {fid}")
     with open(p, "rb") as f:
         return Image(data=f.read(), format=file_id.rsplit(".", 1)[1].replace("jpg", "jpeg"))
 
@@ -5289,13 +5294,14 @@ async def _basic_ok(request):
         return False
     try:
         u, _, p = base64.b64decode(auth[6:]).decode().partition(":")
-        result = await _board_login_ok(u, p)
+        result = await _board_login_ok(u, p, _client_of(request))
         return False if result is None else result
     except Exception:
         return False
 
 
 LOGIN_BODY_MAX = 8192
+_PUBLIC_POSTS = ("/board/login", "/board/preview/login", "/board/preview/logout")  # 不用登入就能 POST 的路徑
 
 
 def _parse_login_form(body: bytes):
@@ -5372,33 +5378,41 @@ async def _cheap_call(fn, *args):
 
 
 LOGIN_FAIL_WINDOW = 60  # 秒
-LOGIN_FAIL_MAX = 10     # 視窗內失敗超過這麼多次，暫停登入到視窗結束（只在內網，代價是使用者最多等一分鐘）
-_login_fails: list = []
+LOGIN_FAIL_MAX = 10     # 同一個來源在視窗內失敗超過這麼多次，這個來源暫停登入到視窗結束
+LOGIN_FAIL_GLOBAL_MAX = 100  # 全站總上限（防很多來源一起猜）；比單一來源寬，外人單獨亂試不會把所有人鎖住
+_login_fails: list = []  # [(時間, 來源)]
 
 
-def _login_throttled() -> bool:
+def _login_throttled(src: str = "") -> bool:
     now = dt.datetime.now().timestamp()
-    _login_fails[:] = [t for t in _login_fails if now - t < LOGIN_FAIL_WINDOW]
-    return len(_login_fails) >= LOGIN_FAIL_MAX
+    _login_fails[:] = [f for f in _login_fails if now - f[0] < LOGIN_FAIL_WINDOW]
+    if len(_login_fails) >= LOGIN_FAIL_GLOBAL_MAX:
+        return True
+    return sum(1 for f in _login_fails if f[1] == src) >= LOGIN_FAIL_MAX
 
 
-async def _board_login_ok(username, password):
-    """回傳 True／False；驗證檔異常回 None（503）；失敗太多次回 "throttled"（429）。"""
-    if _login_throttled():
+def _client_of(request) -> str:
+    c = request.client if request is not None else None
+    return c.host if c else ""
+
+
+async def _board_login_ok(username, password, src: str = ""):
+    """回傳 True／False；驗證檔異常回 None（503）；失敗太多次回 "throttled"（429）。src＝來源位址，節流按來源分開算。"""
+    if _login_throttled(src):
         return "throttled"
     async with _auth_slots:
         # Queued requests must see failures recorded by earlier verification jobs.
-        if _login_throttled():
+        if _login_throttled(src):
             return "throttled"
-        if not hmac.compare_digest(username.encode(), BOARD_USER.encode()):
-            ok = False
-        else:
-            try:
-                ok = await run_in_threadpool(_board_auth.verify, password)
-            except ValueError:
-                return None
+        user_ok = hmac.compare_digest(username.encode("utf-8", "replace"), BOARD_USER.encode())
+        try:
+            # 帳號錯也照樣跑一次密碼驗證（結果不用），回應時間就看不出帳號對不對
+            ok = await run_in_threadpool(_board_auth.verify, password)
+        except ValueError:
+            return None
+        ok = bool(ok) and user_ok
         if not ok:
-            _login_fails.append(dt.datetime.now().timestamp())
+            _login_fails.append((dt.datetime.now().timestamp(), src))
         return ok
 
 
@@ -5408,9 +5422,9 @@ async def board_app(scope, receive, send):
         return await Response("board disabled", status_code=404)(scope, receive, send)
     path = scope["path"].rstrip("/")
     secure = request.headers.get("x-forwarded-proto", "") == "https"
-    if request.method == "POST":  # 先限制大小再做任何事（登入頁不用登入就打得到）
+    if request.method == "POST" and path in _PUBLIC_POSTS:  # 不用登入的 POST 只准小本文；其他 POST 驗證過才讀（見下面）
         try:
-            await _read_body_limited(request, UPLOAD_MAX + 65536 if path == "/board/upload" else BOARD_BODY_MAX)
+            await _read_body_limited(request, LOGIN_BODY_MAX)
         except _BodyTooLarge:
             return await Response("too large", status_code=413)(scope, receive, send)
     if path.startswith("/board/preview/") and request.method == "POST":
@@ -5427,7 +5441,7 @@ async def board_app(scope, receive, send):
             return await Response("too large", status_code=413)(scope, receive, send)
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
-        login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""))
+        login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""), _client_of(request))
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
         if login_ok == "throttled":
@@ -5450,7 +5464,7 @@ async def board_app(scope, receive, send):
             return await Response("too large", status_code=413)(scope, receive, send)
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
-        login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""))
+        login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""), _client_of(request))
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
         if login_ok == "throttled":
@@ -5472,6 +5486,11 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path in ("/board", "/board/legacy"):
             return await HTMLResponse(_login_page(), status_code=200, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await Response("需要登入", status_code=401)(scope, receive, send)
+    if request.method == "POST" and not hasattr(request, "_body"):  # 已驗證才照正常上限讀本文
+        try:
+            await _read_body_limited(request, UPLOAD_MAX + 65536 if path == "/board/upload" else BOARD_BODY_MAX)
+        except _BodyTooLarge:
+            return await Response("too large", status_code=413)(scope, receive, send)
     if request.method == "POST" and not _same_origin(request, secure):
         # 登入後所有會改東西的 POST（cookie 或瀏覽器記住的 Basic 認證都會自動帶上）一律要帶 Origin，
         # 而且要跟自己的網址一樣；別站的頁面、沒帶 Origin 的表單都擋下（防跨站偽造請求）
@@ -5885,7 +5904,7 @@ class AuthMiddleware:
             return await send({"type": "websocket.close", "code": 1008})
         send = _with_security_headers(send)  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
         if scope["path"] == "/board/api/review/upload":  # 記憶整理人上傳審核清單：用 MCP 權杖，不是公告欄登入
-            auth = dict(scope["headers"]).get(b"authorization", b"").decode()
+            auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")  # 非 UTF-8 的標頭不丟例外
             agent = _agent_for(auth)
             if not agent or not agent.startswith("claude") or scope.get("method") != "POST":
                 return await JSONResponse({"error": "只有 Claude 的權杖可以上傳審核清單"}, status_code=401)(scope, receive, send)
@@ -5918,7 +5937,7 @@ class AuthMiddleware:
                 if note:
                     body["store_note"] = note
             return await JSONResponse(body)(scope, receive, send)
-        auth = dict(scope["headers"]).get(b"authorization", b"").decode()
+        auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")  # 非 UTF-8 的標頭不丟例外
         agent = _agent_for(auth)
         if not agent:
             return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
