@@ -105,7 +105,8 @@ check("信帶串編號、主旨、寄件人、原因、本文", it2["session"] =
       and it2["is_codex"] is False and it2["attempts"] == 0)
 check("使用者的信寄件人寫使用者", by["board-ui:00000003-0000-0000-0000-000000000000"]["from"] == "使用者")
 it6 = by["codex-laptop:00000006-0000-0000-0000-000000000000"]
-check("Codex 的信標 is_codex、沒串編號", it6["is_codex"] is True and it6["session"] == "")
+check("Codex 的信標 is_codex；沒指定串號的維持空串號、也不退信", it6["is_codex"] is True and it6["session"] == ""
+      and it6["bounce"] == "")
 check("撤回的信標 recall", by["navigator:00000005-0000-0000-0000-000000000000"]["recall"] is True)
 # 5. 同一封不排兩次
 check("再看一輪不重複排", rl.poll_once(now=1030.0) == 0 and len(rl.queue) == 5)
@@ -648,6 +649,39 @@ check("only 亂填回 400", st19 == 400)
 st19, b19 = http19("/wait?max_wait=0.1&only=claude&labels=board-ui,other")
 check("HTTP 帶 only=claude&labels 領得到", st19 == 200 and [it["id"] for it in b19["items"]] == ["c9"])
 srv19.shutdown()
+# 18. 0.4.1：寄給整個收件匣身分的信，to 指定了串號就帶出來，不再丟成空值
+T1, T2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+box.clear()
+box[("tok-codex", "")] = [
+    msg(41, act=True, frm="atri", sess="aaaaaaaa", to=[f"codex-laptop:{T1}"]),        # 指定一個串號
+    msg(42, act=True, frm="atri", sess="aaaaaaaa", to=f"codex-laptop:{T2}"),           # to 是字串也要認得
+    msg(43, act=True, frm="atri", sess="aaaaaaaa", to=["codex-laptop"]),               # 沒指定串號：維持原行為
+    msg(44, act=True, frm="atri", sess="aaaaaaaa", to=["codex-laptop:0000xxxx-失效"]),  # 指定的串號不對：要明確退信
+    msg(45, act=True, frm="atri", sess="aaaaaaaa", to=[f"codex-laptop:{T1}", f"codex-laptop:{T2}"]),  # 一封指定兩串：退信
+    msg(46, act=True, frm="atri", sess="aaaaaaaa", to=[f"codex-other:{T1}", "codex-laptop"]),  # 別的身分的串號不能拿來用
+]
+logs18 = []
+R.log = lambda m: logs18.append(m)
+r18 = R.Relay(cfg_for("c18", MAX_PER_HOUR="20"))
+r18.poll_once(now=5000.0)
+R.log = lambda m: None
+q18 = {it["id"][:8]: it for it in r18.queue}
+check("18a 兩封分別送到指定的串，不是空串號",
+      q18["00000041"]["session"] == T1 and q18["00000042"]["session"] == T2
+      and not q18["00000041"]["bounce"] and not q18["00000042"]["bounce"])
+check("18b 沒指定串號的維持原行為（空串號、不退信）", q18["00000043"]["session"] == "" and q18["00000043"]["bounce"] == "")
+check("18c 指定的串號無效：串號留空、bounce 寫明原因，紀錄有「退信」",
+      q18["00000044"]["session"] == "" and "退信" in q18["00000044"]["bounce"]
+      and any("00000044" in x and "退信" in x for x in logs18))
+check("18d 一封指定兩個串號：退信，不隨便挑一個", q18["00000045"]["session"] == "" and "退信" in q18["00000045"]["bounce"])
+check("18e 別的身分的串號不拿來用", q18["00000046"]["session"] == "" and q18["00000046"]["bounce"] == "")
+got18 = {it["id"][:8]: it["session"] for it in r18.take(now=5001.0)}
+check("18f 交出去（take）的時候串號還在", got18.get("00000041") == T1 and got18.get("00000042") == T2)
+r18b = R.Relay(cfg_for("c18"))
+check("18g 重啟後佇列裡的串號還在", any(it.get("session") == T1 for it in r18b.queue))
+it_route = R.make_item({"label": "board-ui", "session": "local_a", "is_codex": False},
+                       msg(47, act=True, to=[f"claude-xxx:board-ui"]), "要動手", 5000.0)
+check("18h 路由表逐串收信的目標：串號照路由表，不受 to 影響", it_route["session"] == "local_a" and it_route["bounce"] == "")
 
 fail = [n for n, ok in results if not ok]
 for n, ok in results:

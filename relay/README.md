@@ -110,7 +110,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
-  `pings_max`（這封最多叫幾次）。
+  `pings_max`（這封最多叫幾次）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
