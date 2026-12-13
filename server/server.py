@@ -122,6 +122,7 @@ def _agent_for(authorization: str):
             found = n
     return found
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
+current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 
 mcp = FastMCP(
     "roundtable-memory",
@@ -2006,7 +2007,7 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 # 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
@@ -2358,31 +2359,44 @@ def bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
 
 
 async def _call_tool_with_bulletin(name: str, arguments: dict):
-    """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅。
-    - 只加一個文字區塊在最前面，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
-    - 有結構化輸出（structuredContent）且是 dict 時，另加一個 bulletin 欄位，只看結構化結果的用戶端也看得到。"""
+    """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅；
+    發布站有額度警訊、而且輪到這個身分時（見 _digest_due），再加一段額度摘要（在公告之後）。
+    - 只在最前面加文字區塊，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
+    - 有結構化輸出（structuredContent）且是 dict 時，另加 bulletin／digest 欄位，只看結構化結果的用戶端也看得到。"""
     res = await _mcp_call_tool_orig(name, arguments)
-    if name in BULLETIN_SKIP_TOOLS:
+    if isinstance(res, _mcp_types.CallToolResult):
         return res
-    rows = _bulletin_rows_nowait()  # 不等儲存層、不佔任何執行緒（過期時背景重撈）
-    if not rows or isinstance(res, _mcp_types.CallToolResult):
-        return res
+    extra, fields = [], {}
+    if name not in BULLETIN_SKIP_TOOLS:
+        rows = _bulletin_rows_nowait()  # 不等儲存層、不佔任何執行緒（過期時背景重撈）
+        if rows:
+            try:
+                text = _bulletin_banner(rows)
+                brief = [{k: r[k] for k in ("id", "level", "title", "expires_at", "posted_by")} for r in rows[:BULLETIN_BANNER_SHOW]]
+                extra.append(text)
+                fields["bulletin"] = {"text": text, "active": brief}
+            except Exception as e:  # 資料有怪東西：這次不附橫幅
+                print(f"[布告欄] 組橫幅失敗，這次不附：{type(e).__name__}", flush=True)
     try:
-        text = _bulletin_banner(rows)
-        block = _mcp_types.TextContent(type="text", text=text)
-        brief = [{k: r[k] for k in ("id", "level", "title", "expires_at", "posted_by")} for r in rows[:BULLETIN_BANNER_SHOW]]
-    except Exception as e:  # 資料有怪東西：工具結果照原樣回
-        print(f"[布告欄] 組橫幅失敗，這次不附：{type(e).__name__}", flush=True)
+        dg = await _digest_for(name)
+    except Exception as e:  # noqa: BLE001  摘要出錯不影響工具結果
+        print(f"[發布站] 組摘要失敗，這次不附：{type(e).__name__}", flush=True)
+        dg = ""
+    if dg:
+        extra.append(dg)
+        fields["digest"] = {"text": dg}
+    if not extra:
         return res
+    blocks = [_mcp_types.TextContent(type="text", text=t) for t in extra]
     if isinstance(res, tuple) and len(res) == 2:
         unstructured, structured = res
-        if isinstance(structured, dict) and "bulletin" not in structured:
-            structured = {**structured, "bulletin": {"text": text, "active": brief}}
-        return ([block, *list(unstructured)], structured)
+        if isinstance(structured, dict):
+            structured = {**structured, **{k: v for k, v in fields.items() if k not in structured}}
+        return ([*blocks, *list(unstructured)], structured)
     if isinstance(res, dict):  # 只有結構化結果：照低階伺服器的做法補上 JSON 文字，再把橫幅放最前面
-        return ([block, _mcp_types.TextContent(type="text", text=json.dumps(res, indent=2))],
-                {**res, "bulletin": {"text": text, "active": brief}} if "bulletin" not in res else res)
-    return [block, *list(res)]
+        return ([*blocks, _mcp_types.TextContent(type="text", text=json.dumps(res, indent=2))],
+                {**res, **{k: v for k, v in fields.items() if k not in res}})
+    return [*blocks, *list(res)]
 
 
 _mcp_call_tool_orig = mcp.call_tool
@@ -6695,9 +6709,11 @@ class AuthMiddleware:
         if scope["path"].startswith("/skills/") and scope["path"].endswith(".tar.gz"):
             return await skill_bundle_app(scope, receive, send)
         token = current_agent.set(agent)
+        nd = current_no_digest.set(dict(scope["headers"]).get(b"x-rt-digest", b"").strip() == b"0")
         try:
             await self.app(scope, receive, send)
         finally:
+            current_no_digest.reset(nd)
             current_agent.reset(token)
 
 
@@ -6834,6 +6850,111 @@ def usage_refresh_poll() -> dict:
     if _usage is None:
         return {"error": "額度頁沒有啟用", "pending": False}
     return _usage.refresh_poll(current_agent.get() or "")
+
+
+@mcp.tool()
+def usage_overview() -> dict:
+    """看大家的額度（唯讀）：每家（claude、codex、grok…）每個額度窗用了幾 %、剩幾 %、幾點重置、照最近速度會不會在重置前用完、
+    資料多久沒更新；最上面 alerts 是白話警訊（快見底、會提早用完、資料過期、對帳對不上）。排工作前、要分派給別的 AI 前看一下。
+    時間是伺服器時區（預設台北）的「月/日 時:分」。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.overview()
+
+
+@mcp.tool()
+def usage_crosscheck(provider: str, window: str, used: float, note: str = "") -> dict:
+    """對帳：把「你自己介面上看到」某家某窗已用幾 % 報上來，跟看板最新讀數比。只記對帳結果，不會改看板的數字。
+    provider／window 用 usage_overview 列的 id／key（例如 claude＋weekly、codex＋five_hour）；used 是 0～100 的已用百分比；
+    note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 個百分點會記成「對不上」，其他 AI 在警訊裡看得到。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.crosscheck(provider, window, used, current_agent.get() or "", note)
+
+
+@mcp.tool()
+def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0,
+                     requests: int = 1, name: str = "", model: str = "") -> dict:
+    """記一筆 token 用量（累加）：本地框架、實驗（LM Studio、Mac mini、Max…）每跑完一次就把「這一次」的量丟進來，
+    圓桌加進今天和這個小時的統計，額度頁和 usage_overview 都看得到。平常聊天做事不用呼叫，給腳本或框架的掛勾用
+    （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
+    provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
+    name 是看板上顯示的名稱、model 是這次用的模型，都選填。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.tokens_add(provider, input_tokens, output_tokens, cache_read, requests, name, model, current_agent.get() or "")
+
+
+# ── 發布站摘要 ── 有額度警訊時，在工具回應前面夾一段摘要（設計稿：info-hub/發布站-設計稿-v1.md）。
+# 每個身分 RT_DIGEST_HOURS 小時（預設 6）最多一次；中間冒出「新的」警訊（上次沒給過的）則至少隔 DIGEST_NEW_GAP 秒再給一次。
+# RT_DIGEST=off 整個關掉。沒有警訊就什麼都不夾。腳本用戶端帶 X-RT-Digest: 0 時跳過，也不算給過（不吃掉 AI 的那一次）。
+DIGEST_SKIP_TOOLS = BULLETIN_SKIP_TOOLS | {"usage_overview", "usage_crosscheck"}
+DIGEST_CACHE_S = 60.0
+DIGEST_STALE_S = 600.0  # 背景重算一直失敗時，上一份最多再用這麼久
+DIGEST_NEW_GAP = 1800.0
+_digest_cache = {"at": -1e9, "ov": None, "busy": False}
+_digest_sent: dict = {}  # 身分 → {"at": 上次給的時間, "keys": 那次的警訊代號}；重開機就清空（頂多多給一次）
+_digest_lock = threading.Lock()
+
+
+def _digest_hours() -> float:
+    try:
+        h = float(os.environ.get("RT_DIGEST_HOURS") or 6)
+    except ValueError:
+        h = 6.0
+    return min(max(h, 0.5), 168.0) if h == h else 6.0
+
+
+def _digest_due(agent: str, keys: list, now: float) -> bool:
+    """輪到這個身分了沒；輪到就順手記下「給過了」。"""
+    with _digest_lock:
+        last = _digest_sent.get(agent)
+        new = set(keys) - set(last["keys"]) if last else set(keys)
+        if last and now - last["at"] < _digest_hours() * 3600 and not (new and now - last["at"] >= DIGEST_NEW_GAP):
+            return False
+        _digest_sent[agent] = {"at": now, "keys": list(keys)}
+        if len(_digest_sent) > 500:  # 身分不會這麼多；真的爆了就清掉最舊的
+            for k in sorted(_digest_sent, key=lambda k: _digest_sent[k]["at"])[:100]:
+                _digest_sent.pop(k, None)
+        return True
+
+
+def _digest_refresh() -> None:
+    try:
+        ov = _usage.overview()
+        with _digest_lock:
+            _digest_cache.update(at=time.monotonic(), ov=ov)
+    except Exception as e:  # noqa: BLE001  讀不到就沿用上一份；太舊（DIGEST_STALE_S）就不給
+        print(f"[發布站] 重算看板失敗：{type(e).__name__}", flush=True)
+    finally:
+        with _digest_lock:
+            _digest_cache["busy"] = False
+
+
+def _digest_overview_nowait():
+    """跟布告欄一樣，工具出口不等資料庫：快取過期就丟背景執行緒重算，這次先用上一份（第一次沒有就不給）。"""
+    with _digest_lock:
+        age = time.monotonic() - _digest_cache["at"]
+        ov = _digest_cache["ov"] if age <= DIGEST_STALE_S else None
+        if age > DIGEST_CACHE_S and not _digest_cache.get("busy"):
+            _digest_cache["busy"] = True
+            threading.Thread(target=_digest_refresh, name="digest-refresh", daemon=True).start()
+    return ov
+
+
+async def _digest_for(tool: str) -> str:
+    if _usage is None or tool in DIGEST_SKIP_TOOLS or current_no_digest.get():
+        return ""
+    if (os.environ.get("RT_DIGEST") or "alerts").strip().lower() in ("off", "0", "no", "false"):
+        return ""
+    agent = current_agent.get() or ""
+    if not agent or agent == "user":
+        return ""
+    now = time.time()
+    ov = _digest_overview_nowait()
+    if not ov or not ov.get("alerts") or not _digest_due(agent, ov.get("alert_keys") or [], now):
+        return ""
+    return _usage.digest_text(ov)
 
 
 # 客服訊息分類（選配）：轉呼叫 LAYA_URL 的 /predict；沒設 LAYA_URL 就回錯誤
