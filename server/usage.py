@@ -1126,7 +1126,7 @@ def _crosscheck(provider, window, used, agent: str = "", note="", now: float = N
 def _cc_view(c, now: float) -> list:
     return [{"at": _iso(r["ts"]), "agent": r.get("agent", ""), "provider": r.get("provider", ""), "key": r.get("key", ""),
              "mine": r.get("mine"), "board": r.get("board"), "diff": r.get("diff"), "status": r.get("status", "")}
-            for r in _cc_get(c) if isinstance(r.get("ts"), (int, float)) and r["ts"] >= now - CC_ALERT_S][-20:]
+            for r in _cc_get(c) if isinstance(r.get("ts"), (int, float)) and r["ts"] >= now - CC_ALERT_S]
 
 
 def _alerts(provs: list, checks: list) -> list:
@@ -1197,7 +1197,8 @@ def overview(now: float = None) -> dict:
         provs.append(item)
     with _lock:
         checks = _cc_view(_conn(), now)
-    alerts = _alerts(provs, checks)
+    alerts = _alerts(provs, checks)  # 警訊看完整 24 小時（最多 CC_MAX 筆），顯示只列最近 20 筆
+    checks = checks[-20:]
     return {"generated_local": _local(float(now)), "timezone": f"UTC{float(os.environ.get('TZ_OFFSET_HOURS', '8')):+g}",
             "alerts": [a["text"] for a in alerts], "alert_keys": [a["key"] for a in alerts],
             "providers": provs, "crosschecks_24h": checks,

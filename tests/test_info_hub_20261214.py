@@ -361,3 +361,19 @@ def test_goldfish_round3_lows(db, monkeypatch):
     assert usage.tokens_add("tz-bad", 1, now=now)["ok"]
     monkeypatch.setenv("RT_TOKEN", "t")
     assert rt_tokens.add("x", input_tokens="zz") is None  # 不會讓實驗掛掉
+
+
+def test_old_mismatch_survives_many_other_checks(db):
+    now = time.time()
+    usage.put({"source": "pc", "providers": [{"id": "claude", "windows": [_win(40, now + 2 * 24 * H)]}]}, "pc", now=now)
+    usage.put({"source": "pc", "providers": [{"id": "codex", "windows": [_win(10, now + 2 * 24 * H)]}]}, "pc", now=now)
+    usage.crosscheck("claude", "weekly", 90, "a", now=now + 1)
+    for i in range(25):
+        usage.crosscheck("codex", "weekly", 10, f"b{i}", now=now + 10 + i)
+    ov = usage.overview(now=now + 60)
+    assert "cc:claude/weekly" in ov["alert_keys"] and len(ov["crosschecks_24h"]) == 20
+
+
+def test_usage_page_shows_prepaid_balance():
+    html = (ROOT / "ui" / "usage.html").read_text(encoding="utf-8")
+    assert "function prepaidHtml(p)" in html and "return prepaidHtml(p)" in html
