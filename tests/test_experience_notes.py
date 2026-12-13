@@ -255,4 +255,10 @@ def test_memory_page(client, store, monkeypatch):
         expect(exp.locator(".foot")).to_contain_text("草稿")
         assert posts == [REMOVE, ADD, f"/board/api/memory/{RID}/footnote"]
         assert not errors
+        page.route("**/board/api/experience-notes.js", lambda route: route.fulfill(status=404, body=""))
+        page.goto(ORIGIN + "/board/memory?missing=1#experience")
+        expect(page.locator("#exList")).to_contain_text("經歷元件載入失敗")
+        page.evaluate("location.hash = 'review'")
+        expect(page.locator("#rv")).to_be_visible()
+        assert not errors
         browser.close()

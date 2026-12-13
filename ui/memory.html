@@ -1071,7 +1071,10 @@ function canFoot(o){return !dry&&!o.missing&&(o.type==='note'||o.type==='decisio
 function fidAttr(o){return canFoot(o)?' data-fid="'+esc(o.id)+'"':''}
 function origBody(o){const sp=footSplit(o.text),lines=feetNow[o.id]||sp[1];
 return '<pre>'+esc(sp[0])+'</pre>'+(lines.length||canFoot(o)?'<div class="ofeet">'+feetHtml(lines)+(canFoot(o)?'<button class="fadd" type="button">＋ 追加補充</button>':'')+'</div>':'')}
-const exLoad=window.installExperienceNotes({Q,esc,toast,hideToast,feetHtml,remember:(id,lines)=>{feetNow[id]=lines}});
+// 經歷元件載入失敗時，記憶和審核分頁仍應正常初始化。
+const exLoad=typeof window.installExperienceNotes==='function'
+    ? window.installExperienceNotes({Q,esc,toast,hideToast,feetHtml,remember:(id,lines)=>{feetNow[id]=lines}})
+    : ()=>{Q('#exList').textContent='經歷元件載入失敗，請重新整理。其他分頁仍可使用。'};
 if(location.hash==='#review'||location.hash==='#experience')view(hashView());else loadList().catch(()=>{});
 document.querySelectorAll('article.mem[data-id]').forEach(a=>{const mt=a.querySelector('.mt');if(!mt)return;a.dataset.fid=a.dataset.id;  // 全部記憶：每條決策／筆記底下放「加註腳」
 const b=document.createElement('button');b.type='button';b.className='fadd';b.textContent='＋ 追加補充';mt.after(b)});
