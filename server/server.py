@@ -2358,7 +2358,6 @@ def bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
     return _bulletin_list(include_inactive, limit)
 
 
-
 # ── SSH 鑰匙盤點（君子協定，2026-12-13）──
 # 每個 AI 上圓桌後自己報：手上有哪幾把 SSH 鑰匙（只報指紋或公鑰那一行，公鑰當場算成指紋、不存本體）、
 # 每把通哪幾台、屬於哪個 cluster。公告欄左側名單每個 AI 旁邊顯示通得到哪幾台＋指紋前 8 碼。
@@ -2422,6 +2421,7 @@ def _sshkey_report(actor: str, fingerprint: str = "", public_key: str = "", host
 
 def _sshkey_remove(actor: str, fingerprint: str) -> dict:
     base = _canon(_sub(actor)[0])
+    _sshk.check_len(fingerprint=fingerprint or "")
     _sshk._guard(fingerprint)
     key = _sshk.norm_fp_prefix(fingerprint)
     if len(key) < 7 + 6:
@@ -2439,8 +2439,11 @@ def _sshkey_remove(actor: str, fingerprint: str) -> dict:
 
 
 def _sshkey_list(agent: str = "", host: str = "", _internal: bool = False) -> dict:
+    if not _internal:
+        _sshk.check_len(agent=agent or "", host=host or "")  # 先卡長度，再讀資料、跑檢查
     by, clusters = _sshkey_view()
     if not _internal:  # 查詢參數會出現在回應裡：誤貼私鑰的話拒收、不回顯（認得的身分名不必再看）
+        _sshk.check_len(agent=agent or "", host=host or "")
         _sshk._guard(agent, host)
         known = set(TOKENS.values()) | set(by)
         ag = _canon(_sub((agent or "").strip().lower())[0])
@@ -2520,6 +2523,7 @@ def ssh_key_list(agent: str = "", host: str = "") -> dict:
         agent = _canon(_sub(current_agent.get())[0])
     return _sshkey_list(agent, host)
 
+
 async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅。
     - 只加一個文字區塊在最前面，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
@@ -2529,7 +2533,7 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
     except Exception as e:
         # SSH 盤點工具：參數型別不對時，框架的驗證錯誤會引用輸入原文（可能是誤貼的私鑰），換成固定訊息、不串原例外
         if name.startswith("ssh_key_") and "validation error" in str(e).lower():
-            raise ValueError("參數型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
+            raise ValueError("參數缺少或型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
         raise
     if name in BULLETIN_SKIP_TOOLS:
         return res

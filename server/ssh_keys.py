@@ -33,7 +33,7 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 # 私鑰的長相：PEM 標頭、OpenSSH 私鑰檔（base64 開頭 openssh-key-v1）、PuTTY 私鑰檔、PKCS#8 等
 # 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
-    r"-{4,}\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-{4,}|-{4,}\s*BEGIN\s+(OPENSSH|RSA|DSA|EC|ENCRYPTED)\b|"
+    r"(?<!-)-{4,}\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]{0,3}KEY\s*-{4}|(?<!-)-{4,}\s*BEGIN\s+(OPENSSH|RSA|DSA|EC|ENCRYPTED)\b|"
     r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:\s*\(|"
     r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
 # 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
@@ -75,12 +75,14 @@ def _looks_random(run: str, min_len: int = RUN_MIN) -> bool:
     return False
 
 
-_IP_LIKE = re.compile(r"[0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*")
+_IP_LIKE = re.compile(r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f:.]{3,45}(?![0-9A-Fa-f:.])")  # 不回溯；有 : 或 . 才當候選
 
 
 def _drop_ips(text: str) -> str:
     """備註裡的 IPv4／IPv6 位址先拿掉再看亂碼（完整寫法的 IPv6 天生就是 32 碼 hex）。"""
     def sub(m):
+        if ":" not in m.group(0) and "." not in m.group(0):
+            return m.group(0)
         t = m.group(0).strip(".:")
         try:
             ipaddress.ip_address(t)
@@ -186,7 +188,7 @@ def norm_host(h: str) -> str:
     try:
         return str(ipaddress.IPv6Address(h))
     except ValueError:
-        raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，63 字內；用逗號或空白隔開），不要寫帳號@或路徑")
+        raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，每段 63 字內；用逗號或空白隔開），不要寫帳號@、:埠號或路徑")
 
 
 _HOST_SPLIT = re.compile(r"[\s,，、;；]+")
@@ -222,8 +224,20 @@ def clean_note(s: str) -> str:
     return s
 
 
+# 先卡長度再跑任何檢查（正規式遇到超長輸入會很慢，而工具是同步跑的，會卡住整台伺服器）
+MAX_LEN = {"fingerprint": 400, "public_key": 16384, "hosts": MAX_HOSTS_PER_KEY * 260, "cluster": 200, "note": 4 * NOTE_MAX,
+           "agent": 200, "host": 260}
+
+
+def check_len(**fields) -> None:
+    for k, v in fields.items():
+        if not isinstance(v, str) or len(v) > MAX_LEN[k]:
+            raise SshKeyError(f"{k} 太長或格式不對（上限 {MAX_LEN[k]} 字），整筆已拒收、沒有存")
+
+
 def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "") -> dict:
-    """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
+    """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先卡長度、再擋私鑰、再解析；任何錯誤都不引用原文。"""
+    check_len(fingerprint=fingerprint or "", public_key=public_key or "", hosts=hosts or "", cluster=cluster or "", note=note or "")
     _guard(fingerprint, public_key, hosts, cluster, note)
     _guard_stored(cluster, note)
     fparts = (fingerprint or "").split()

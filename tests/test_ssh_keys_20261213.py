@@ -251,7 +251,7 @@ def test_wrong_type_validation_error_not_echoed(db):
         finally:
             server.current_agent.reset(tok)
         dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
-        assert out.root.isError and seed not in dump and seed[:20] not in dump and "參數型別不對" in dump
+        assert out.root.isError and seed not in dump and seed[:20] not in dump and "型別不對" in dump
     assert db == []
 
 
@@ -406,3 +406,32 @@ def test_remove_with_board_prefix_without_sha256(db):
 
 def test_tab_separated_public_key_in_fingerprint_field(db):
     assert _as("codex", server.ssh_key_report, fingerprint=PUB.replace(" ", "\t"), hosts="r740")["fingerprint"] == FP
+
+
+@pytest.mark.parametrize("kw", [dict(note="-" * 50000), dict(note="a" * 50000), dict(hosts="a" * 50000),
+                                dict(fingerprint="-" * 50000), dict(public_key="-" * 50000), dict(cluster="f" * 50000)])
+def test_huge_input_rejected_fast(db, kw):
+    import time
+    args = {"fingerprint": FP, "hosts": "r740", **kw}
+    if "public_key" in kw:
+        args.pop("fingerprint")
+    t = time.perf_counter()
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, **args)
+    assert time.perf_counter() - t < 0.5 and db == []
+
+
+def test_regex_worst_cases_fast():
+    import time
+    for s in ("-" * 20000, "a" * 20000, "0" * 20000, "a:" * 10000):
+        t = time.perf_counter()
+        ssh_keys.looks_private(s)
+        ssh_keys.secretish(s)
+        assert time.perf_counter() - t < 0.5, s[:4]
+    t = time.perf_counter()
+    for q in (dict(agent="a" * 50000), dict(host="-" * 50000)):
+        with pytest.raises(ValueError):
+            server._sshkey_list(**q)
+    with pytest.raises(ValueError):
+        server._sshkey_remove("codex", "-" * 50000)
+    assert time.perf_counter() - t < 0.5
