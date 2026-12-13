@@ -1929,6 +1929,9 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     continue
             # 改版前用整個身分 ACK 過的舊留言仍算已讀，避免各串重新冒出一堆舊信
             read = tag in readers or me in readers
+            if read and tag not in readers and direct and md.get("receipt") == "yes" \
+                    and me in {_canon(k) for k in _read_at(m)}:
+                read = False  # 要求查收、直接寄給本串：改版後不帶串名的簽收不算，本串照樣列出，等本串自己簽
         else:
             if sender == me or not want(md.get("project") or "general"):
                 continue

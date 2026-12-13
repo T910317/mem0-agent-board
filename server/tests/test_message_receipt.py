@@ -188,6 +188,7 @@ check("別串回覆不推進那一串的格子", stages(b, "codex-laptop") == {"
 wa = as_("claude-laptop").message_ack(b)
 check("寄給某一串：不帶串名簽收不算（記不到哪一串）", stages(b, "codex-laptop") == {"claude-laptop:t1": "pending"})
 check("不帶串名簽收時，回傳告訴收件人要帶 session", "session=\"t1\"" in wa.get("warning", ""))
+check("不帶串名簽收後，那一串的收件匣照樣列出這封", b in [x["id"] for x in as_("claude-laptop").inbox(session="t1", projects="general")])
 as_("claude-laptop").message_ack(b, session="t1")
 r = as_("codex-laptop").message_readers(b)[0]["recipients"][0]
 check("那一串自己簽收才算，記成 身分:串名", r["stage"] == "acked" and r["acked"][0]["by"] == "claude-laptop:t1")
