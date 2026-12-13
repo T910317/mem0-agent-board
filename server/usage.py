@@ -1614,8 +1614,10 @@ def receipt(day: str = "", now: float = None, _memo: dict = None) -> dict:
     today = dt.datetime.fromtimestamp(now, _tz()).date()
     day = _txt(day, 10) or today.isoformat()
     try:
-        dt.date.fromisoformat(day) if _DAY.match(day) else int("x")
+        ok = bool(_DAY.match(day)) and bool(dt.date.fromisoformat(day))
     except ValueError:
+        ok = False
+    if not ok:
         return {"error": "day 要是 YYYY-MM-DD"}
     memo = {} if _memo is None else _memo  # 同一次產生多天時共用，不重算
     with _lock:
