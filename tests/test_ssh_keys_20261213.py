@@ -505,3 +505,24 @@ def test_unsegmented_base64url_seed_refused(db):
         except ssh_keys.SshKeyError:
             pass
     assert leaked <= 2
+
+
+@pytest.mark.parametrize("note", ["同一把也放在 Web01 Web02 Web03 Web04 Web05 Web06 Web07 Web08", "也通 Dev1 Dev2 Stg1 Stg2 Prd1 Prd2 Prd3",
+                                  "k8sMaster1 k8sWorker1 k8sWorker2 k8sWorker3 的 ~/.ssh/id_ed25519",
+                                  "MBP14 MBP16 iMac27 MacPro Mini2 MacStudio", "node-A1 node-B2 node-C3 node-D4 node-E5 node-F6"])
+def test_fleet_lists_in_note_ok(db, note):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note=note)
+    assert len(db) == 1
+
+
+def test_numeric_alias_host_ok(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="995, 305")
+    assert db[0]["metadata"]["hosts"] == "995,305"
+    assert _as("claude", server.ssh_key_list, host="995")["who_can_reach"][0]["agent"] == "codex"
+
+
+def test_rsa4096_pub_in_fingerprint_field_ok(db):
+    blob = b"\x00\x00\x00\x07ssh-rsa" + b"\x00\x00\x00\x03\x01\x00\x01" + b"\x00\x00\x02\x01\x00" + bytes(range(256)) * 2
+    line = "ssh-rsa " + base64.b64encode(blob).decode() + " me@host"
+    assert len(line) > 600
+    assert _as("codex", server.ssh_key_report, fingerprint=line, hosts="r740")["action"] == "added"

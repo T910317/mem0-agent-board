@@ -5,7 +5,8 @@
 
 安全底線：
 - 只收「指紋」或「公鑰那一行」（.pub 檔），公鑰會在這裡當場算成 SHA256 指紋，公鑰本體與註解一律不存。
-- 任何欄位看起來像私鑰（PEM 標頭、OpenSSH／PuTTY 私鑰格式、很長一段 base64）整筆拒收、什麼都不存，
+- 任何欄位有私鑰的格式特徵（PEM 標頭、OpenSSH／PuTTY／openssl／JWK）整筆拒收；會原樣存下來的 hosts、cluster、note
+  另外檢查「像鑰匙內容的亂碼」（見 secretish）；fingerprint、public_key 只取算出來的指紋，原文不存。整筆拒收時什麼都不存，
   錯誤訊息也不引用使用者給的內容（不會把私鑰抄進回應、紀錄或錯誤）。
 - 防的是「不小心貼錯」（整塊私鑰、整行、整串 base64／hex，或拆成一段段的常見寫法）。
   手上有私鑰的 AI 存心把它切成很碎的小片段、或拆成好幾台「主機名」偷渡，這裡擋不完（它用 message_send 也一樣送得出去），
@@ -107,6 +108,14 @@ def _wordy(w: str) -> bool:
     return alnum > 0 and sum(len(m) for m in _WORDLIKE.findall(w)) * 5 >= alnum * 2  # 四成以上
 
 
+def _fleet(chunks: list) -> bool:
+    """一排機群名（Web01 Web02…、Dev1 Stg1 Prd1…、node-A1 node-B2…）：六成以上的段，字母開頭的前兩碼跟別段一樣。
+    隨機 base64 切塊幾乎不會這樣。"""
+    pre = [c[:2].lower() for c in chunks if len(c) >= 2 and c[0].isalpha()]
+    shared = sum(1 for p in pre if pre.count(p) >= 2)
+    return shared * 5 >= len(chunks) * 3
+
+
 def _looks_random(run: str) -> bool:
     pieces = _PIECE.findall(run)
     joined = "".join(pieces)
@@ -126,7 +135,7 @@ def _looks_random(run: str) -> bool:
         body = chunks[:-1] if len(chunks) > 2 else chunks  # 最後一段可能比較短
         lens = {len(p) for p in body}
         even = max(lens) - min(lens) <= 1
-        if even and (len(chunks) >= 6 or min(lens) >= 8) and _mixed_switchy(joined):
+        if even and (len(chunks) >= 6 or min(lens) >= 8) and _mixed_switchy(joined) and not _fleet(chunks):
             return True
     return False
 
@@ -243,7 +252,7 @@ def norm_host(h: str) -> str:
         return str(ipaddress.ip_address(h))  # IPv4／IPv6 都轉成標準寫法（::ffff:1.2.3.4 這類照 ipaddress 的寫法）
     except ValueError:
         pass
-    if HOST_RE.match(h) and not re.fullmatch(r"[0-9.]+", h):  # 純數字點號卻不是合法 IPv4（192.168.001.010）不收
+    if HOST_RE.match(h) and not re.fullmatch(r"\d+(\.\d+)+\.?", h):  # 數字點號卻不是合法 IPv4（192.168.001.010）不收；995 這種別名照收
         return h.lower().rstrip(".")
     raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，每段 63 字內；用逗號或空白隔開），不要寫帳號@、:埠號或路徑")
 
@@ -282,7 +291,7 @@ def clean_note(s: str) -> str:
 
 
 # 先卡長度再跑任何檢查（正規式遇到超長輸入會很慢，而工具是同步跑的，會卡住整台伺服器）
-MAX_LEN = {"fingerprint": 400, "public_key": 16384, "hosts": MAX_HOSTS_PER_KEY * 260, "cluster": 200, "note": 4 * NOTE_MAX,
+MAX_LEN = {"fingerprint": 1200, "public_key": 16384, "hosts": MAX_HOSTS_PER_KEY * 260, "cluster": 200, "note": 4 * NOTE_MAX,
            "agent": 200, "host": 260}
 
 
