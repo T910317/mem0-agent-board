@@ -298,3 +298,52 @@ def test_grok_rejects_nan(monkeypatch):
 
 def test_install_sh_skips_digest():
     assert 'X-RT-Digest: 0' in (ROOT / "install.sh").read_text(encoding="utf-8")
+
+
+def test_goldfish_round2_fixes(db, monkeypatch):
+    now = time.time()
+    # 1. 名字可以放掉（只有開的人）；放掉後收集程式可以用
+    assert usage.tokens_add("gemini", 5, now=now, agent="codex")["ok"]
+    assert "skipped" in usage.put({"source": "pc", "providers": [{"id": "gemini", "windows": [_win(1, now + H)]}]}, "pc", now=now)
+    assert "error" in usage.tokens_forget("gemini", "atri")
+    assert usage.tokens_forget("gemini", "codex")["ok"]
+    assert usage.put({"source": "pc", "providers": [{"id": "gemini", "windows": [_win(1, now + H)]}]}, "pc", now=now)["providers"] == 1
+    assert "error" in usage.tokens_forget("gemini", "user")  # 收集程式的不能刪
+    # 1b. 上限只算近 30 天在用的
+    for i in range(usage.TOKENS_PROVIDERS_MAX):
+        usage.tokens_add(f"old-{i}", 1, now=now - 40 * 86400)
+    assert usage.tokens_add("fresh", 1, now=now)["ok"]
+    # 2. 超大整數不丟例外
+    assert "error" in usage.tokens_add("lm-a", 10 ** 400, now=now)
+    # 3. 寫到一半出錯會 rollback
+    real = usage._tokens_add
+    def half(*a, **k):
+        with usage._lock:
+            usage._conn().execute("INSERT INTO meta VALUES ('ghost', '{}', 0, 'x')")
+        raise RuntimeError("boom")
+    monkeypatch.setattr(usage, "_tokens_add", half)
+    with pytest.raises(RuntimeError):
+        usage.tokens_add("ghost")
+    monkeypatch.setattr(usage, "_tokens_add", real)
+    with usage._lock:
+        assert usage._conn().execute("SELECT COUNT(*) FROM meta WHERE provider = 'ghost'").fetchone()[0] == 0
+    # 5. 今天還沒用的累加名字照列
+    ov = usage.overview(now=now + 3 * 86400)
+    assert any(p["id"] == "fresh" and p["today_tokens"]["total"] == 0 for p in ov["providers"])
+
+
+def test_grok_bad_shape_is_one_line_error(monkeypatch, capsys):
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1): return b'[1, 2]'
+
+    class O:
+        def open(self, req, timeout=0): return R()
+
+    monkeypatch.setattr(collect_grok_usage.urllib.request, "build_opener", lambda *a: O())
+    monkeypatch.setenv("XAI_MANAGEMENT_KEY", "k")
+    monkeypatch.setenv("XAI_TEAM_ID", "t")
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert collect_grok_usage.main() == 1
+    assert "讀 xAI 餘額失敗" in capsys.readouterr().err

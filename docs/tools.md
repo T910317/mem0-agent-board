@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 48 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 49 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -310,6 +310,13 @@ note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 
 （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
 provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
 name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+
+### `usage_tokens_forget`
+
+參數：`provider`（str，必填）
+
+放掉一個 usage_tokens_add 開的名字（連同它的每日、每小時 token 統計）。只有當初開這個名字的身分可以；
+打錯字、實驗結束不用了、或不小心佔到收集程式要用的名字時用。收集程式回報的那幾家不能刪。
 
 ## 共用技能庫
 

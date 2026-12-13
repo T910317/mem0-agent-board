@@ -64,7 +64,7 @@ def main() -> int:
         return 2
     try:
         usd = balance_usd(key, team)
-    except (urllib.error.URLError, OSError, ValueError, TypeError) as e:
+    except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError) as e:
         print(f"讀 xAI 餘額失敗：{type(e).__name__}", file=sys.stderr)
         return 1
     rep = report(usd)
@@ -76,9 +76,13 @@ def main() -> int:
         print("找不到圓桌權杖（設 RT_TOKEN）", file=sys.stderr)
         return 2
     try:
-        rt_client.call(ep, "usage_report", {"report": rep})
+        res = rt_client.call(ep, "usage_report", {"report": rep})
     except (urllib.error.URLError, OSError, RuntimeError) as e:
         print(f"送圓桌失敗：{type(e).__name__}", file=sys.stderr)
+        return 1
+    r = res[0] if res else {}
+    if r.get("error") or not r.get("providers"):
+        print(f"圓桌沒收：{r.get('error') or r.get('skipped') or '沒有回應'}", file=sys.stderr)
         return 1
     print(f"Grok 餘額 ${usd:.2f} 已送圓桌")
     return 0

@@ -108,7 +108,7 @@ def _txt(v, n=60) -> str:
 def _num(v, lo=0.0, hi=None):
     try:
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if x != x:  # NaN
         return None
@@ -1009,7 +1009,8 @@ import unicodedata as _ud
 
 LOW_PCT = 15            # 剩不到這麼多 % 就警告
 STALE_RETIRED_H = 7 * 24  # 過期超過這麼多小時就當停用，不列進警訊
-TOKENS_PROVIDERS_MAX = 30  # tokens_add 最多開幾個名字（打錯字、迴圈出錯不會無限長）
+TOKENS_PROVIDERS_MAX = 30  # tokens_add 近 TOKENS_ACTIVE_DAYS 天在用的名字最多幾個（打錯字、迴圈出錯不會無限長）
+TOKENS_ACTIVE_DAYS = 30
 CC_NAME = "crosscheck"  # flags 表裡對帳紀錄那一列
 CC_KEEP = 7 * 86400     # 對帳紀錄留多久
 CC_MAX = 100            # 最多留幾筆（新的在後）
@@ -1060,7 +1061,24 @@ def _cc_get(c) -> list:
     return [r for r in info if isinstance(r, dict)] if isinstance(info, list) else []
 
 
-def crosscheck(provider, window, used, agent: str = "", note="", now: float = None) -> dict:
+def _guarded(fn, *a, **k):
+    """跟 put() 一樣：寫到一半出錯就 rollback，不讓半套寫入被下一次別的操作一起 commit。"""
+    try:
+        return fn(*a, **k)
+    except BaseException:
+        with _lock:
+            try:
+                _conn().rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+
+
+def crosscheck(*a, **k) -> dict:
+    return _guarded(_crosscheck, *a, **k)
+
+
+def _crosscheck(provider, window, used, agent: str = "", note="", now: float = None) -> dict:
     """AI 報「我自己介面上看到某家某窗用了幾 %」，跟看板最新讀數比。只記對帳結果，不動額度資料。
     回 {"status": "match"|"mismatch"|"board_stale"|"no_data", "mine", "board", "board_as_of", "diff", ...}；格式不對回 {"error": ...}。"""
     now = time.time() if now is None else now
@@ -1157,6 +1175,9 @@ def overview(now: float = None) -> dict:
                          "runs_out_before_reset": w.get("runs_out_before_reset"), "stale": w["stale"],
                          "age_hours": round((now - as_of) / 3600, 1) if as_of else None})
         today = next((d for d in p.get("daily") or [] if d.get("day") == v["days"][-1]), None)
+        mine = str(p.get("source") or "") == TOKENS_SOURCE  # usage_tokens_add 開的名字：今天還沒用也照列（0）
+        if mine and not today:
+            today = {"input": 0, "output": 0, "cache_read": 0, "total": 0, "requests": 0}
         if not wins and p.get("credits") is None and not today:
             continue  # 只有連線健康、沒有額度也沒有今天 token 的不列
         item = {"id": p["id"], "name": _safe(p.get("name") or p["id"], 24), "plan": _safe(p.get("plan"), 24),
@@ -1210,7 +1231,32 @@ def _tok_int(v, hi):
     return int(x)
 
 
-def tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, requests=1, name="", model="",
+def tokens_add(*a, **k) -> dict:
+    return _guarded(_tokens_add, *a, **k)
+
+
+def tokens_forget(*a, **k) -> dict:
+    return _guarded(_tokens_forget, *a, **k)
+
+
+def _tokens_forget(provider, agent: str = "") -> dict:
+    """放掉一個累加用的名字（連同它的每日、每小時 token）：只有當初開這個名字的身分或使用者可以。"""
+    pid = _txt(provider, 24).lower()
+    with _lock:
+        c = _conn()
+        row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+        if not row or row[1] != TOKENS_SOURCE:
+            return {"error": "這不是 usage_tokens_add 開的名字（收集程式回報的不能刪）"}
+        owner = (json.loads(row[0]) or {}).get("created_by") or ""
+        if agent not in ("user", owner):
+            return {"error": f"只有開這個名字的身分（{owner or '不明'}）或使用者可以放掉"}
+        for t in ("meta", "daily", "hourly"):
+            c.execute(f"DELETE FROM {t} WHERE provider = ?", (pid,))
+        c.commit()
+    return {"ok": True, "forgot": pid}
+
+
+def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, requests=1, name="", model="",
                agent: str = "", now: float = None) -> dict:
     """把「這一次」用掉的 token 加進今天（伺服器時區）和這個小時。回今天累計。格式不對回 {"error": ...}。"""
     now = time.time() if now is None else now
@@ -1232,11 +1278,13 @@ def tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, requests
         row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
         if not row and pid in set(ORDER) | set(MT_PROVS):
             return {"error": f"{pid} 是保留給收集程式的名字；請換一個（例如 {pid[:18]}-exp）"}
-        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ?", (TOKENS_SOURCE,)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
-            return {"error": f"累加用的名字已經有 {TOKENS_PROVIDERS_MAX} 個了，請沿用既有的名字"}
+        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
+                                 (TOKENS_SOURCE, now - TOKENS_ACTIVE_DAYS * 86400)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
+            return {"error": f"近 {TOKENS_ACTIVE_DAYS} 天在用的累加名字已經有 {TOKENS_PROVIDERS_MAX} 個了，"
+                             "請沿用既有的名字，或用 usage_tokens_forget 放掉不用的"}
         if row and row[1] != TOKENS_SOURCE:
             return {"error": f"{pid} 是收集程式整包回報的，不能再累加；請換一個名字（例如 {pid[:18]}-exp）"}
-        info = json.loads(row[0]) if row else {"labels": {}}
+        info = json.loads(row[0]) if row else {"labels": {}, "created_by": _safe(agent, 40)}
         nm = _safe(name, 40)
         if nm or not row:
             info["name"] = nm or pid

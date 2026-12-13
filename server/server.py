@@ -2007,7 +2007,7 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "usage_tokens_forget", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 # 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
@@ -6883,6 +6883,15 @@ def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
     return _usage.tokens_add(provider, input_tokens, output_tokens, cache_read, requests, name, model, current_agent.get() or "")
+
+
+@mcp.tool()
+def usage_tokens_forget(provider: str) -> dict:
+    """放掉一個 usage_tokens_add 開的名字（連同它的每日、每小時 token 統計）。只有當初開這個名字的身分可以；
+    打錯字、實驗結束不用了、或不小心佔到收集程式要用的名字時用。收集程式回報的那幾家不能刪。"""
+    if _usage is None:
+        return {"error": "額度頁沒有啟用"}
+    return _usage.tokens_forget(provider, current_agent.get() or "")
 
 
 # ── 發布站摘要 ── 有額度警訊時，在工具回應前面夾一段摘要（設計稿：info-hub/發布站-設計稿-v1.md）。

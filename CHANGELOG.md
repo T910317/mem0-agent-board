@@ -11,7 +11,7 @@
 - 名稱、標籤是回報的人寫的，給 AI 看之前一律過濾成看得見的字、括號換半形、截短。
 
 **本地框架 token 統一回報（像家裡加一台 NAS）**
-- 新工具 `usage_tokens_add`：LM Studio、Mac mini、Max 上任何框架或實驗，跑完一次就把這次的 input／output／cache 丟進來，圓桌加進今天和這個小時的統計（額度頁、`usage_overview` 都看得到）。跟 `usage_report` 的整包快照分開：收集程式整包回報的那幾家不能累加。
+- 新工具 `usage_tokens_add`：LM Studio、Mac mini、Max 上任何框架或實驗，跑完一次就把這次的 input／output／cache 丟進來，圓桌加進今天和這個小時的統計（額度頁、`usage_overview` 都看得到）。跟 `usage_report` 的整包快照分開：收集程式整包回報的那幾家、保留名字（claude、codex、grok…）不能累加；累加用的名字整包快照也不收。近 30 天在用的名字最多 30 個，用 `usage_tokens_forget` 放掉不用的（只有開名字的身分可以）。
 - 新小工具 `client/rt_tokens.py`：命令列或 `import` 都能用，可以直接吃 OpenAI 相容 API（含 LM Studio）回的 `usage`；送失敗只印一行，不會拖垮實驗。
 
 **Grok**
