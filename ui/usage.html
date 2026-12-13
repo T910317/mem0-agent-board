@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.25.1"><meta name="usage-revision" content="5"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.25.2"><meta name="usage-revision" content="6"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -1228,7 +1228,7 @@ return '<div class="pace" title="現在的速度跟「撐到重置時剛好剩�
 // 伺服器還沒把 credits 傳出來時，餘額先顯示「—」，旁邊灰字講清楚。比上次低紅字「點數被扣了 N 點」（7 天內的變動才顯示）
 const CRED0={balance:null,note:'伺服器還沒送即時餘額'};
 const NUMF=v=>Math.abs(v)>=10?Math.round(v).toLocaleString('zh-TW'):String(Math.round(v*10)/10);
-function credHtml(p){if(p.id!=='codex')return '';const c=p.credits,has=!!(c&&c.balance!=null&&c.balance!==''&&isFinite(+c.balance)),bal=has?+c.balance:CRED0.balance;
+function credHtml(p){if(p.id!=='codex')return prepaidHtml(p);const c=p.credits,has=!!(c&&c.balance!=null&&c.balance!==''&&isFinite(+c.balance)),bal=has?+c.balance:CRED0.balance;
 let h='<div class="cred"><span class="lb">點數餘額</span><b>'+(bal==null?'—':Math.round(bal).toLocaleString('zh-TW'))+'</b>';
 const chs=has&&Array.isArray(c.changes)?c.changes:[],ch=chs[chs.length-1]||null,ct=ch&&T(ch.at);
 if(ch&&ct&&!isNaN(ct)&&Date.now()-ct<7*864e5&&isFinite(ch.from-ch.to)){const up=ch.from-ch.to<0;
@@ -1238,6 +1238,9 @@ const when=(n>1?n+' 次合計，最後一次 ':'')+WHEN(ct);
 h+=!up?'<span class="cdrop">⚑ 點數被扣了 '+NUMF(d)+' 點<small>（'+when+'）</small></span>':'<span class="crise">▲ 點數變多 '+NUMF(-d)+' 點<small>（'+when+'）</small></span>'}
 h+=has?(T(c.seen_at)&&!isNaN(T(c.seen_at))?'<small class="cna" title="Codex 只有在你用它的時候才會留下新紀錄，所以這個時間是 Codex 最後一筆紀錄，不是收集程式讀的時間">Codex 最後一筆紀錄：'+AGO(T(c.seen_at))+'</small>':''):'<small class="cna">'+CRED0.note+'</small>';
 return h+'</div>'}
+// 2.25.2：Grok 這類預付的（billing 含「預付」或 id 是 grok），credits.balance 是剩下的美元
+function prepaidHtml(p){const c=p.credits;if(!(p.id==='grok'||/預付/.test(p.billing||''))||!c||c.balance==null||c.balance===''||!isFinite(+c.balance))return '';const b=+c.balance;
+return '<div class="cred"><span class="lb">預付餘額</span><b'+(b<=0?' class="warn"':'')+'>US$ '+(Math.round(b*100)/100).toLocaleString('zh-TW',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b>'+(b<=0?'<span class="cdrop">⚑ 用完了</span>':'')+'</div>'}
 const SPEED=q=>q.speed==null?'':'每小時 <b class="spd">'+(q.speed>=0?'+':'')+(Math.round(q.speed*100)/100)+'%</b><small>（'+q.how+'）</small>';
 
 // ---- 卡片：各家剩多少 ----
