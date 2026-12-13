@@ -33,7 +33,7 @@ ALGO_WORDS = {"ED25519", "RSA", "DSA", "ECDSA", "ED25519-SK", "ECDSA-SK"}
 # 私鑰的長相：PEM 標頭、OpenSSH 私鑰檔（base64 開頭 openssh-key-v1）、PuTTY 私鑰檔、PKCS#8 等
 # 只認「格式特徵」，不認一般英文：note 寫 "private key at ~/.ssh/id_ed25519" 這種說明不會被誤擋
 _PRIVATE_MARKS = re.compile(
-    r"-----\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-----|BEGIN\s+OPENSSH|BEGIN\s+(RSA|DSA|EC|ENCRYPTED)\b|"
+    r"-{4,}\s*BEGIN[^\n]{0,40}PRIVATE|PRIVATE[\s_-]*KEY\s*-{4,}|-{4,}\s*BEGIN\s+(OPENSSH|RSA|DSA|EC|ENCRYPTED)\b|"
     r"b3BlbnNzaC1rZXktdjE|PuTTY-User-Key-File|Private-Lines|Private-MAC|Private-Key\s*:|"
     r"\b(priv|prime[12]|privateExponent|exponent[12]|coefficient)\s*:\s*[0-9a-f]{2}[:\s]|\"d\"\s*:|\"kty\"", re.I)
 # 會被原樣存下來的欄位（hosts、cluster、note）：找「一串像亂碼的英數」，允許中間夾單一分隔字元（空白 : , - _ . /），
@@ -44,19 +44,19 @@ _PRIVATE_MARKS = re.compile(
 # - 不管長相，連續 40 個以上英數（不含分隔）→ 拒
 _RUN = re.compile(r"[A-Za-z0-9+=]+(?:[\s:,\-_./]{1,3}[A-Za-z0-9+=]+)*")
 _PIECE = re.compile(r"[A-Za-z0-9+=]+")
-_LONG_RUN = re.compile(r"[A-Za-z0-9+=]{40,}")
+_LONG_RUN = re.compile(r"[A-Za-z0-9+=_-]{40,}")  # 不含 /：長路徑不算
 RUN_MIN = 24
-SWITCH_RATE = 0.45
+SWITCH_RATE = 0.40
 
 
 def _kind(c: str) -> int:
     return 0 if c.isdigit() else 1 if c.isupper() else 2 if c.islower() else 3
 
 
-def _looks_random(run: str) -> bool:
+def _looks_random(run: str, min_len: int = RUN_MIN) -> bool:
     pieces = _PIECE.findall(run)
     joined = "".join(pieces)
-    if len(joined) < RUN_MIN:
+    if len(joined) < min_len:
         return False
     distinct = len(set(joined))
     has_d, has_u, has_l = (any(_kind(c) == k for c in joined) for k in (0, 1, 2))
@@ -80,8 +80,9 @@ def secretish(text: str) -> bool:
 
 
 SHA256_RE = re.compile(r"SHA256:([A-Za-z0-9+/]{43})(?![A-Za-z0-9+/])")
-HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 主機名或 IP（不收帳號@、不收路徑）
-CLUSTER_RE = HOST_RE
+HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9][A-Za-z0-9_-]{0,62}(\.[A-Za-z0-9_-]{1,63})*\.?$")  # 主機名（FQDN 253 字、每段 63）或 IPv4；不收帳號@、路徑
+CLUSTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+HOSTS_JOIN_MIN = 40  # 跨主機接起來看亂碼的門檻（比單一欄位高：一串 hex 樣子的短主機名很常見，拆開的私鑰則是 64 碼）
 _ALGO_TAIL = re.compile(r"\(([A-Z0-9-]{2,12})\)\s*$")
 
 PRIVATE_REFUSED = ("看起來像私鑰，整筆已拒收，什麼都沒有存。請只給公鑰（.pub 檔裡那一行）或 "
@@ -109,6 +110,22 @@ def _guard_stored(*fields: str) -> None:
     if any(secretish(f) for f in fields):
         raise SshKeyError("hosts／cluster／note 裡有像鑰匙內容的亂碼（一長串英數、或拆成一段段的 hex／base64），整筆已拒收、沒有存；"
                           "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
+
+
+def _is_ip(h: str) -> bool:
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+def _guard_hosts(hs: list) -> None:
+    """主機清單：IP 不看（IPv6 天生就是一串 hex）；每台單獨看，再把非 IP 的接起來用較高門檻看（擋把私鑰拆成好幾台主機名）。"""
+    names = [h for h in hs if not _is_ip(h)]
+    if any(secretish(h) for h in names) or _looks_random(",".join(names), HOSTS_JOIN_MIN):
+        raise SshKeyError("hosts 裡有像鑰匙內容的亂碼（一長串英數、或拆成好幾段的 hex／base64），整筆已拒收、沒有存；"
+                          "hosts 只寫主機名或 IP")
 
 
 def fp_from_public_key(line: str) -> tuple:
@@ -144,17 +161,22 @@ def parse_fingerprint(s: str) -> tuple:
 def norm_host(h: str) -> str:
     """主機名／IPv4（照原樣轉小寫）或 IPv6（轉標準寫法）；都不是就拒收（不引用原文）。"""
     h = (h or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]  # [2001:db8::1] 這種寫法
     if HOST_RE.match(h):
-        return h.lower()
+        return h.lower().rstrip(".")
     try:
         return str(ipaddress.IPv6Address(h))
     except ValueError:
         raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，63 字內；用逗號或空白隔開），不要寫帳號@或路徑")
 
 
+_HOST_SPLIT = re.compile(r"[\s,，、;；]+")
+
+
 def split_hosts(s: str) -> list:
     out = []
-    for h in re.split(r"[\s,，、;；]+", (s or "").strip()):
+    for h in _HOST_SPLIT.split((s or "").strip()):
         if not h:
             continue
         hl = norm_host(h)
@@ -185,7 +207,7 @@ def clean_note(s: str) -> str:
 def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", cluster: str = "", note: str = "") -> dict:
     """驗證一筆上報，回 {fp, algo, hosts[], cluster, note}。先擋私鑰、再解析；任何錯誤都不引用原文。"""
     _guard(fingerprint, public_key, hosts, cluster, note)
-    _guard_stored(hosts, cluster, note)
+    _guard_stored(cluster, note)
     if (fingerprint or "").strip().split(" ", 1)[0] in KEY_ALGOS and not (public_key or "").strip():
         fingerprint, public_key = "", fingerprint  # 把 .pub 那一行貼到 fingerprint 欄：當成 public_key 收
     if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
@@ -197,6 +219,7 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
     else:
         fp, algo = parse_fingerprint(fingerprint)
     hs, cl = split_hosts(hosts), clean_cluster(cluster)
+    _guard_hosts([h.strip("[]") for h in _HOST_SPLIT.split((hosts or "").strip()) if h])  # 看原文（轉小寫前），大小寫混雜是亂碼的特徵
     if not hs and not cl:
         raise SshKeyError("請寫這把鑰匙通哪幾台（hosts）或哪個 cluster（cluster），不然盤點沒有意義")
     return {"fp": fp, "algo": algo, "hosts": hs, "cluster": cl, "note": clean_note(note)}

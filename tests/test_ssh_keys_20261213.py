@@ -332,3 +332,30 @@ def test_renamed_identity_still_owns_old_reports(db, monkeypatch):
     assert list(server._feed(50)["ssh_keys"]) == ["codex"]
     assert _as("codex", server.ssh_key_report, fingerprint=FP, hosts="pve2")["action"] == "updated" and len(db) == 1
     assert _as("codex", server.ssh_key_remove, FP[:15])["removed"] == FP[:15] and db == []
+
+
+@pytest.mark.parametrize("hosts", ["2001:0db8:85a3:0000:0000:8a2e:0370:7334", "2a01:4f8:c17:3b2e::1, 2a01:4f8:c17:3b2e::2",
+                                   "fd12:3456:789a::1, fd12:3456:789a::2", "[2001:db8::1]", "db01, db02, cafe01, face02, bead03",
+                                   "3f2a9c1b7d4e", "very-long-subdomain-name-for-testing.internal.example.corp.lh317.net"])
+def test_ipv6_and_hexlike_hosts_not_misflagged(db, hosts):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts)
+    assert len(db) == 1
+
+
+def test_begin_rsa_prose_not_misflagged(db):
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="begin RSA → ed25519 遷移，舊的 id_rsa 已刪")
+    assert len(db) == 1
+
+
+def test_ssh2_header_refused(db):
+    with pytest.raises(ValueError):
+        _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740", note="---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----")
+    assert db == []
+
+
+def test_long_identity_name_round_trip(db):
+    name = "a" * 45
+    out = _as(name, server.ssh_key_report, fingerprint=FP, hosts="pve1")
+    assert out["mine"]["agent"] == name and len(out["mine"]["keys"]) == 1
+    assert _as(name, server.ssh_key_list, agent="me")["agent"] == name
+    assert _as(name, server.ssh_key_remove, FP[:15])["mine"]["keys"] == []

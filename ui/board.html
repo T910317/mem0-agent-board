@@ -152,7 +152,7 @@ textarea{width:100%;border:0;background:none;resize:none;outline:none;min-height
 /* 2.15.0 左側頻道跟額度頁目錄同一套：卡片裡的項目左對齊、選中的淡藍底加左邊藍線、長名稱不斷行 */
 .side .tocc .ch{color:var(--tx);border-left:3px solid transparent;border-radius:6px;padding:6px 10px;margin:0;white-space:nowrap;min-width:0;font-size:13px;line-height:1.35}
 .side .tocc .ch:hover{background:var(--hov)}.side .tocc .ch.on{background:color-mix(in srgb,var(--ac) 14%,transparent);border-left-color:var(--ac);font-weight:600}
-.ch .t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.25}.side .tocc .ch{gap:6px}.ch .sdot{margin-left:0}.cd{font-size:12px;font-weight:400;color:var(--mut)}.ch .cd{display:block;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}.ch .t:has(.kh){flex-wrap:wrap;row-gap:0}.ch .kh{display:block;flex:1 0 100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:400;color:var(--mut)}
+.ch .t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.25}.side .tocc .ch{gap:6px}.ch .sdot{margin-left:0}.cd{font-size:12px;font-weight:400;color:var(--mut)}.ch .cd{display:block;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}.ch .t:has(.kh){flex-wrap:wrap;row-gap:0}.ch .kf{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}.ch .kh{display:block;flex:1 0 100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:400;color:var(--mut)}
 .nm .cd,.pp .cd,.pf .nm .cd{margin-left:6px}.pp .cd{flex:none;margin-left:2px}
 .sw.s-all{--sw:var(--mut)}.sw.s-todo{--sw:var(--hot)}.sw.s-op{--sw:#8b5cd6}.sw.s-me{--sw:var(--ac)}.sw.s-run{--sw:var(--ac)}.sw.s-wait{--sw:#db6d28}.sw.s-done{--sw:#16a34a}.sw.s-old{--sw:var(--mut)}
 @media(max-width:760px){.ch .cd,.ch .kh{display:none}.ch .t{flex:none;max-width:14em}}#agents{display:flex;flex-direction:column;gap:1px}
@@ -534,7 +534,7 @@ const seen={},off=new Set();data.messages.forEach(m=>{const t=Date.parse(m.creat
 // 2.18.0 B02：綠＝開著（30 分鐘內有動靜，或本機電源說開著）、灰＝關機、黃＝開著但連不到（這兩種只有本機電源資料才會有）、虛線圈＝不明
 const sOf=n=>{const t=seen[n]||0,pw=PWR[n];if(pw&&pw.ps==='off')return 'down';if(pw&&pw.ps==='offline')return 'stuck';if(t&&Date.now()-t<30*6e4)return 'on';return pw&&pw.ps==='on'?'on':'unk'};
 const side=[...names].filter(n=>n&&!n.includes(':')).sort().map(n=>[n,sOf(n),Math.round((Date.now()-(seen[n]||0))/6e4/10),keyOf(n)]),sg=JSON.stringify(side);
-if(sg!==sideSig){sideSig=sg;box.textContent='';side.forEach(([n,st])=>{const b=el('button','ch'),d=agentDot(n);b.type='button';b.dataset.ch=n;const nt=el('span','t');nt.append(plainName(n));nt.title=plainName(n)+(codeOf(n)?'（'+codeOf(n)+'）':'');const cc=codeOf(n);if(cc)nt.append(el('small','cd',cc));const kk=keyOf(n);if(kk)nt.append(el('small','kh',keyLine(kk)));b.append(d,nt);
+if(sg!==sideSig){sideSig=sg;box.textContent='';side.forEach(([n,st])=>{const b=el('button','ch'),d=agentDot(n);b.type='button';b.dataset.ch=n;const nt=el('span','t');nt.append(plainName(n));nt.title=plainName(n)+(codeOf(n)?'（'+codeOf(n)+'）':'');const cc=codeOf(n);if(cc)nt.append(el('small','cd',cc));const kk=keyOf(n);if(kk)nt.append(el('small','kh',keyLine(kk)),el('small','kh kf',keyFps(kk)));b.append(d,nt);
 const t0=Math.max(seen[n]||0,PWR[n]&&PWR[n].ps==='on'?PWR[n].up:0),why=st==='on'?'開著':st==='down'?'關機（本機連不上，電源是關的）':st==='stuck'?'開著，但連不到':'不明';
 b.title=plainName(n)+(codeOf(n)?'（'+codeOf(n)+'）':'')+'・'+why+'・最後出現 '+(t0?fmtTime(t0):'沒看到它的動靜')+'（右鍵或長按可以換頭像）'+(kk?'\n'+keyTip(kk):'');const o=el('span','sdot s-'+st);o.setAttribute('aria-hidden','true');b.append(o);if(st!=='on')b.append(el('span','sdl s-'+st,st==='down'?'關機':st==='stuck'?'連不到':'不明'));else b.setAttribute('aria-description','開著');
 b.oncontextmenu=e=>{e.preventDefault();avOpen(n,e.clientX,e.clientY,b)};
@@ -549,6 +549,7 @@ if(!toInit){toInit=true;if(!toList.length){const last=lastTo().filter(v=>v.inclu
 // SSH 鑰匙盤點（3.0，君子協定）：ssh_keys＝{身分:{keys:[{short,algo,hosts,cluster,note,at}],reach:[通得到的主機],clusters:{名:[成員]}}}；只有指紋前綴，一律用 textContent 畫
 function keyOf(n){const k=data&&data.ssh_keys,v=k&&typeof k==='object'?k[n]:null;return v&&Array.isArray(v.keys)&&v.keys.length?v:null}
 function keyLine(k){const r=Array.isArray(k.reach)?k.reach.map(String):[];return '🔑 '+(r.length?r.slice(0,3).join('、')+(r.length>3?' +'+(r.length-3):''):k.keys.length+' 把')}
+function keyFps(k){const f=k.keys.map(e=>String(e.short||'').replace(/^SHA256:/,''));return f.slice(0,2).join(' · ')+(f.length>2?' +'+(f.length-2):'')}
 function keyOne(k,e){const h=Array.isArray(e.hosts)?e.hosts.map(String):[],c=e.cluster?String(e.cluster):'',cm=c&&k.clusters&&Array.isArray(k.clusters[c])?k.clusters[c].map(String):[];return String(e.short||'')+(e.algo?'（'+e.algo+'）':'')+' → '+(h.join('、')||'—')+(c?'（cluster '+c+(cm.length?'：'+cm.join('、'):'')+'）':'')+(e.note?'・'+e.note:'')}
 function keyTip(k){return '🔑 SSH 鑰匙（AI 自己報的，指紋前 8 碼可以跟 ssh-keygen -lf 對）：\n'+k.keys.map(e=>keyOne(k,e)).join('\n')}
 // claude:串名 → claude（中文短名）。對照來自伺服器 sessions（路由表 session-routes.json）；沒登記就顯示串名；inbox-test 開頭是測試假串，不顯示

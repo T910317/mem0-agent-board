@@ -2456,7 +2456,7 @@ def _sshkey_list(agent: str = "", host: str = "") -> dict:
                         "沒有任何 AI 報過通得到這台；真的需要再問使用者。"}
     agent = (agent or "").strip().lower()
     if agent:
-        if not re.match(r"^[a-z0-9][a-z0-9._-]{0,39}(:[a-z0-9][a-z0-9._-]{0,39})?$", agent):
+        if not re.match(r"^[a-z0-9][a-z0-9._-]{0,63}(:[a-z0-9][a-z0-9._-]{0,39})?$", agent):  # 身分名最長 64（同 AGENT_NAME_RE）
             raise ValueError("agent 要是身分名稱（例如 codex-desk），或填 me 查自己")
         a = _canon(_sub(agent)[0])
         ents = by.get(a, [])
