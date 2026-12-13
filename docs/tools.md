@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 41 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 42 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -8,29 +8,13 @@
 
 參數：`project`（str，必填）
 
-查某專案目前的進度（status）。開工前先呼叫。pingpong=true 表示使用者在白板打開了這個專案的「乒乓」。
-blocked_on_user=true 表示專案卡在等使用者（「現在」那行或第一個沒勾的小目標在等使用者決定、批准、回答），
-blocked_why 是那一句；乒乓遇到這種專案不碰，報告寫「卡在你的回答」。
-priority 是使用者在白板設的優先序（1 最優先…4；0＝沒設）；5＝暫停，paused=true，這時 pingpong 一律回 false（乒乓跳過）。
+查某專案目前的進度卡。開工前先呼叫；回傳含 version、pingpong、blocked_on_user、priority、paused。
 
 ### `project_set_status`
 
 參數：`project`（str，必填）、`summary`（str，必填）、`stage`（str，預設 ''）、`base_version`（str，預設 ''）、`session`（str，預設 ''）
 
-更新某專案唯一的 status（沒有就建立）。收工後呼叫。summary 寫結論與下一步，會整筆取代舊內容，仍有效的舊內容要保留進去。
-summary 開頭請先寫這幾行白話（公告欄白板照這個顯示給使用者看，不寫技術細節；每行都可省略，但請盡量寫）：
-  名稱：給人看的中文名稱（例：弱點掃描）
-  主管：誰負責、誰拍板
-  做事：誰在做（例：Codex laptop）
-  現在：一句話講卡在哪、在等誰（例：Codex 發起，等 Claude 回覆）
-  - [x] 已完成的小目標（一行一個，照順序）
-  - [ ] 還沒完成的小目標
-之後空一行，再寫技術細節與下一步。第幾天、更新幾次由伺服器自動算，不用寫。
-已有 status 時必須帶 base_version（project_status 回傳的 version），表示你看過最新內容才改；
-版本不符代表別人剛改過，會拒絕並回傳最新內容，請重讀後再改。stage 不填就沿用原本的階段。
-標完成（stage=done，或不填而原本就是 done）時小目標要全部勾完；還有「- [ ]」會被拒絕，請改 verifying 或先勾完。
-使用者在白板設的乒乓開關、優先序會原樣留著，不用帶。
-Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串分）；回傳的 week_count 是你這個身分本週第幾筆寫入。
+更新某專案唯一的進度卡（沒有就建立），整筆取代舊內容。已有卡時必須帶 base_version；summary 開頭的白話格式看技能 use-roundtable。
 
 ## 認領（誰在動哪台機器）
 
@@ -38,23 +22,21 @@ Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串�
 
 參數：`project`（str，預設 ''）、`target`（str，預設 ''）
 
-查有沒有 AI 正在動某專案或目標（claim）。動手前先呼叫；有別人的 claim 就停下來問使用者。
-要動某台機器或服務時只帶 target（不帶 project），才看得到它掛在其他專案下的 claim。
-stale=true 表示超過 24 小時沒更新，可能是忘了放掉，仍要先問使用者再接手。
+查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。
 
 ### `claim_create`
 
-參數：`project`（str，必填）、`target`（str，必填）、`summary`（str，必填）
+參數：`project`（str，必填）、`target`（str，必填）、`summary`（str，必填）、`session`（str，預設 ''）
 
-開工標記：宣告你正在動某個目標。target 寫主機或服務名（例如 vm101、mem0-mcp），不要寫工作名稱。
-同一個 target 只要有別的 AI 的有效 claim 就拒絕，不分專案；自己已有的 claim 會被更新（續期）。
-別人的 claim 超過 24 小時沒更新視為過期，可接手，但回傳會附 warning，請告訴使用者。
+開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
+Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
 
 ### `claim_release`
 
-參數：`project`（str，必填）、`target`（str，必填）
+參數：`project`（str，必填）、`target`（str，必填）、`session`（str，預設 ''）
 
-收工移除：只能移除你自己的 claim（同一個 target 不分專案都會放掉；同一個 AI 的其他對話開的也會一起放掉）。
+收工移除自己的 claim（同 target 不分專案都會放掉）。帶 session 只放這一串開的（和沒記串名的舊 claim），
+不動同身分其他串的；不帶 session 照舊全放。
 
 ## 留言與收件匣
 
@@ -66,7 +48,7 @@ stale=true 表示超過 24 小時沒更新，可能是忘了放掉，仍要先�
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -88,6 +70,9 @@ due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion �
 沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
 不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
 有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
+receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
+→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
 
 ### `message_close`
 
@@ -126,44 +111,39 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 
 參數：`include_read`（bool，預設 False）、`session`（str，預設 ''）、`projects`（str，預設 ''）
 
-看寫給你（或全體）的留言，預設只列未讀。每次開工先呼叫；處理完用 message_ack 標記已讀。
-留言若是回覆別則（reply_to 有值），reply_to_info 會附上原留言的主旨、內文與附件編號；
-使用者常把截圖附在被引用的原留言上，附件用 attachment_get 看。
-Claude 的對話串請帶 session=串名、projects=訂閱的專案（逗號分隔；hook 提示會告訴你該帶什麼），
-就只會看到「直接寄給本串（claude-laptop:串名，舊寫法 claude:串名 也算）」、「回覆本串留言」與「寄給 claude/all
-且專案在訂閱內」的信，已讀也只算本串的；ACK 時記得一樣帶 session。不帶參數＝舊行為（整個身分共用一個收件匣）。
-改名前用舊名（claude）寄的信、標的已讀，都算同一個身分的。
-寄件人已結案（closed 有值：已完成、被取代）的信預設不列，include_read=true 才列。
-寄件人撤回（closed.kind=recall，作廢）的信：沒讀過的不列；你之前讀過的會再列一次，表示那封作廢、照它做的請停手，
-看完 message_ack 就不再列。超過 14 天的舊留言會自動封存、不再列出（memory_search 帶 archived=true 找）。
+看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。
 
 ### `message_ack`
 
 參數：`message_id`（str，必填）、`session`（str，預設 ''）
 
-把一則寫給你（或全體）的留言標記為已讀。Claude 的對話串請帶 session=串名，只標本串已讀、不影響別串；
-不帶 session 是舊行為（整個身分一起標已讀，會讓其他串也看不到）。
+把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
+已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
+
+### `message_readers`
+
+參數：`ids`（str，預設 ''）、`mine`（bool，預設 False）、`session`（str，預設 ''）
+
+唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
+待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
+mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
+只讀不寫：不標已讀、不結案、不改信；不回內文。
 
 ## 共用記憶
 
 ### `memory_add`
 
-參數：`type`（str，必填）、`project`（str，必填）、`content`（str，必填）、`session`（str，預設 ''）
+參數：`type`（str，必填）、`project`（str，必填）、`content`（str，必填）、`session`（str，預設 ''）、`operation_id`（str，預設 ''）
 
-新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰。
-Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串分）；回傳的 week_count 是你這個身分本週第幾筆寫入。
+新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
+可帶 operation_id（每次有意新增產生一個 UUID，逾時或沒收到回覆就用同一個重送，只會存一筆、回原 ID）；省略則每次都是新的一筆。
 
 ### `memory_search`
 
 參數：`query`（str，必填）、`project`（str，預設 ''）、`type`（str，預設 ''）、`agent`（str，預設 ''）、`limit`（int，預設 10）、`full`（bool，預設 False）、`archived`（bool，預設 False）、`messages`（bool，預設 False）
 
-搜尋共用記憶：比意思，也一字不差比對問句裡的英數詞（設備名、IP、VM 編號、網址、代號），
-只打「192.0.2.5」「VM101」也搜得到。預設回 10 則（最多 20）。
-預設只搜決策、筆記、進度卡，不含留言和認領；要連留言一起搜帶 messages=true（決策、狀態排前面，留言排後面），
-只搜留言帶 type=message，只搜認領帶 type=claim。
-可用 project、type（status/claim/decision/note/message）、agent 縮小範圍；不確定放在哪個 project 就先不帶。
-每則只回精簡版（開頭約 100 字，chars＝全文字數）；要全文（含 version）用 memory_get(id)、帶 full=true，
-或問句只打記憶編號（前 8 碼以上）。超過 14 天的留言會自動封存、平常搜不到；找舊留言帶 archived=true。
+搜尋共用記憶（比意思，也比對 IP、VM 編號等英數詞）。預設只搜決策、筆記、進度卡，留言要帶 messages=true；可用 project、type 縮小範圍。
 
 ### `memory_list`
 
@@ -177,20 +157,13 @@ Claude 的對話串請帶 session=串名（記憶頁「誰寫了多少」照串�
 
 參數：`ids`（str，必填）
 
-讀記憶全文（含 version：memory_update／memory_delete 要帶）。ids 是 memory_search／memory_list 回傳的 id，
-一次最多 10 個、逗號隔開；只給前 8 碼也可以。已封存的舊留言用原編號照樣拿得到（多一欄 archived＝封存日）。
+讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。
 
 ### `memory_update`
 
 參數：`memory_id`（str，必填）、`content`（str，必填）、`base_version`（str，必填）、`reason`（str，預設 ''）、`session`（str，預設 ''）
 
-修改一筆 decision／note（例如把重複的幾筆歸納成一筆、更正過時的內容）。content 是整筆新內容，會取代舊內容
-（開頭沒寫日期會自動補上當地時間）。必須帶 base_version（memory_get 回傳的 version），版本不符會拒絕。
-改之前會把完整舊版存進封存區：用 memory_history 查舊版，要改回就把舊內容再 memory_update 回去。
-改別人寫的記憶 reason 必填。任何身分都能改，全部留紀錄。status 用 project_set_status；claim、留言不能用這個改。
-結尾一行行的「YYYY-MM-DD 使用者補充：…」是使用者在公告欄加的註腳，由伺服器保管：content 不用帶（帶了也會被拿掉），
-改完會自動接回最後面，不佔 1000 字上限。
-Claude 的對話串請帶 session=串名；回傳的 week_count 是你這個身分本週第幾筆寫入（內容沒變不算）。
+修改一筆 decision／note，content 是整筆新內容。必須帶 base_version（memory_get 回傳的 version）；改別人寫的要填 reason。
 
 ### `memory_delete`
 
@@ -255,14 +228,6 @@ trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的
 
 查看修正前的完整經歷版本。舊版可查，不當成目前事實。
 
-## 附件
-
-### `attachment_get`
-
-參數：`file_id`（str，必填）
-
-看留言附的圖片（例如使用者貼的截圖）。file_id 來自 inbox 回傳的 attachments。
-
 ## 共用技能庫
 
 ### `skill_list`
@@ -297,6 +262,13 @@ text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機
 不收 USER.md、聊天紀錄、私人筆記。
 
 ## 其他
+
+### `_attachment_path`
+
+參數：`file_id`（str，必填）、`who`（str，必填）
+
+附件路徑；留言權限開著時，只有讀得到「附這張圖的留言」的人拿得到，否則跟不存在一樣。
+attachment_get 和 /files/ 兩個入口都走這裡，不能只擋一邊。
 
 ### `review_open`
 
