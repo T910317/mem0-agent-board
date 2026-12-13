@@ -50,6 +50,7 @@ os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http
 
 NOW = dt.datetime.now(dt.timezone.utc)
 STORE = []
+TICK = [0]
 
 
 def _ts(days_ago=0.0):
@@ -67,8 +68,10 @@ class FakeClient:
     def __exit__(self, *a): pass
     def post(self, path, json=None, **k):
         mid = str(uuid.uuid4())
+        TICK[0] += 1  # 每封晚一秒，才驗得到「新的在前」
+        t = (NOW + dt.timedelta(seconds=TICK[0])).isoformat()
         STORE.append({"id": mid, "memory": json["messages"][0]["content"], "metadata": dict(json["metadata"]),
-                      "agent_id": json.get("agent_id"), "created_at": _ts(), "updated_at": _ts()})
+                      "agent_id": json.get("agent_id"), "created_at": t, "updated_at": t})
         return FakeResp({"results": [{"id": mid, "event": "ADD"}]})
     def put(self, path, json=None, **k):
         mid = path.rsplit("/", 1)[1]
@@ -214,7 +217,9 @@ mine = as_("claude-laptop").message_readers(mine=True)
 check("mine 逾期的排最前面", mine[0]["id"] == c and mine[0]["overdue"]["owed"] == ["codex-pc"])
 n0 = len(STORE)
 done = new._escalate_overdue()
-esc = STORE[-1]["metadata"]
+escs = [m["metadata"] for m in STORE[n0:] if m["metadata"].get("escalation_of") == c]
+esc = escs[0] if escs else {}
+check("逾期沒查收只升級一封", len(escs) == 1)
 check("逾期沒查收會升級，主旨寫清楚", c in done and esc["to"] == "user" and esc["subject"].startswith("逾期沒查收"))
 check("升級信寫查收進度", "查收進度" in esc["body"] and "codex-pc 待查收" in esc["body"])
 as_("codex-pc").message_send("claude-laptop", "看到了", reply_to=c)
@@ -248,6 +253,18 @@ as_("codex-pc").message_ack(h)
 check("其他成員簽收才算", stages(h, "codex-laptop") == {"codex": "acked"}
       and h not in [x["id"] for x in as_("codex-laptop").message_overdue()])
 
+# ---- 寄件人帶串名寄群組信：自己別串或不帶串名簽收都不算（金魚第二輪 Major）----
+h2 = sid(as_("codex-laptop").message_send("codex", "帶串名的組內查收", receipt=True, session="s1", due_hours=1))
+as_("codex-laptop").message_ack(h2, session="s2")
+as_("codex-laptop").message_ack(h2)
+check("寄件人別串、不帶串名簽收群組信都不算", stages(h2, "codex-laptop") == {"codex": "pending"})
+age(h2, 2)
+check("寄件人自己簽收不讓群組信逾期消失", h2 in [x["id"] for x in as_("codex-laptop").message_overdue(session="s1")])
+# 同身分寄給自己別串：別串簽收照算
+h3 = sid(as_("claude-laptop").message_send("claude-laptop:t9", "給我自己的別串", receipt=True, session="t8"))
+as_("claude-laptop").message_ack(h3, session="t9")
+check("同身分寄給自己別串，別串簽收照算", stages(h3) == {"claude-laptop:t9": "acked"})
+
 # ---- mine 帶 session：本串的列、別串的不列 ----
 k = sid(as_("claude-laptop").message_send("codex-laptop", "本串查收", receipt=True, session="writer"))
 mw = [x["id"] for x in as_("claude-laptop").message_readers(mine=True, session="writer")]
@@ -260,6 +277,11 @@ age(p1, 2)
 age(p2, 10)
 order = [x["id"] for x in as_("claude-laptop").message_readers(mine=True)]
 check("mine 排序：逾期晚越多越前", order.index(p2) < order.index(p1))
+n1 = sid(as_("claude-laptop").message_send("codex-laptop", "沒期限舊的", receipt=True))
+n2 = sid(as_("claude-laptop").message_send("codex-laptop", "沒期限新的", receipt=True))
+order = [x["id"] for x in as_("claude-laptop").message_readers(mine=True)]
+check("mine 排序：沒逾期的新的在前", n2 in order and n1 in order and order.index(n2) < order.index(n1)
+      and order.index(p1) < order.index(n2))
 late_n = sum(1 for x in as_("claude-laptop").message_readers(mine=True) if x.get("overdue"))
 check("mine 排序：逾期的都在沒逾期的前面", all(x.get("overdue") for x in as_("claude-laptop").message_readers(mine=True)[:late_n]))
 
@@ -268,12 +290,21 @@ q = sid(as_("claude-laptop").message_send("codex-laptop,codex-pc", "回覆時間
 as_("codex-pc").message_send("claude-laptop", "回了", reply_to=q)
 other = [x for x in as_("codex-laptop").message_readers(q)[0]["recipients"] if x["to"] == "codex-pc"][0]
 mine_v = [x for x in as_("claude-laptop").message_readers(q)[0]["recipients"] if x["to"] == "codex-pc"][0]
-check("非寄件人看不到回覆時間、寄件人看得到", "at" not in other["replied"] and mine_v["replied"].get("at"))
+check("非寄件人只看到已回覆格子、看不到回信編號和時間；寄件人看得到",
+      other["stage"] == "replied" and "replied" not in other and mine_v["replied"].get("at") and mine_v["replied"]["id"])
 
 # ---- 舊欄位相容：一般信 read／read_by 照舊 ----
 r0 = as_("claude-laptop").message_readers(plain)[0]
 check("一般信 read／read_by 照舊", r0["recipients"][0]["read"] is True and r0["recipients"][0]["read_by"] == ["codex-laptop"]
       and r0["receipt"] is False and r0["read_by"] == ["codex-laptop"])
+check("一般信不給四格與 summary（不像有要求查收），但有簽收時間",
+      "stage" not in r0["recipients"][0] and "summary" not in r0 and r0["recipients"][0]["acked"][0]["at"].endswith("+00:00"))
+
+# ---- 只寄給使用者：提醒 ----
+wu = as_("claude-laptop").message_send("user", "給本人看", receipt=True)
+check("只寄給使用者會提醒看公告欄", any("使用者" in x for x in wu.get("receipt_warnings", [])))
+wg = as_("claude-laptop").message_send("codex,hermes-gamma", "群組不點名提醒", receipt=True)
+check("群組不提醒、點名的才提醒", [x.split(" ")[0] for x in wg.get("receipt_warnings", [])] == ["hermes-gamma"])
 
 # ---- 信寄出後提醒出錯，寄信仍成功（金魚 diff 審查 Major 2）----
 orig = new._receipt_warnings

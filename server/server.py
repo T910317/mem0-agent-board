@@ -1670,9 +1670,8 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
     if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清（寄件人自己簽的不算）
-        readers = _signers(m)
         return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
-                and not _handled(t, readers)]
+                and not _handled(t, _signers(m, t))]
     return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
 
 
@@ -1996,12 +1995,17 @@ def _read_at(m: dict) -> dict:
     return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
 
 
-def _signers(m: dict) -> list:
-    """算查收用的簽收人：扣掉寄件人自己（寄給 all 或自己所在的群組時，寄件人自己按已讀不算對方查收）。"""
+def _signers(m: dict, to: str) -> list:
+    """算收件人 to 有沒有查收用的簽收人，扣掉寄件人自己：
+    to 是群組或 all → 寄件人整個身分（任何一串、帶不帶串名）的簽收都不算，跟「誰回過」扣寄件人的規則一致；
+    to 是單一身分或某一串 → 只扣寄件人自己那一串（同身分寄給自己別串的信，別串簽收照算）。"""
     md = m.get("metadata") or {}
     me = _canon(_sub(md.get("from") or "")[0])
     me_full = me + (f":{md['from_session']}" if md.get("from_session") else "")
-    return [r for r in (_canon(x) for x in _readers(m)) if r != me_full and not (r == me and not md.get("from_session"))]
+    readers = [_canon(x) for x in _readers(m)]
+    if to == "all" or to in _groups():
+        return [r for r in readers if _sub(r)[0] != me]
+    return [r for r in readers if r != me_full and not (r == me and not md.get("from_session"))]
 
 
 def _receipt_only(md: dict) -> bool:
@@ -2012,7 +2016,6 @@ def _receipt_only(md: dict) -> bool:
 def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
     """每位收件人的查收狀態。times=False 不給時間（不是寄件人的人只看得到格子）。"""
     md = m.get("metadata") or {}
-    readers = _signers(m)
     ra = {_canon(k): v for k, v in _read_at(m).items()}
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
@@ -2034,7 +2037,7 @@ def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
         if _sub(to)[0] == "user":
             rows.append({"to": to, "stage": "n/a", "stage_label": "不適用（AI 不替使用者簽收，要看公告欄）"})
             continue
-        acked = [{"by": r, "at": ra.get(r) or "舊版已讀，沒記時間"} for r in readers if _handled(to, [r])]
+        acked = [{"by": r, "at": ra.get(r) or "舊版已讀，沒記時間"} for r in _signers(m, to) if _handled(to, [r])]
         rep = next((r for r in replies if _answered_by(to, r["_got"], sender)), None)
         answered = _answered_by(to, got, sender)
         stage = ("recalled" if recalled else "done" if closed else "replied" if answered
@@ -2042,9 +2045,9 @@ def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
         row = {"to": to, "stage": stage, "stage_label": RECEIPT_STAGES[stage]}
         if acked:
             row["acked"] = acked if times else [{"by": a["by"]} for a in acked]
-        if rep:
-            row["replied"] = {"id": rep["id"], "by": rep["by"]} | ({"at": rep["at"]} if times else {})
-        elif answered:
+        if rep and times:  # 回信編號、誰回、幾點只給寄件人；其他人只看到格子
+            row["replied"] = {"id": rep["id"], "by": rep["by"], "at": rep["at"]}
+        elif answered and times:
             row["replied"] = {"note": "回在寄件人的追問信上"}
         rows.append(row)
     return rows
@@ -2077,6 +2080,8 @@ def _receipt_warnings(frm: str, to: str) -> list:
             signed.add(rc)
             signed.add(_sub(rc)[0])
     out = []
+    if all(_sub(t)[0] == "user" for t in _tos(to)):
+        return ["只寄給使用者：AI 不替使用者簽收，這封的查收進度只能看公告欄，期限也不會逾期"]
     for t in _tos(to):
         base, sub = _sub(t)
         if base == "user" or t == "all" or t in _groups():
@@ -3048,7 +3053,9 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         rrows = _receipt_rows(m, items, times=mine_view)
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
-            extra_cols = {k: rr[k] for k in ("stage", "stage_label", "acked", "replied") if k in rr}
+            # 要求查收的信才給四格；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
+            extra_cols = {k: rr[k] for k in (("stage", "stage_label", "acked", "replied") if md.get("receipt") == "yes"
+                                             else ("acked",)) if k in rr}
             if _sub(to)[0] == "user":
                 recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄", **extra_cols})
                 continue
@@ -3060,8 +3067,9 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
                "created": m.get("created_at"), "needs_action": md.get("needs_action") == "yes",
                "recipients": recips, "read_by": readers,
                "read_time": "見各收件人的 acked（第一次簽收時間）" if mine_view else "只給寄件人看",
-               "receipt": md.get("receipt") == "yes", "summary": _receipt_summary(rrows),
-               "closed": _closed(m)}
+               "receipt": md.get("receipt") == "yes", "closed": _closed(m)}
+        if md.get("receipt") == "yes":
+            row["summary"] = _receipt_summary(rrows)
         extra = [r for r in readers if r not in matched]
         if extra:
             row["other_readers"] = extra  # 按了已讀、但不在收件人裡的（例如舊名或寄件人自己）
