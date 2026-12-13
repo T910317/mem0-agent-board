@@ -1629,17 +1629,21 @@ def receipt(day: str = "", now: float = None, _memo: dict = None) -> dict:
             return memo[d]
         cur = get(day)
         days = [r[0] for r in c.execute("SELECT DISTINCT day FROM receipt WHERE day <= ? ORDER BY day DESC LIMIT 400", (day,))]
-        totals = {d: _rc_total(get(d)["agg"]) for d in days[:31]}
+        d0 = dt.date.fromisoformat(day)
+        lo = (d0 - dt.timedelta(days=30)).isoformat()
+        totals = {d: _rc_total(get(d)["agg"]) for d in days if d >= lo}  # 只算前 30 個日曆天（Codex 審查：有空檔不能往更早撈）
+
+        def active(d):  # 有花費或有 token 才算活躍；收集器報了空的一天不算（Codex 審查）
+            a = get(d)["agg"]
+            return _rc_total(a) > 0 or any(v["input"] + v["output"] + v["cache_read"] + v["cache_write"] > 0 for v in a.values())
+        streak, d, have = 0, d0, set(days)
+        while d.isoformat() in have and active(d.isoformat()):
+            streak += 1
+            d -= dt.timedelta(days=1)
     agg = cur["agg"]
     if not agg:
         return {"day": day, "error": "這一天還沒有對帳資料（要在電腦上跑 client/collect_tokscale.py）", "days_available": days[:30]}
-    # 連續活躍：從這天往回，每天都有資料（費用或 token 大於 0）
-    streak, d = 0, dt.date.fromisoformat(day)
-    have = set(days)
-    while d.isoformat() in have:
-        streak += 1
-        d -= dt.timedelta(days=1)
-    prev = [v for k, v in totals.items() if k < day][:30]
+    prev = [v for k, v in totals.items() if k < day]
     avg = sum(prev) / len(prev) if prev else None
     total = _rc_total(agg)
     clients = {}

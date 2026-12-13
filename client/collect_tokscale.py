@@ -83,9 +83,9 @@ def main() -> int:
             print(f"{day}：送圓桌失敗（{type(e).__name__}）", file=sys.stderr)
             bad += 1
             continue
-        r = res[0] if res else {}
-        if r.get("error"):
-            print(f"{day}：圓桌沒收（{r['error']}）", file=sys.stderr)
+        r = res[0] if res and isinstance(res[0], dict) else {}
+        if not r.get("ok"):  # 沒明確收到 ok 就當失敗（Codex 審查：JSON-RPC 錯誤會回空的）
+            print(f"{day}：圓桌沒收（{r.get('error') or '沒有回應'}）", file=sys.stderr)
             bad += 1
         else:
             print(f"{day}：{machine} 送了 {r.get('entries', 0)} 筆")
