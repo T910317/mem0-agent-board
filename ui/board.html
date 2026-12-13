@@ -636,6 +636,8 @@ box.append(html('div','sj',m.subject));if(m.body){const bd=html('div','bd'+(bdOp
 if(m.attachments.length){const g=el('div','imgs');m.attachments.forEach(id=>{const a=el('a');a.href='/board/files/'+encodeURIComponent(id);a.target='_blank';a.rel='noopener';
 const i=el('img');i.loading='lazy';i.alt='附件圖片';i.src=a.href;a.append(i);g.append(a)});box.append(g)}
 if(m.ref)box.append(el('div','rf','📄 '+m.ref));
+if(m.display_ref&&/^\/board\/r\/[a-z0-9][a-z0-9._-]{0,59}\/[0-9a-f]{6,32}$/.test(m.board_url)){
+const link=el('a','rf',m.display_ref);link.href=m.board_url;link.target='_blank';link.rel='noopener';box.append(link)}
 const tg=el('div','tg'),toUser=recipientsOf(m.to).includes('user');
 if(m.tmp)tg.append(pstEl(m));else if(rc);else if(m.closed){const c0=m.closed,byUser=c0.by==='user',seen=toUser&&byUser&&(c0.reason==='使用者已看過'||c0.reason==='使用者已處理');tg.append(el('span','t rd',seen?'✓ 你已'+(c0.reason==='使用者已處理'?'處理好了':'看過')+'（'+fmtStr(c0.at)+'）':'✓ 已結案：'+c0.reason+'（'+(byUser?'你':(fmtAddr(c0.by)||c0.by))+'、'+fmtStr(c0.at)+'）'))}
 else if(m.todo)tg.append(el('span','t hot','⚑ '+waitsOf(m).map(waitTxt).join('、')+'處理'));
