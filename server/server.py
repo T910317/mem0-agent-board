@@ -2009,9 +2009,12 @@ BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿
 BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll"}  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
-_BULLETIN_CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
-# 橫幅的框字元由伺服器專用：發布內容裡的換成別的括號，標題／內文就沒辦法提早結束框、偽造一行署名
-_BULLETIN_FRAME = str.maketrans({"「": "『", "」": "』", "〔": "(", "〕": ")"})
+# 看不見的字元一律拿掉（控制字元 Cc、格式字元 Cf：零寬、方向控制、標籤字元等，私用 Co、代理 Cs），只留換行與 tab：
+# 不然 AI 可以在標題裡夾帶「使用者看不到、其他 AI 讀得到」的字
+import unicodedata as _unicodedata
+_BULLETIN_HIDDEN = ("Cc", "Cf", "Co", "Cs", "Cn")
+# 橫幅的框字元由伺服器專用：發布內容裡的（含長得像的括號）換成一般括號，標題／內文就沒辦法提早結束框、偽造一行署名
+_BULLETIN_FRAME = str.maketrans({c: "(" for c in "「〔｢〘【『〖〚"} | {c: ")" for c in "」〕｣〙】』〗〛"})
 
 
 def _bulletin_posters() -> set | None:
@@ -2023,7 +2026,8 @@ def _bulletin_posters() -> set | None:
 
 
 def _bulletin_text(s: str, name: str, limit: int, required: bool = True) -> str:
-    s = _BULLETIN_CTRL.sub("", (s or "").replace("\r\n", "\n")).translate(_BULLETIN_FRAME).strip()
+    s = "".join(c for c in (s or "").replace("\r\n", "\n")
+                if c in "\n\t" or _unicodedata.category(c) not in _BULLETIN_HIDDEN).translate(_BULLETIN_FRAME).strip()
     if not s:
         if required:
             raise ValueError(f"{name} 不可為空")
@@ -2327,15 +2331,6 @@ def bulletin_list(include_inactive: bool = False, limit: int = 20) -> list:
     return _bulletin_list(include_inactive, limit)
 
 
-def _bulletin_safe_rows() -> list:
-    """橫幅用：任何錯誤都當成沒有公告（公告壞掉不能拖垮工具或網頁）。"""
-    try:
-        return _bulletins_active()
-    except Exception as e:
-        print(f"[布告欄] 讀公告失敗，這次不附橫幅：{type(e).__name__}", flush=True)
-        return []
-
-
 async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅。
     - 只加一個文字區塊在最前面，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
@@ -2385,7 +2380,9 @@ def _bulletin_html(rows: list) -> bytes:
             body = f'<div style="font-weight:400;font-size:14px;margin-top:2px">{html.escape(_bulletin_oneline(r["body"], BULLETIN_BANNER_BODY))}</div>'
         items.append(f'<div style="margin:4px 0"><div style="font-weight:400;font-size:12px;opacity:.85">{icon} {word} · {who} 發布 · '
                      f'{html.escape(r["expires_local"])} 到期 · 編號 {html.escape(str(r["id"])[:8])}</div>'
-                     f'<b>{html.escape(_bulletin_oneline(r["title"], BULLETIN_TITLE_MAX))}</b>{body}</div>')
+                     + (f'<b>{html.escape(_bulletin_oneline(r["title"], BULLETIN_TITLE_MAX))}</b>' if r["posted_by"] == "user" else
+                        f'<span style="font-weight:400">AI {html.escape(str(r["posted_by"]))} 說：{html.escape(_bulletin_oneline(r["title"], BULLETIN_TITLE_MAX))}</span>')
+                     + f'{body}</div>')
     more = f'<div style="font-size:13px">……另有 {len(rows) - BULLETIN_BANNER_SHOW} 則</div>' if len(rows) > BULLETIN_BANNER_SHOW else ""
     return (f'<div id="rt-bulletin" role="alert" style="position:relative;background:{bg};color:{fg};max-height:30vh;overflow:auto;'
             f'overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box;'
@@ -2428,14 +2425,17 @@ def _bulletin_page(rows: list, msg: str = "") -> str:
             c = r["cleared"]
             extra = f'<div style="font-size:12px;color:#555">{html.escape(str(c["by"]))} 於 {html.escape(str(c["at"]))} 解除：{html.escape(str(c["reason"]))}</div>'
         trs.append(f'<tr><td>{icon}{word}</td><td><b>{html.escape(r["title"])}</b>'
-                   f'<div style="white-space:pre-wrap">{html.escape(r["body"])}</div>{extra}</td>'
+                   f'<div class="b" style="white-space:{"pre-wrap" if r["posted_by"] == "user" else "normal"}">{html.escape(r["body"])}</div>{extra}</td>'
                    f'<td>{html.escape(str(r["posted_by"]))}<br><span style="font-size:12px">{html.escape(r["posted_local"])}</span></td>'
                    f'<td>{html.escape(r["expires_local"])}</td><td>{state}<br>{clear}</td></tr>')
     note = f'<p style="background:#eef;padding:8px">{html.escape(msg)}</p>' if msg else ""
     return ('<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>短期布告欄</title><meta name="board-version" content="bulletin">'
             '<style>body{font:15px/1.6 system-ui,sans-serif;max-width:980px;margin:0 auto;padding:0 12px 40px}'
-            'table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left}'
+            'table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left;'
+            'overflow-wrap:anywhere;word-break:break-word}th:nth-child(1){width:4.5em}th:nth-child(3),th:nth-child(4){width:6.5em}th:nth-child(5){width:9em}'
+            'td input{width:100%;box-sizing:border-box}td .b{max-height:12em;overflow:auto}'
+            '@media (max-width:640px){table,tbody,tr,td{display:block;width:auto}tr:first-child{display:none}tr{border:1px solid #ccc;margin-bottom:8px}td{border:0}}'
             'input,textarea,select{font:inherit}textarea{width:100%}</style></head><body>'
             '<p><a href="/board">← 回公告欄</a></p><h1>短期布告欄</h1>'
             '<p>給「短期、大家都要知道」的狀況用（節點下線、服務暫停）。生效期間，每個 AI 叫任何圓桌工具都會在回應最前面看到它，'
