@@ -3698,6 +3698,7 @@ def _session_names() -> dict:
                 routes = json.load(f)
             for v in routes.values():
                 label = v.get("label", "") if isinstance(v, dict) else ""
+                label = label if isinstance(label, str) else ""  # label 寫成 null／數字：當沒有，不要讓整個動態 500
                 if LABEL_RE.match(label) and not label.startswith("inbox-test"):
                     names[label] = str(v.get("title") or label)[:80]
         except (OSError, ValueError, AttributeError):

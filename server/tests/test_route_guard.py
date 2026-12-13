@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import time
 import shutil
 import sys
 import tempfile
@@ -173,6 +174,17 @@ check("路由表是空的：完全不動", to == "claude-laptop:demo-thread-c" a
 set_routes(None)
 res, to, _ = send("claude-laptop:demo-thread-c")
 check("路由表讀不到（檔案不存在）：完全不動", to == "claude-laptop:demo-thread-c" and "rerouted" not in res)
+
+# 金魚複審 I#1：路由表 label 寫成 null／數字，公告欄動態不能整個 500
+set_routes({"local_00000009-0000-0000": {"label": None}, "local_0000000a-0000-0000": {"label": 7},
+            "local_0000000b-0000-0000": {"label": "demo-ok", "title": "好"}})
+os.utime(ROUTES_FILE, (time.time() + 5, time.time() + 5))
+try:
+    nm = S._session_names()
+    ok = nm.get("demo-ok") == "好"
+except Exception:  # noqa: BLE001
+    ok = False
+check("路由表 label 不是字串：跳過那幾列，其他照常", ok)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"{sum(results)}/{len(results)} 項通過")
