@@ -2926,8 +2926,11 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
     """搜尋共用記憶（比意思，也比對 IP、VM 編號等英數詞）。預設只搜決策、筆記、進度卡，留言要帶 messages=true；可用 project、type 縮小範圍。"""
     q = _clean(query, "query", 500)
     key = q.strip().lower()
-    if re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", key):  # 只打編號：直接回那則全文（還沒拿到 memory_get 的舊連線也能用）
-        got = [r for r in memory_get(key) if "error" not in r]
+    if _memory_id_prefix(key):  # 只打編號：直接回那則全文（還沒拿到 memory_get 的舊連線也能用）
+        try:
+            got = [r for r in memory_get(key) if "error" not in r]
+        except ShownError:  # 點讀暫時不可用時，舊客戶端仍能做一般搜尋
+            got = []
         if got:
             return [{**r, "score": 1.0} for r in got]
     filters = {}
@@ -3112,38 +3115,30 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_get(ids: str) -> list:
-    """讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。"""
+    """讀記憶全文（含 version）。ids 可填完整 UUID 或前 8 碼以上，用逗號隔開，一次最多輸入 10 個。
+    相同編號不分大小寫，只回第一次。多筆依序回傳，請逐筆看有沒有 error，找不到或讀取失敗不影響其他編號。
+    格式全部不對時整批報錯。單筆查無資料仍回一筆錯誤，單筆讀取失敗則直接報錯。"""
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
         raise ValueError("ids 至少給一個記憶編號")
     if len(want) > 10:
         raise ValueError("一次最多 10 個")
-    bad = [x for x in want if not re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", x)]
-    if bad:
+    want = list(dict.fromkeys(want))
+    bad = [x for x in want if not _memory_id_prefix(x)]
+    if len(bad) == len(want):
         raise ValueError(f"記憶編號格式不對：{'、'.join(bad)}（至少前 8 碼）")
-    items = _list_all()
+    batch = _MemoryBatch()
     out = []
     for w in want:
-        hits = [m for m in items if (m.get("id") or "").lower().startswith(w)]
-        if _msg_acl_on():
-            hits = [m for m in hits if not _msg_hidden(m)]  # 讀不到的留言當作不存在（也不算進「對到幾筆」）
-        if len(hits) > 1:
-            out.append({"id": w, "error": f"前幾碼對到 {len(hits)} 筆，請多給幾碼"})
-            continue
-        if hits:
-            out.append(_fmt(hits[0]))
+        if w in bad:
+            out.append({"id": w, "error": "記憶編號格式不對（至少前 8 碼）"})
             continue
         try:
-            a = _archived_copy(w)
-        except ValueError as e:
+            out.append(batch.read(w))
+        except _ReadUnavailable as e:
+            if len(want) == 1:
+                raise ShownError(str(e)) from None
             out.append({"id": w, "error": str(e)})
-            continue
-        if a is None or _msg_hidden(_unarchived(a)):
-            out.append({"id": w, "error": "找不到：可能已刪除（memory_trash 查）或編號打錯"})
-            continue
-        row = _fmt(_unarchived(a))
-        row["archived"] = str((a.get("metadata") or {}).get("archived_at") or "")[:10]
-        out.append(row)
     return out
 
 
@@ -3381,6 +3376,154 @@ def _archived_copy(oid: str) -> dict | None:
         if len({(a.get("metadata") or {}).get("orig_id") for a in hits}) > 1:
             raise ValueError("前幾碼對到好幾則封存的留言，請多給幾碼")
     return min(hits, key=lambda a: str(a.get("created_at"))) if hits else None
+
+
+def _memory_id_prefix(key: str) -> bool:
+    """接受 UUID 的任一前綴（至少八碼），保留原本的連字號位置。"""
+    return (8 <= len(key) <= 36 and
+            all(c == "-" if i in (8, 13, 18, 23) else c in "0123456789abcdef"
+                for i, c in enumerate(key)))
+
+
+class _ReadUnavailable(Exception):
+    """只帶固定的讀取錯誤說明，不轉傳儲存層的原文。"""
+
+
+_READ_BUSY = "暫時讀不到這筆記憶，請稍後再試"
+_NOT_FOUND = "找不到：可能已刪除（memory_trash 查）或編號打錯"
+
+
+def _memory_visible(row: dict) -> bool:
+    # 先依現有留言規則判斷，再讀到期日和內文。無法確認可見時也不計入短號命中數。
+    try:
+        return not _msg_hidden(row)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _memory_current(expires) -> bool:
+    """Mem0 直接查編號時可能仍回已到期的列。純日期含當天，沒標時區用 UTC。"""
+    if expires in (None, ""):
+        return True
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        value = expires.strip()
+        if len(value) <= 10:
+            return dt.date.fromisoformat(value) >= now.date()
+        end = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (end if end.tzinfo else end.replace(tzinfo=dt.timezone.utc)) >= now
+    except (AttributeError, TypeError, ValueError):
+        raise _ReadUnavailable("無法確認這筆記憶的到期日") from None
+
+
+def _memory_result(row: dict) -> dict:
+    if not isinstance(row.get("memory"), str):
+        raise _ReadUnavailable(_READ_BUSY)
+    try:
+        return _fmt(row)
+    except (AttributeError, TypeError, ValueError):
+        raise _ReadUnavailable(_READ_BUSY) from None
+
+
+class _MemoryBatch:
+    """一次 memory_get 共用短號列表。完整編號獨立查，不依賴列表是否完整或過期。"""
+
+    def __init__(self):
+        self.lists = {}
+
+    def _rows(self, archived: bool) -> list:
+        if archived not in self.lists:
+            try:
+                self.lists[archived] = _list_uid(MSG_ARCHIVE_UID) if archived else _list_all()
+            except Exception as exc:  # 同一批失敗也只查一次
+                print(f"[memory_get] 列表讀取失敗：{type(exc).__name__}", flush=True)
+                self.lists[archived] = None
+        rows = self.lists[archived]
+        if not isinstance(rows, list):
+            raise _ReadUnavailable("列表暫時讀不到或不完整，請改用完整編號或稍後再試")
+        return rows
+
+    @staticmethod
+    def _point(key: str) -> list:
+        try:
+            row = STORE.get(key)
+        except Exception as exc:
+            # 舊版 Mem0 用 404 表示沒有這筆。只在此處轉成查無資料，不改寫入核對。
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if getattr(STORE, "name", "") == "mem0" and status == 404:
+                return []
+            print(f"[memory_get] 單筆讀取失敗：{type(exc).__name__}", flush=True)
+            raise _ReadUnavailable(_READ_BUSY) from None
+        if row is None:
+            return []
+        mid = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(mid, str) or mid.lower() != key:
+            raise _ReadUnavailable(_READ_BUSY)
+        return [row]
+
+    def read(self, key: str) -> dict:
+        full = len(key) == 36
+        rows = self._point(key) if full else self._rows(archived=False)
+        hits, live = [], set()
+        for row in rows:
+            mid = row.get("id") if isinstance(row, dict) else None
+            if not isinstance(mid, str) or not mid.lower().startswith(key):
+                continue
+            live.add(mid.lower())  # 原件還在時，即使不可見或已過期，也不回舊副本
+            if not _memory_visible(row):
+                continue
+            uid = row.get("user_id")
+            if full and uid is None:  # 分區列表有查詢條件，點讀須由回應本身證明所在分區
+                raise _ReadUnavailable("無法確認分區，請用列表查")
+            if uid is not None and uid not in _list_layers():
+                continue
+            if _memory_current(row.get("expiration_date")):
+                hits.append(row)
+        if len(hits) > 1:
+            return {"id": key, "error": f"前幾碼對到 {len(hits)} 筆，請多給幾碼"}
+        if hits:
+            return _memory_result(hits[0])
+        if full and live:
+            return {"id": key, "error": _NOT_FOUND}
+        return self._archived(key, live)
+
+    def _archived(self, key: str, live: set) -> dict:
+        full = len(key) == 36
+        if full:
+            try:
+                rows = STORE.search(MSG_ARCHIVE_UID, key, {"orig_id": key}, 10, threshold=0)
+            except Exception as exc:
+                print(f"[memory_get] 封存查詢失敗：{type(exc).__name__}", flush=True)
+                raise _ReadUnavailable(_READ_BUSY) from None
+            if not isinstance(rows, list):
+                raise _ReadUnavailable(_READ_BUSY)
+        else:
+            rows = self._rows(archived=True)
+        copies = []
+        for row in rows:
+            md = row.get("metadata") if isinstance(row, dict) else None
+            oid = md.get("orig_id") if isinstance(md, dict) else None
+            if not isinstance(oid, str) or oid.lower() in live:
+                continue
+            if not oid.lower().startswith(key) or (full and len(oid) != 36):
+                continue
+            if row.get("user_id") in (None, MSG_ARCHIVE_UID) and _memory_visible(row):
+                copies.append(row)
+        # 封存可能重試過。每個原編號只選最早仍有效的副本，後來的副本不影響它。
+        selected = {}
+        for row in sorted(copies, key=lambda r: str(r.get("created_at"))):
+            md = row["metadata"]
+            oid = md["orig_id"].lower()
+            if oid not in selected and _memory_current(md.get("orig_expiration_date", row.get("expiration_date"))):
+                selected[oid] = row
+        if not selected:
+            return {"id": key, "error": _NOT_FOUND}
+        if len(selected) > 1:
+            return {"id": key, "error": "前幾碼對到好幾則封存的留言，請多給幾碼"}
+        copy = next(iter(selected.values()))
+        result = _memory_result(_unarchived(copy))
+        result["archived"] = str(copy["metadata"].get("archived_at") or "")[:10]
+        return result
 
 
 def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
