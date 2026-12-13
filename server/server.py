@@ -269,7 +269,7 @@ def _fmt(m: dict) -> dict:
         "type": md.get("type"),
         "stage": md.get("stage"),
         "target": md.get("target"),
-        "updated": _status_when(m),  # 進度卡切乒乓／優先序不算更新
+        "updated": _status_when(m),  # 進度卡改優先序不算更新
         "created": m.get("created_at"),
         "updated_by": md.get("updated_by"),
         "version": _version(m.get("memory")),  # memory_update／memory_delete 的 base_version
@@ -607,11 +607,12 @@ def _ts(ts):
         return None
 
 
-FLIP_SLACK_S = 120  # 切開關時 updated_at 會比 pingpong_at／priority_at 晚一點點，兩分鐘內都算同一次
+FLIP_SLACK_S = 120  # 改優先序時 updated_at 會比 priority_at 晚一點點，兩分鐘內都算同一次
 
 
 def _status_when(m: dict):
-    """進度卡真正的最後更新時間（切乒乓、優先序不算）。status_at 是第一次切開關前的時間。
+    """進度卡真正的最後更新時間（改優先序不算）。status_at 是第一次改優先序前的時間。
+    pingpong_at 是已移除的「乒乓」開關留在舊卡上的時間，照樣當成一次切換來認，舊卡的時間才不會跳。
     線上 Mem0 的更新會合併舊 metadata，10/21 前的 project_set_status 刪不掉 status_at，
     所以最後寫入比最後一次切開關晚兩分鐘以上，就表示之後又改過內容，用最後寫入時間（舊資料不用改）。"""
     md = m.get("metadata") or {}
@@ -689,18 +690,11 @@ def _proj(p: str) -> str:
     return p
 
 
-# 白板專案卡的「乒乓」開關，存在 status 記憶的 metadata；pingpong_flips 是切過幾次（白板「更新幾次」要扣掉）
-PINGPONG_KEYS = ("pingpong", "pingpong_by", "pingpong_at", "pingpong_flips")
-
-
-def _pingpong(md: dict) -> bool:
-    """這個專案有沒有打開乒乓（使用者在公告欄白板右鍵切換）；沒設過就是關。"""
-    return str(md.get("pingpong") or "").lower() in ("yes", "true", "1")
-
-
 # 白板專案卡的優先序：1 最優先…4，5＝暫停；也存在 status 記憶的 metadata。
-# 清除時寫空字串（不刪鍵）；priority_flips 是改過幾次，白板「更新幾次」跟乒乓開關一樣要扣掉。
+# 清除時寫空字串（不刪鍵）；priority_flips 是改過幾次，白板「更新幾次」要扣掉。
 PRIORITY_KEYS = ("priority", "priority_by", "priority_at", "priority_flips")
+# 已移除的「乒乓」開關在舊卡上留下的時間與切換次數：只為了「最後更新」「更新幾次」算得跟以前一樣而保留，不再寫新值
+LEGACY_FLIP_KEYS = ("pingpong_at", "pingpong_flips")
 PAUSED = 5
 
 
@@ -734,7 +728,7 @@ def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) ->
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def project_status(project: str) -> dict:
-    """查某專案目前的進度卡。開工前先呼叫；回傳含 version、pingpong、blocked_on_user、priority、paused。"""
+    """查某專案目前的進度卡。開工前先呼叫；回傳含 version、blocked_on_user、priority、paused。"""
     p = _proj(project)
     raw = [m for m in _list_all() if _match(m, project=p, type="status")]
     found = [_fmt(m) for m in raw]
@@ -743,7 +737,6 @@ def project_status(project: str) -> dict:
     prio = _priority(md)
     return {"project": p, "status": found[0] if found else None, "count": len(found),
             "version": _version(found[0]["text"]) if found else "",
-            "pingpong": _pingpong(md) and prio != PAUSED,
             "blocked_on_user": blocked, "blocked_why": why, "priority": prio, "paused": prio == PAUSED}
 
 
@@ -781,7 +774,7 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
             md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
                   "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PINGPONG_KEYS + PRIORITY_KEYS + ("escalate_chain",) if k in old_md})  # 升級鏈也留著  # 使用者在白板切的乒乓開關、優先序不因更新進度被洗掉
+            md.update({k: old_md[k] for k in PRIORITY_KEYS + LEGACY_FLIP_KEYS + ("escalate_chain",) if k in old_md})  # 使用者在白板改的優先序、升級鏈不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -1377,7 +1370,9 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
     due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
-        _file_path(a)
+        # 留言權限開著時，AI 只能附「自己讀得到的留言」裡的附件：不然知道編號就能把別人的圖附到自己的信上再讀出來。
+        # 使用者（公告欄）剛上傳的圖還沒掛在任何留言上，不走這個檢查。
+        _file_path(a) if frm == "user" else _attachment_path(a, frm)
     known = set(TOKENS.values()) | {n for s in ALIAS_SETS for n in s}  # 串地址的身分可以寫正式名或舊名
     fs = _label(from_session)
     raw = _tos((to or "").lower())
@@ -4137,7 +4132,7 @@ def _board_html() -> str:
     opts = "".join(f"<option>{esc(a)}</option>" for a in sorted(_recipients() - {"user", "all"}))
     claims_html = "".join(cl) or '<li class="none">目前沒有人認領任何機器</li>'
     rows_html = "".join(rows) or '<div class="panel none">還沒有留言</div>'
-    return BOARD_TEMPLATE.format(n_claims=len(claims), n_todo=len(todo), n_msgs=len(msgs), claims=claims_html,
+    return _trusted_scripts(BOARD_TEMPLATE).format(n_claims=len(claims), n_todo=len(todo), n_msgs=len(msgs), claims=claims_html,
                                  chips=chips, rows=rows_html, opts=opts)
 
 
@@ -4399,7 +4394,7 @@ def _status_updates(m: dict):
     try:
         n = sum(1 for e in STORE.history(mid) if str(e.get("event")).upper() == "UPDATE")
         md = m.get("metadata") or {}
-        n = max(0, n - int(md.get("pingpong_flips") or 0) - int(md.get("priority_flips") or 0))  # 白板切乒乓開關、改優先序也是一次 UPDATE，不算進度更新
+        n = max(0, n - int(md.get("pingpong_flips") or 0) - int(md.get("priority_flips") or 0))  # 改優先序（和已移除的乒乓開關留下的切換次數）也是一次 UPDATE，不算進度更新
     except Exception:
         return hit[1] if hit else None
     _status_hist[mid] = (ts, n)
@@ -4414,7 +4409,7 @@ def _whiteboard(items: list) -> tuple:
         md = m.get("metadata") or {}
         if md.get("type") != "status":
             continue
-        ts = _status_when(m)  # 切乒乓開關、優先序不算進度更新
+        ts = _status_when(m)  # 改優先序不算進度更新
         text = TAG_STRIP.sub("", m.get("memory") or "")
         who = md.get("updated_by") or m.get("agent_id") or "?"
         if md.get("project") == "research":
@@ -4464,7 +4459,7 @@ def _whiteboard(items: list) -> tuple:
                          "now": _rich(card["現在"]), "steps": steps[:30], "detail": _rich(_breaks(detail)),
                          "day": (end - start).days + 1 if start and end else 0,
                          "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m),
-                         "pingpong": _pingpong(md), "blocked_on_user": blocked, "blocked_why": html.escape(why),
+                         "blocked_on_user": blocked, "blocked_why": html.escape(why),
                          "priority": _priority(md), "reviews": reviews.get(md.get("project") or "?")})
     statuses.sort(key=lambda s: (s["stage"] == "done", -s["epoch"]))
     return statuses, research
@@ -4751,11 +4746,25 @@ def _ui_rollback(rev=None) -> str:
         return stamp
 
 
+# 腳本通行碼（CSP nonce）：每個請求在最外層（AuthMiddleware）發一個，放在這裡給組頁面的程式讀。
+# 只有「伺服器自己的範本」在填進任何資料之前，才用 _trusted_scripts 幫 <script> 蓋通行碼；
+# 之後才填進去的東西（留言、記憶、公告……）就算夾帶 <script>，也沒有通行碼、瀏覽器不會跑。
+# 以前是輸出層對整頁每個 <script> 都蓋，等於有人塞得進 <script> 伺服器就幫它蓋章，CSP 形同沒有（12/13 資安審查）。
+_csp_nonce: contextvars.ContextVar[str] = contextvars.ContextVar("csp_nonce", default="")
+_SCRIPT_OPEN = re.compile(r"<script(?=[\s>])", re.I)
+
+
+def _trusted_scripts(text: str) -> str:
+    """幫伺服器自己的範本裡的 <script> 蓋上這次請求的通行碼。只能用在還沒填進任何外來資料的範本上。"""
+    nonce = _csp_nonce.get()
+    return _SCRIPT_OPEN.sub(lambda m: f'{m.group(0)} nonce="{nonce}"', text) if nonce else text
+
+
 def _ui_html(which, name):
     content = _ui_snapshot(which)[name]
     if content is None:
         return None
-    text = content.decode("utf-8")
+    text = _trusted_scripts(content.decode("utf-8"))  # 範本檔是自己的程式；資料（@@ROWS@@ 等）在這之後才填
     text = text.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="rt-tz-offset" content="%g">' % TZ_HOURS, 1)
     if which == "stable":
         text = text.replace('href="/board/preview/versions"', 'href="/board/versions"')
@@ -4835,7 +4844,7 @@ def _page_token(which, text):
 
 def _rev_guard(text, which):
     """把帶版號的小程式塞進 <head> 最前面，要比頁面自己的程式先跑。"""
-    script = _REV_GUARD_JS % json.dumps(_page_token(which, text))
+    script = _trusted_scripts(_REV_GUARD_JS) % json.dumps(_page_token(which, text))
     m = re.search(r"<head[^>]*>", text, re.I)
     return text[:m.end()] + script + text[m.end():] if m else script + text
 
@@ -4976,7 +4985,7 @@ def _memory_html(preview: bool = False, data_only: bool = False, shell: bool = F
     if preview and template is None:
         raise ValueError("還沒有記憶頁預覽版")
     modern = template is not None
-    template = template if modern else MEMORY_TEMPLATE
+    template = template if modern else _trusted_scripts(MEMORY_TEMPLATE)
     feet_ok = modern and 'name="memory-footnotes"' in template  # 頁面版本支援註腳才分開顯示（舊的正式版照舊）
     items = [] if shell else _list_all()
     rows, agents, projects = [], set(), set()
@@ -5294,33 +5303,8 @@ def _as_user(fn, *args):
         current_agent.reset(token)
 
 
-def _project_pingpong(project: str, on) -> dict:
-    """白板專案卡右鍵切換「乒乓」：只改那個專案 status 記憶的 metadata，內文不動，寫完讀回確認。
-    第一次切時把原本的更新時間記進 status_at，白板的「幾分鐘前」和排序就不會因為切開關而變；
-    pingpong_flips 記切過幾次，白板的「更新幾次」會扣掉。下次 project_set_status 會留下開關、把 status_at 寫成空字串（Mem0 會合併 metadata，不寫刪不掉）。"""
-    p = _proj(project)
-    if not isinstance(on, bool):
-        raise ValueError("on 要是 true 或 false")
-    with _write_lock:
-        cur = [m for m in _list_all() if _match(m, project=p, type="status")]
-        if not cur:
-            raise LookupError(f"專案 {p} 還沒有進度卡")
-        m = cur[0]
-        text = m.get("memory") or ""
-        md = dict(m.get("metadata") or {})
-        if not md.get("status_at"):
-            md["status_at"] = m.get("updated_at") or m.get("created_at") or ""
-        md.update(pingpong="yes" if on else "no", pingpong_by=current_agent.get(), pingpong_at=_now_tw(),
-                  pingpong_flips=str(int(md.get("pingpong_flips") or 0) + 1))
-        _st_update(m["id"], text, md)
-        back = _find_memory(m["id"])
-        if _pingpong(back.get("metadata") or {}) is not on or (back.get("memory") or "") != text:
-            raise ShownError("寫完讀回對不上，請重新整理再試")
-    return {"project": p, "pingpong": on}
-
-
 def _project_priority(project: str, priority) -> dict:
-    """白板專案卡右鍵設優先序（1 最優先…4，5＝暫停，0＝清除）：寫法跟 _project_pingpong 一樣，只改 metadata、內文不動、
+    """白板專案卡右鍵設優先序（1 最優先…4，5＝暫停，0＝清除）：只改 metadata、內文不動、
     status_at 留住原本的更新時間、priority_flips 記改過幾次（白板「更新幾次」扣掉）；跟原本一樣就不寫。"""
     p = _proj(project)
     if isinstance(priority, str) and priority.strip().isdigit():
@@ -6005,13 +5989,115 @@ def _sign(exp: str) -> str:
     return _board_auth.sign(exp)
 
 
+class BoardSessions:
+    """伺服器端的登入名單：cookie 除了簽章要對，裡面的編號還要在這張名單上才算數。
+
+    以前 cookie 只有「到期時間＋簽章」，伺服器不記發過哪些：登出只是請瀏覽器把它丟掉，
+    被偷走的 cookie 在到期前（30 天）照樣能用，除了改密碼沒有別的辦法收回（12/13 資安審查）。
+    現在登出就把那一張從名單劃掉；改密碼整張名單清空。名單只存編號的雜湊，偷到檔案也組不回 cookie。
+    有密碼資料夾（BOARD_AUTH_FILE 那一個）就存在裡面、重啟後還在；沒有就只放記憶體，重啟後所有人重登一次——
+    寧可多登一次，也不讓劃掉的憑證因為重啟又活過來。"""
+    MAX = 500  # 同時有效的登入上限；超過就先丟最早到期的
+
+    def __init__(self, auth):
+        self.auth = auth
+        self.lock = threading.Lock()
+        self.live = None  # {編號的 sha256: 到期時間}；第一次用到才從檔案讀
+
+    def _file(self):
+        return self.auth.path.parent / "sessions.json" if self.auth.available() else None
+
+    def _load(self):
+        if self.live is not None:
+            return
+        self.live = {}
+        try:
+            f = self._file()
+            st = f.lstat() if f else None
+            if st and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 and st.st_uid == os.geteuid() and st.st_size <= 256 * 1024:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                self.live = {k: int(v) for k, v in data.items() if isinstance(k, str) and len(k) == 64}
+        except Exception:  # 讀不到、格式不對：當成空名單（大家重登），不讓壞檔擋住登入
+            self.live = {}
+
+    def _save(self):
+        try:
+            f = self._file()
+            if f is None:
+                return
+            fd, name = tempfile.mkstemp(prefix=".sessions-", dir=f.parent)  # mkstemp 開出來就是 0600
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as g:
+                    json.dump(self.live, g)
+                os.replace(name, f)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+        except Exception as e:  # 存不了：這次開機內名單照樣有效，只是重啟後要重登
+            print(f"[board] 登入名單存檔失敗：{type(e).__name__}", flush=True)
+
+    @staticmethod
+    def _key(sid: str) -> str:
+        return hashlib.sha256(sid.encode()).hexdigest()
+
+    def _prune(self, now):
+        self.live = {k: v for k, v in self.live.items() if v > now}
+        for k in sorted(self.live, key=self.live.get)[:max(0, len(self.live) - self.MAX)]:
+            del self.live[k]
+
+    def _parse(self, value):
+        """簽章對、還沒到期才回 (編號, 到期時間)；其他（含升級前的舊格式 cookie）回 None。"""
+        try:
+            exp, sid, sig = value.split(".")
+            if not sid or not hmac.compare_digest(sig, self.auth.sign(f"{exp}.{sid}")):
+                return None
+            return (sid, int(exp)) if int(exp) > dt.datetime.now().timestamp() else None
+        except Exception:
+            return None
+
+    def issue(self) -> str:
+        now = int(dt.datetime.now().timestamp())
+        exp, sid = now + COOKIE_DAYS * 86400, secrets.token_urlsafe(24)
+        sig = self.auth.sign(f"{exp}.{sid}")
+        with self.lock:
+            self._load()
+            self.live[self._key(sid)] = exp
+            self._prune(now)
+            self._save()
+        return f"{exp}.{sid}.{sig}"
+
+    def ok(self, value) -> bool:
+        got = self._parse(value)
+        if got is None:
+            return False
+        with self.lock:
+            self._load()
+            return self.live.get(self._key(got[0]), 0) > dt.datetime.now().timestamp()
+
+    def revoke(self, value) -> bool:
+        """登出：把這一張從名單劃掉。簽章不對的不理（不讓人亂送編號）。"""
+        got = self._parse(value)
+        if got is None:
+            return False
+        with self.lock:
+            self._load()
+            gone = self.live.pop(self._key(got[0]), None) is not None
+            if gone:
+                self._save()
+            return gone
+
+    def clear(self):
+        """改密碼：所有裝置的登入一起作廢。"""
+        with self.lock:
+            self.live = {}
+            self._save()
+
+
+_board_sessions = BoardSessions(_board_auth)
+
+
 def _cookie_ok(request) -> bool:
-    v = request.cookies.get(COOKIE, "")
-    exp, _, sig = v.partition(".")
-    try:
-        return bool(sig) and hmac.compare_digest(sig, _sign(exp)) and int(exp) > dt.datetime.now().timestamp()
-    except Exception:
-        return False
+    return _board_sessions.ok(request.cookies.get(COOKIE, ""))
 
 
 async def _basic_ok(request):
@@ -6174,11 +6260,11 @@ async def board_app(scope, receive, send):
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
         if not login_ok:
             return await HTMLResponse(_preview_login_page("帳號或密碼不對"), status_code=401, headers={"Cache-Control": "no-store"})(scope, receive, send)
-        exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control": "no-store"})
-        resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
+        resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "POST" and path == "/board/preview/logout":
+        await _cheap_call(_board_sessions.revoke, request.cookies.get(COOKIE, ""))  # 伺服器端也劃掉：這張 cookie 就算被抄走也不能再用
         resp = HTMLResponse(_preview_login_page("已登出。若曾用瀏覽器的 Basic 認證登入，請一併關閉該瀏覽器工作階段。"), headers={"Cache-Control": "no-store"})
         resp.delete_cookie(COOKIE, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
@@ -6196,9 +6282,8 @@ async def board_app(scope, receive, send):
         if login_ok == "throttled":
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
         if login_ok:
-            exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
             resp = RedirectResponse("/board", status_code=303)
-            resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS * 86400, path="/board",
+            resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board",
                             httponly=True, secure=secure, samesite="strict")
             return await resp(scope, receive, send)
         return await HTMLResponse(_login_page("帳號或密碼不對"), status_code=401)(scope, receive, send)
@@ -6233,9 +6318,9 @@ async def board_app(scope, receive, send):
             await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
         except ValueError as exc:
             return await Response(str(exc), status_code=400, headers={"Cache-Control":"no-store"})(scope, receive, send)
-        exp = str(int(dt.datetime.now().timestamp()) + COOKIE_DAYS * 86400)
+        await _cheap_call(_board_sessions.clear)  # 改密碼：所有裝置的登入作廢，只幫這個瀏覽器發一張新的
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control":"no-store"})
-        resp.set_cookie(COOKIE, f"{exp}.{await _cheap_call(_sign, exp)}", max_age=COOKIE_DAYS*86400, path="/board", httponly=True, secure=secure, samesite="strict")
+        resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS*86400, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "GET" and path == "/board/preview/password":
         return await HTMLResponse(_preview_password_page(), headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -6389,20 +6474,6 @@ async def board_app(scope, receive, send):
             else:
                 result = await run_in_threadpool(_as_user, _memory_footnote, path[len("/board/api/memory/"):-len("/footnote")],
                                                  str(form.get("text") or ""))
-            return await JSONResponse(result)(scope, receive, send)
-        if request.method == "POST" and path == "/board/api/project/pingpong":
-            if not request.headers.get("origin"):  # 會改專案進度卡：一定要是公告欄頁面自己送的
-                return await Response("bad origin", status_code=403)(scope, receive, send)
-            body = await request.body()
-            if len(body) > 4096:
-                return await Response("too large", status_code=413)(scope, receive, send)
-            form = json.loads(body.decode("utf-8") or "{}")
-            try:
-                result = await run_in_threadpool(_as_user, _project_pingpong, str(form.get("project") or ""), form.get("on"))
-            except LookupError as e:
-                if type(e) is not LookupError:  # KeyError 等子類原文不給看，交給最外層回固定一句
-                    raise
-                return await JSONResponse({"error": str(e)}, status_code=404)(scope, receive, send)
             return await JSONResponse(result)(scope, receive, send)
         if request.method == "POST" and path in ("/board/api/project/priority", "/board/api/avatar"):
             if not request.headers.get("origin"):  # 會改專案進度卡或頭像：一定要是公告欄頁面自己送的
@@ -6595,13 +6666,16 @@ SECURITY_HEADERS = (  # 2026-12-10 從公開版 v2.2.0 搬來；線上之前完�
     (b"referrer-policy", b"same-origin"),
 )
 # 網頁另外限定只跑「這次回應發的通行碼」的腳本和本站的腳本檔：就算有人塞進一段 <script>，沒有通行碼也不會跑。
+# 通行碼由組頁面的程式蓋在自己的範本上（_trusted_scripts），這一層只發標頭、不幫內文的 <script> 蓋章。
 # 公開版的頁面沒有行內事件屬性（登出表單改用腳本），所以不放行任何行內事件
 _HTML_CSP = "script-src 'nonce-{n}' 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
-_SCRIPT_TAG = re.compile(rb"<script(?=[\s>])", re.I)
-_HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不加通行碼（照常送出，只帶一般的安全標頭）
+_HTML_BUFFER_MAX = 16 * 1024 * 1024  # 網頁超過這個大小就不改內文（不加發行號、不掛橫幅）；通行碼標頭照發
 
 
-def _with_security_headers(send, path: str = ""):
+def _with_security_headers(send, path: str = "", nonce: str = ""):
+    nonce = nonce or secrets.token_urlsafe(18)
+    html_headers = tuple((k, _HTML_CSP.format(n=nonce).encode() if k == b"content-security-policy" else v)
+                         for k, v in SECURITY_HEADERS)
     state = {"start": None, "chunks": []}
     board_page = path == "/board" or path.startswith("/board/")  # 只有公告欄的頁面掛布告欄橫幅
 
@@ -6614,7 +6688,7 @@ def _with_security_headers(send, path: str = ""):
             headers = list(message.get("headers") or [])
             ctype = next((v for k, v in headers if k.lower() == b"content-type"), b"")
             if ctype.split(b";")[0].strip().lower() == b"text/html":
-                state["start"] = {**message, "headers": headers}  # 先收齊整頁，才能幫每個 <script> 加通行碼
+                state["start"] = {**message, "headers": headers}  # 先收齊整頁，才能加發行號、掛布告欄橫幅
                 return
             await send({**message, "headers": _add(headers, SECURITY_HEADERS)})
             return
@@ -6625,20 +6699,15 @@ def _with_security_headers(send, path: str = ""):
             start, body = state["start"], b"".join(state["chunks"])
             state["start"], state["chunks"] = None, []
             headers = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
-            extra = SECURITY_HEADERS
             if not message.get("more_body"):  # 整頁收齊才改內容；太大的頁面原樣送
-                nonce = secrets.token_urlsafe(18)
-                body = _SCRIPT_TAG.sub(b'<script nonce="' + nonce.encode() + b'"', body)
                 # 公告欄頁面另外標上公開發行號，版本紀錄的提示顯示「圓桌 vX.Y.Z · 公告欄網頁 v…」（V4.3 審查 E9）；
                 # 只有帶 board-version 的頁面（登入後的公告欄各頁）才有，登入頁不會有
                 body = body.replace(b'<meta name="board-version"',
                                     b'<meta name="rt-release" content="' + RT_RELEASE.encode() + b'"><meta name="board-version"', 1)
                 if board_page and b'<meta name="board-version"' in body:  # 登入後的公告欄各頁：頂端掛短期布告欄橫幅
                     body = _bulletin_inject(body, _bulletin_rows_nowait())
-                csp = _HTML_CSP.format(n=nonce).encode()
-                extra = tuple((k, csp if k == b"content-security-policy" else v) for k, v in SECURITY_HEADERS)
                 headers.append((b"content-length", str(len(body)).encode()))
-            await send({**start, "headers": _add(headers, extra)})
+            await send({**start, "headers": _add(headers, html_headers)})
             await send({**message, "body": body})
             return
         await send(message)
@@ -6656,7 +6725,9 @@ class AuthMiddleware:
             return await self.app(scope, receive, send)
         if scope["type"] != "http":  # 例如 websocket：一律拒絕，不讓它繞過權杖檢查
             return await send({"type": "websocket.close", "code": 1008})
-        send = _with_security_headers(send, scope.get("path") or "")  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
+        nonce = secrets.token_urlsafe(18)
+        _csp_nonce.set(nonce)  # 組頁面的程式讀這個，蓋在自己範本的 <script> 上
+        send = _with_security_headers(send, scope.get("path") or "", nonce)  # 所有 HTTP 回應：防嵌入、nosniff；網頁另加腳本通行碼
         if scope["path"] == "/board/api/review/upload":  # 記憶整理人上傳審核清單：用 MCP 權杖，不是公告欄登入
             auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")  # 非 UTF-8 的標頭不丟例外
             agent = _agent_for(auth)

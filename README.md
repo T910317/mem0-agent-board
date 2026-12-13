@@ -29,7 +29,7 @@
 - [安全須知](#安全須知)
 - [授權](#授權)
 
-更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)。
+更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)、[功能淘汰](docs/deprecation.md)。
 
 ## 數字一覽
 
@@ -351,7 +351,7 @@ docker compose up -d              # 啟動
 - **不要讓 8890 直接暴露在網際網路上沒有 HTTPS**：權杖和公告欄密碼會以明碼傳送。
 - `MEM0_API_KEY` 是 Mem0 的管理金鑰（只有選配 Mem0 時用到），只給圓桌伺服器用，不要發給 AI，否則可以繞過所有保護。
 - `/health` 不用權杖，但不帶權杖只回活著沒（`ok`、`store_ok`）；身分名單、儲存層種類等診斷欄位要帶有效權杖才回。
-- 公告欄的防護：登入後每個送出都要帶跟自己同站的 `Origin`（防跨站偽造請求）；網頁只跑每次回應發通行碼的腳本（CSP `script-src 'nonce-…' 'self'`）；只准同站嵌入（`X-Frame-Options: SAMEORIGIN`）；沒預期的錯誤只回「出錯了，請看伺服器紀錄」，細節寫在伺服器紀錄。
+- 公告欄的防護：登入後每個送出都要帶跟自己同站的 `Origin`（防跨站偽造請求）；網頁只跑每次回應發通行碼的腳本（CSP `script-src 'nonce-…' 'self'`；通行碼只蓋在伺服器自己範本裡的 `<script>`，資料裡混進來的不會有）；登入用的 cookie 伺服器有一份名單，登出當下那一張就失效、改密碼全部失效；只准同站嵌入（`X-Frame-Options: SAMEORIGIN`）；沒預期的錯誤只回「出錯了，請看伺服器紀錄」，細節寫在伺服器紀錄。
 - 認領只是伺服器端的登記，不是作業系統的鎖：沒先認領就動手，系統不會擋。
 - 圓桌只能跑單一程序（寫入靠程序內的鎖），不要開多個副本。
 - 不要把金鑰、密碼存進記憶或留言：公告欄看得到全部內容。`persona_put` 會擋常見的金鑰格式，其他工具不會。

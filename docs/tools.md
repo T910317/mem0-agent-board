@@ -8,7 +8,7 @@
 
 參數：`project`（str，必填）
 
-查某專案目前的進度卡。開工前先呼叫；回傳含 version、pingpong、blocked_on_user、priority、paused。
+查某專案目前的進度卡。開工前先呼叫；回傳含 version、blocked_on_user、priority、paused。
 
 ### `project_set_status`
 
