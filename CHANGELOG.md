@@ -73,6 +73,11 @@
 - 串號格式不對、或同一封信指定了好幾個串號，交出去的項目帶 `bounce`（退信原因），最後一哩應退信、不另起新串。
 - 交給最後一哩的每封多一欄 `bounce`（空字串表示正常）。
 
+**容器不再用 root 跑、Gemini 審查引擎隔離（12/13 資安審查第 2、3 項）**
+- 圓桌伺服器和轉送站改用沒有特權的帳號（uid 10001）跑。容器啟動時先把掛進來的資料夾擁有者改對，再降權啟動程式；compose 另外加 `no-new-privileges`、`cap_drop: ALL`（只留啟動時改擁有者、降權要用的幾項）。升級不用手動做事：第一次啟動會把 `data/ui`、`data/uploads`、`data/reviews`、`data/metrics`、`data/board-auth`、`data/relay` 裡屬於 root 的檔案改成屬於 10001；之後在主機上直接讀這些資料夾一樣要 `sudo`。
+- 金魚審查員 0.3.0 → 0.4.0：**一個審查員只管一種引擎**。Gemini 引擎（`agy`）預設指令加 `--sandbox`，但那只限制它跑的終端機指令，所以另外用容器隔開：compose 新增 `goldfish-gemini` 服務（不掛 Codex 的登入資料夾），原本的 `goldfish` 只管 Codex。**行為改變**：`GOLDFISH_TOKENS` 裡同時有 `codex-*` 和 `gemini-*` 時，`gemini-*` 的信會回「審查失敗」並說明怎麼分開；把它搬到 `GOLDFISH_GEMINI_TOKENS` 並起 `goldfish-gemini`，或設 `GOLDFISH_ALLOW_SHARED_LOGIN=1` 照舊。
+- 金魚審查員抓材料時，轉址只跟到允許的網站，換主機不再帶 `GITHUB_TOKEN`（以前會跟任何轉址、連權杖一起帶過去）。
+- 金魚審查員映像的基底釘到摘要；新增容器冒煙測試（`.github/workflows/container-smoke.yml`，PR 時真的建映像檢查「不是 root、沒有特權、舊資料夾寫得進去」）。
 **公告欄：腳本通行碼與登入 cookie 加強（12/13 資安審查第 1、4 項）**
 - 腳本通行碼（CSP nonce）以前是在回應送出前替整頁**每一個** `<script>` 補上，資料裡萬一混進一個 `<script>`（跳脫漏掉時）也會拿到通行碼，等於 CSP 沒擋。改成只蓋在伺服器自己範本裡的 `<script>`，而且在填資料之前蓋。自己改過的頁面範本不用動。
 - 登入 cookie 以前只靠簽章和到期時間，登出只是請瀏覽器刪掉，被抄走的那一張 30 天內照樣能用。現在伺服器有一份名單（存在密碼檔旁邊的 `sessions.json`）：登出當下那一張就失效，改密碼全部失效，其他裝置不受影響。**升級後要重新登入一次**（舊格式的 cookie 不再收）。帳號密碼直接登入（Basic）不受影響。沒有設密碼資料夾時名單只在記憶體，重啟後要重新登入。

@@ -1,0 +1,126 @@
+# 容器冒煙測試：改到映像、啟動腳本、compose 或金魚審查員時，真的把映像建起來跑一次，確認
+#   1. 伺服器和轉送站不是用 root 跑（uid 10001、沒有任何特權、拿不回 root）
+#   2. 舊版留下、屬於 root 的資料夾和檔案，升級後照樣寫得進去
+#   3. 金魚審查員的測試在 Linux 上全過（這份測試在 Windows 跑不了）
+# 只在 PR 和手動觸發時跑，不發版、不推任何東西。
+name: container-smoke
+
+on:
+  pull_request:
+    paths:
+      - "server/Dockerfile"
+      - "server/entrypoint.sh"
+      - "relay/Dockerfile*"
+      - "relay/entrypoint.sh"
+      - "relay/goldfish.py"
+      - "docker-compose.yml"
+      - "tests/container_stub.py"
+      - "tests/test_goldfish.py"
+      - ".github/workflows/container-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: compose 檔格式正確
+        run: |
+          printf "POSTGRES_PASSWORD=smoke-test-only\nMEM0_API_KEY=smoke-test-only\nMEM0_JWT_SECRET=smoke-test-only\n" > .env   # compose 要求有這個值才肯讀；只是測試用的假值
+          docker compose --profile relay --profile goldfish --profile goldfish-gemini config -q
+      - name: 建映像
+        run: |
+          docker build -q -t rt-server ./server
+          docker build -q -t rt-relay ./relay
+          docker build -q -t rt-goldfish -f relay/Dockerfile.goldfish ./relay
+      - name: 準備「舊版留下的」資料夾（全部屬於 root）
+        run: |
+          for d in ui uploads reviews metrics board-auth relay; do
+            sudo mkdir -p "smoke/$d"
+            echo old | sudo tee "smoke/$d/old-root-file.txt" >/dev/null
+          done
+          sudo chmod 700 smoke/board-auth
+          sudo chmod 600 smoke/board-auth/old-root-file.txt
+          sudo chown -R 0:0 smoke
+      - name: 伺服器：降成 10001、沒有特權、資料夾都寫得進去
+        run: |
+          set -o pipefail
+          docker run --rm --security-opt no-new-privileges:true --cap-drop ALL \
+            --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID \
+            -v "$PWD/tests/container_stub.py:/app/server.py:ro" \
+            -v "$PWD/smoke/ui:/ui" -v "$PWD/smoke/uploads:/uploads" -v "$PWD/smoke/reviews:/reviews" \
+            -v "$PWD/smoke/metrics:/metrics" -v "$PWD/smoke/board-auth:/board-auth" \
+            -e STUB_DIRS="/ui /uploads /reviews /metrics /board-auth" rt-server | tee server.out
+          python3 - <<'PY'
+          import json
+          o = json.loads(next(l for l in open("server.out") if l.startswith("STUB "))[5:])
+          print(o)
+          assert o["uid"] == 10001 and o["gid"] == 10001 and o["groups"] in ([], [10001]), "不是用 10001 跑"
+          assert int(o["CapEff"], 16) == 0 and int(o["CapPrm"], 16) == 0, "降權後還留著特權"
+          assert o["NoNewPrivs"] == "1" and o["can_become_root"] is False, "還拿得回 root"
+          assert all(d["ok"] and d["owner"] == 10001 for d in o["dirs"].values()), "有資料夾寫不進去"
+          assert o["dirs"]["/board-auth"]["mode"] == "0o700", "密碼資料夾不是 700"
+          PY
+      - name: 伺服器：第二次啟動（擁有者已經對了）照樣正常
+        run: |
+          docker run --rm --security-opt no-new-privileges:true --cap-drop ALL \
+            --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID \
+            -v "$PWD/tests/container_stub.py:/app/server.py:ro" -v "$PWD/smoke/ui:/ui" \
+            -v "$PWD/smoke/board-auth:/board-auth" -e STUB_DIRS="/ui /board-auth" rt-server | grep -q '"uid": 10001'
+      - name: 伺服器：自己指定非 root 帳號（compose 設 user:）也起得來
+        run: |
+          docker run --rm --user 10001:10001 -v "$PWD/tests/container_stub.py:/app/server.py:ro" \
+            -v "$PWD/smoke/ui:/ui" -v "$PWD/smoke/board-auth:/board-auth" -e STUB_DIRS="/ui /board-auth" rt-server \
+            | grep -q '"uid": 10001'
+      - name: 轉送站：降成 10001、沒有特權、狀態資料夾寫得進去
+        run: |
+          set -o pipefail
+          docker run --rm --security-opt no-new-privileges:true --cap-drop ALL \
+            --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID \
+            -v "$PWD/tests/container_stub.py:/app/relay.py:ro" -v "$PWD/smoke/relay:/data/relay" \
+            -v "$PWD/smoke/ui:/data/ui:ro" -e STUB_DIRS="/data/relay" rt-relay | tee relay.out
+          python3 - <<'PY'
+          import json
+          o = json.loads(next(l for l in open("relay.out") if l.startswith("STUB "))[5:])
+          print(o)
+          assert o["uid"] == 10001 and int(o["CapEff"], 16) == 0 and o["can_become_root"] is False
+          assert o["dirs"]["/data/relay"]["ok"]
+          PY
+      - name: 照 compose 起真的伺服器（接真的資料庫）：用 10001 跑、活著
+        run: |
+          printf "MCP_TOKEN_SMOKE=smoke-test-only-0123456789abcdef\n" >> .env
+          docker compose up -d --wait postgres
+          docker compose up -d --no-deps --build roundtable
+          ok=0
+          for i in $(seq 1 45); do
+            if docker compose exec -T roundtable python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8890/health', timeout=3)" 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          docker compose logs --tail 30 roundtable
+          [ "$ok" = 1 ] || { echo "伺服器沒起來"; exit 1; }
+          uid=$(docker compose exec -T roundtable stat -c %u /proc/1)
+          caps=$(docker compose exec -T roundtable sh -c "grep CapEff /proc/1/status | cut -f2")
+          echo "伺服器帳號 uid=$uid，特權=$caps"
+          [ "$uid" = 10001 ] || { echo "伺服器不是用 10001 跑"; exit 1; }
+          [ "$caps" = 0000000000000000 ] || { echo "伺服器還留著特權"; exit 1; }
+          sudo test "$(sudo stat -c %u data/board-auth)" = 10001
+          docker compose down
+      - name: 金魚審查員：用自己的帳號跑、Gemini 那個容器看不到 Codex 的登入
+        run: |
+          [ "$(docker run --rm rt-goldfish id -u)" = 10001 ]
+          docker compose --profile goldfish --profile goldfish-gemini config --format json > compose.json
+          python3 - <<'PY'
+          import json
+          sv = json.load(open("compose.json"))["services"]
+          mounts = lambda name: [v.get("target") for v in sv[name].get("volumes", [])]
+          assert "/codex-home" in mounts("goldfish"), mounts("goldfish")
+          assert mounts("goldfish-gemini") == ["/home/goldfish"], mounts("goldfish-gemini")
+          assert "ENGINE_GEMINI" not in sv["goldfish"].get("environment", {}), "Codex 的審查員不該再帶 Gemini 引擎"
+          PY
+      - name: 金魚審查員測試（Linux）
+        run: |
+          python3 -m pip install -q httpx==0.28.1
+          python3 -X utf8 tests/test_goldfish.py
