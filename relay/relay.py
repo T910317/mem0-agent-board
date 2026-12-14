@@ -506,6 +506,9 @@ class Relay:
                 reason = reason_of(m)
                 if not reason:
                     continue  # 不記 seen：之後變成要動手（例如被撤回）還排得到
+                if m.get("read") and m.get("overdue") and not m.get("you_owe_opinion") and not (
+                        isinstance(m.get("closed"), dict) and m["closed"].get("kind") == "recall"):
+                    continue  # 1.2.0：讀過、只因逾期又冒回收件匣的信不再叫醒（燒額度）；逾期由伺服器照升級鏈通知
                 ping = 1
                 if key in self.stalled:
                     continue  # 已經放棄的信：seen 過期被清掉也不要當新信重叫

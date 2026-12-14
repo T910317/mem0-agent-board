@@ -33,7 +33,11 @@ sent = []
 fail_to = set()
 
 
+rpc_calls = []
+
+
 def fake_rpc(url, tok, name, args, timeout=20.0):
+    rpc_calls.append(args.get("to"))
     if args.get("to") in fail_to:
         raise RuntimeError("寄不出去")
     sent.append((name, dict(args)))
@@ -132,9 +136,9 @@ rp = relay_for("d7")
 drop(rp, "board-ui:77777777-x", frm="codex-laptop", sess="")
 fail_to.update({"codex-laptop", "user"})
 rp.dropped_check(now=200.0)
-sent.clear()
-calls_before = len(sent)
-check("寄不到：5 分鐘內不重試", rp.dropped_check(now=300.0) == 0 and rp.dropped_check(now=490.0) == 0)
+n_calls = len(rpc_calls)
+check("寄不到：5 分鐘內不重試（連打都不打）", rp.dropped_check(now=300.0) == 0 and rp.dropped_check(now=490.0) == 0
+      and len(rpc_calls) == n_calls)
 fail_to.clear()
 check("5 分鐘後再試", rp.dropped_check(now=520.0) == 1)
 
@@ -179,6 +183,7 @@ class FakeRelay(BaseHTTPRequestHandler):
     acks: list = []
     extends: list = []
     waits = 0
+    old = False
 
     def log_message(self, *a):
         pass
@@ -202,8 +207,8 @@ class FakeRelay(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n))
         if self.path.endswith("/extend"):
             FakeRelay.extends.append(body)
-        else:
-            FakeRelay.acks.append(body)
+            return self._send({"ok": True, "extended": 0 if FakeRelay.old else len(body["keys"])})
+        FakeRelay.acks.append(body)
         self._send({"ok": True})
 
 
@@ -214,7 +219,7 @@ RURL = f"http://127.0.0.1:{srv.server_port}"
 
 def item(i, **kw):
     return {"key": f"board-ui:id{i}", "label": "board-ui", "session": "board-ui", "id": f"id{i}-0000",
-            "subject": f"第 {i} 件", "from": "codex-pc", "reason": "要動手", "project": "mcp",
+            "subject": f"第 {i} 件", "from": "codex-pc", "reason": "要動手", "project": "mcp", "needs_action": True,
             "text": f"請處理第 {i} 件，token=abcdef1234567890", **kw}
 
 
@@ -313,6 +318,30 @@ check("上一次還在跑：這次跳過、不領信", held and d.once() == 0 an
 held.close()
 check("上一次跑完：照常做", d.once() == 1)
 
+# 2h3 同一封做了 DISPATCH_MAX_TRIES 輪都沒做完：不再起 AI，回報送達交給轉送站放棄
+d = disp("e8", ["claude"], ENGINE_CLAUDE=fail_eng, DISPATCH_MAX_TRIES="2")
+for _ in range(2):
+    FakeRelay.items = [item(30)]
+    d.once()
+FakeRelay.items, FakeRelay.acks = [item(30)], []
+d.once()
+st = D.load_state(tmp / "e8" / "state.json")
+check("做滿 2 輪沒做完：第 3 次不起 AI、回報送達", st["history"][-1]["tries"] == [] and "不再起 AI" in st["history"][-1]["result"]
+      and FakeRelay.acks == [{"keys": ["board-ui:id30"]}])
+
+# 2h4 轉送站太舊（延不了租約）：這批不做
+FakeRelay.old = True
+seen_prompt.unlink(missing_ok=True)
+FakeRelay.items, FakeRelay.acks = [item(31)], []
+check("延長租約失敗：不做、不回報", disp("e9", ["claude"]).once() == 0 and not seen_prompt.exists() and FakeRelay.acks == [])
+FakeRelay.old = False
+
+# 2h5 不用動手的信：交辦單叫它只簽收、不要回
+t = D.handoff(item(32, needs_action=False, reason="使用者寄的"), [], "claude")
+check("不用動手的信：只簽收、明講不要回收到", "不要回「收到」" in t and "reply_to=" not in t and "message_ack" in t)
+t = D.handoff(item(33), [], "codex")
+check("要動手的信：回信註明哪家代回、不要亂設 needs_action", "由叫醒員經 codex 代回" in t and "不要設 needs_action" in t)
+
 # 2i 設定檢查
 check("設定不完整會說", D.Config({}).problems() and any("RELAY_URL" in p for p in D.Config({}).problems()))
 check("引擎沒指令會說", any("ENGINE_GEMINI" in p for p in D.Config({"RELAY_URL": "x", "RELAY_TOKEN": "y",
@@ -322,7 +351,10 @@ real_which = D.shutil.which
 D.shutil.which = lambda x: "/usr/bin/" + x
 base = {"RELAY_URL": "x", "RELAY_TOKEN": "y", "DISPATCH_ENGINES": "claude"}
 check("claude -p 沒給工具權限：拒絕啟動", any("--allowedTools" in p for p in D.Config(base).problems()))
-check("給了 --allowedTools 就可以", not D.Config({**base, "ENGINE_CLAUDE": "claude -p --allowedTools mcp__rt"}).problems())
+check("給了 --allowedTools mcp__… 就可以", not D.Config({**base, "ENGINE_CLAUDE": "claude -p --allowedTools mcp__rt"}).problems())
+check("只給 --permission-mode default 不算", any("--allowedTools" in p for p in D.Config({**base, "ENGINE_CLAUDE": "claude -p --permission-mode default"}).problems()))
+check("數字設錯：說出來、不崩潰", any("COOLDOWN_MINUTES" in p for p in D.Config({**base, "COOLDOWN_MINUTES": "1h", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
+check("ENGINE_TIMEOUT×引擎數超過 6 小時：擋下", any("6 小時" in p for p in D.Config({**base, "ENGINE_TIMEOUT": "30000", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
 check("明說不用：DISPATCH_ALLOW_BARE_CLAUDE=1", not D.Config({**base, "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems())
 D.shutil.which = lambda x: None
 check("CLI 找不到：啟動前就說", any("找不到 claude" in p for p in D.Config({**base, "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
@@ -337,6 +369,9 @@ check("暫時限流只算 rate", cl.classify(1, "API Error: 429 rate_limit_error
 check("輸出中間提到 quota、最後是別的錯：不算", cl.classify(1, "修 quota 頁" + "x" * 3000 + "\nTypeError: boom") == "fail")
 check("逾時、起不來：不看字眼", cl.classify(124, "usage limit reached") == "fail" and cl.classify(127, "rate limit") == "fail")
 check("單獨一個 429 數字不算", cl.classify(1, "error on line 429") == "fail")
+check("「Rate limit reached」是限流不是額度", cl.classify(1, "Rate limit reached for gpt in organization") == "rate")
+check("結束碼 0 但只印一行額度訊息：算額度用完", cl.classify(0, "Claude AI usage limit reached|1765000000") == "quota")
+check("結束碼 0 的正常長輸出提到 usage limit：還是跑完", cl.classify(0, "我修好了 usage limit 頁" + "。" * 500) == "ok")
 import time as _t
 nowt = _t.time()
 check("Claude 給的重置時間合理就照它", cl.cool_until("quota", f"usage limit reached|{int(nowt + 7200)}", nowt) == int(nowt + 7200))
@@ -350,7 +385,19 @@ stb = D.load_state(bad)
 check("狀態檔欄位壞掉：重設、照常可用", stb["history"] == [] and "codex" not in stb["cooldown"]
       and D.ready_engines(D.Config({"DISPATCH_ENGINES": "claude,codex"}), stb, 0) == ["claude", "codex"])
 bad.write_text("[1,2]", encoding="utf-8")
-check("狀態檔整個壞掉：重設", D.load_state(bad) == {"cooldown": {}, "history": []})
+check("狀態檔整個壞掉：重設", D.load_state(bad) == {"cooldown": {}, "history": [], "tries": {}})
+bad.write_text('{"history": [{"tries": "x", "at": 1}], "cooldown": {"claude": {"until": 9e12, "why": 5}}}', encoding="utf-8")
+check("--status 遇到怪欄位不崩潰", "claude：冷卻到" in D.status(D.Config({"DISPATCH_STATE": str(bad)})))
+
+# 轉送站：讀過、只因逾期冒回收件匣的信不再叫醒
+rp = relay_for("d10")
+R.call_inbox = lambda url, tok, session, projects: [
+    {"id": "44444444-0000", "from": "codex-pc", "subject": "逾期", "text": "x", "needs_action": True, "project": "mcp",
+     "read": True, "overdue": {"late_hours": 3}},
+    {"id": "55555555-0000", "from": "codex-pc", "subject": "沒讀過也逾期", "text": "x", "needs_action": True, "project": "mcp",
+     "read": False, "overdue": {"late_hours": 3}}]
+rp.poll_once(now=1000.0)
+check("讀過只因逾期冒回來的不叫；沒讀過的照叫", [it["id"] for it in rp.queue] == ["55555555-0000"])
 srv.shutdown()
 
 

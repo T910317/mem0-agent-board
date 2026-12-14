@@ -1873,7 +1873,11 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
     items = _list_all()
     active = _active(items)
     now = dt.datetime.now(dt.timezone.utc)
-    cut = now - dt.timedelta(days=max(1, min(int(days or BALL_DAYS), 365)))
+    try:
+        nd = int(days if days is not None else BALL_DAYS)
+    except (TypeError, ValueError):
+        nd = BALL_DAYS
+    cut = now - dt.timedelta(days=max(1, min(nd, 365)))
     want_h = _canon((holder or "").strip().lower())
     want_p = _proj(project) if (project or "").strip() else ""
     balls, by_holder = [], {}
@@ -1901,7 +1905,8 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
         if overdue_only and not od:
             continue
         readers = {_canon(x) for x in _readers(m)}
-        row = {"id": m.get("id"), "holder": owed, "from": md.get("from") + (f":{md['from_session']}" if md.get("from_session") else ""),
+        row = {"id": m.get("id"), "holder": owed,
+               "from": str(md.get("from") or "") + (f":{md['from_session']}" if md.get("from_session") else ""),
                "subject": md.get("subject"), "project": md.get("project"),
                "kind": "徵求意見" if md.get("ask_opinion") == "yes" else "要動手",
                "age_hours": round((now - c).total_seconds() / 3600, 1),
@@ -1920,7 +1925,7 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
             s_["balls"] += 1
             s_["overdue"] += 1 if od else 0
             s_["no_due"] += 0 if md.get("due_at") else 1
-    balls.sort(key=lambda b: (-(b.get("late_hours") or -1), -b["age_hours"]))
+    balls.sort(key=lambda b: ("late_hours" not in b, -b.get("late_hours", 0), -b["age_hours"]))
     summary = sorted(by_holder.values(), key=lambda x: (-x["overdue"], -x["balls"]))
     return {"total": len(balls), "overdue": sum(1 for b in balls if "late_hours" in b),
             "no_due": sum(1 for b in balls if b["due"] == "none"), "by_holder": summary,

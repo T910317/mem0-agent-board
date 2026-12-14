@@ -98,6 +98,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `WATCHDOG_REPEAT_SECONDS` | 同一種警報隔多久才再寄，預設 21600（6 小時），最少 600 |
 | `WATCHDOG_TO` | 警報寄給誰（圓桌 `message_send` 的 `to`），預設 `user` |
 | `ROUTES_STALE_HOURS` | 路由表檔案超過幾小時沒更新就算可能過期（`/health` 標出來、寄一封提醒），預設 48；0 = 不查 |
+| （1.2.0 行為） | 讀過、只因逾期又冒回收件匣的信不再叫醒（逾期改由圓桌伺服器照升級鏈通知），免得為已經做完、只是沒用 `reply_to` 回的信燒額度 |
 | `DROPPED_NOTIFY` | 1.2.0「球掉了」通知：信叫滿 `MAX_PINGS` 次（或交滿 `MAX_ATTEMPTS` 次）還沒人接、歸到「暫時還沒解決」時，寄一封通知給原寄件人（使用者寄的、或寄件人寄不到就寄 `WATCHDOG_TO`），同一個寄件人同一輪併成一封、每封信只通知一次。預設 1；0 = 跟以前一樣默默放著 |
 
 ## 端點（只給內網）
@@ -149,7 +150,10 @@ docker run -d --name roundtable-relay --restart unless-stopped \
    Claude Code 有印重置時間就照那個時間）；像暫時限流（`RATE_PATTERNS`：rate limit、overloaded）只冷卻 `RATE_COOLDOWN_MINUTES`（預設 5）。
    同一封信立刻交給清單上的下一家，並附上前一家最後的輸出，讓它接著做。其他失敗也換下一家，但不冷卻。
 5. 每一家都在冷卻：這次不去領信，信留在轉送站；太久沒人領，看門狗照常寄警報。
-6. 每一家都沒做完：把租約改成 `RETRY_SECONDS`（預設 600）後到期，轉送站之後再交；交滿 `MAX_ATTEMPTS` 次就歸到「暫時還沒解決」並寄「球掉了」給寄件人。
+6. 每一家都沒做完：把租約改成 `RETRY_SECONDS`（預設 600）後到期，轉送站之後再交。同一封做滿 `DISPATCH_MAX_TRIES`（預設 2）輪還沒做完，
+   就不再起 AI（不再燒額度），回報送達交給轉送站，之後歸到「暫時還沒解決」並寄「球掉了」給寄件人。
+   延長租約失敗（轉送站不到 1.2.0、網路斷）時這批不做，避免兩台做同一封。
+
 7. 「跑完」只代表 AI 正常結束，不代表真的回了信。沒回信的話信還在收件匣：路由表上的串，轉送站隔 `REPING_SECONDS` 再叫，叫滿寄「球掉了」；
    無頭身分只叫一次，下一輪看到還在就直接歸到「暫時還沒解決」並寄「球掉了」。兩種都不會默默掉。
 
@@ -165,6 +169,10 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 - **工具權限**：`claude -p` 預設不能呼叫 MCP 工具，要加 `--allowedTools mcp__<你設定裡圓桌伺服器的名字>`；沒加叫醒員會拒絕啟動（`DISPATCH_ALLOW_BARE_CLAUDE=1` 可略過）。
 - **用收件人的身分回信**：信寄給 `claude-laptop:board-ui` 時，要那個身分（或那一串）回才算接住。所以備援的那一家（例如 Codex）在圓桌 MCP 設定裡要用**同一個身分的權杖**，
   交辦單會叫它帶 `session=串名` 回信與簽收；用別的身分回，球帳本和轉送站會以為球還沒接，最後寄「球掉了」。
+- **不用動手的信**（使用者寄的一般信）：交辦單只叫 AI 讀完簽收、明講不要回「收到」，免得兩條自動的串互相叫醒個沒完。
+- **權杖別放環境變數**：叫醒員交給 AI 的環境會拿掉 `RELAY_TOKEN`、`RT_TOKEN*`、`MCP_TOKEN_*`、`GOLDFISH_TOKENS`；CLI 的圓桌設定若用這些名字的環境變數帶權杖會連不上，請直接寫在設定檔或換個變數名。
+- **交辦單走 stdin**：`ENGINE_*` 裡寫 `{prompt}` 會把整份交辦單放進命令列，同一台的其他使用者用 `ps` 看得到；沒必要請別用。
+- **只有一台叫醒員時**：它在做事的那段時間不會來 `/wait`，期間進來的新信超過 `WATCHDOG_SECONDS` 沒人領，看門狗會寄警報；把 `WATCHDOG_SECONDS` 設得比 `ENGINE_TIMEOUT` 大，或跑兩台。
 - **手動跑一次驗證**：`python dispatch.py --once` 看日誌，再 `python dispatch.py --status` 看紀錄。
 
 ### 不綁一台電腦，但轉送站仍是一個點
@@ -187,6 +195,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `RETRY_SECONDS` | 每一家都沒做完：多久後讓轉送站再交，預設 600 |
 | `QUOTA_PATTERNS`、`RATE_PATTERNS` | 判斷「額度用完」「暫時限流」的字（正規式，不分大小寫），有預設；只在結束碼不是 0、不是逾時時看輸出最後 1500 字 |
 | `DISPATCH_MAX_ITEMS` | 一次最多做幾封，預設 3 |
+| `DISPATCH_MAX_TRIES` | 同一封每一家都沒做完幾輪後不再起 AI，預設 2 |
 | `DISPATCH_STATE` | 狀態檔（冷卻、最近 50 次紀錄），預設 `./data/dispatch/state.json`；壞掉會自己重設 |
 
 一次最久大約 `DISPATCH_MAX_ITEMS × 引擎數 × ENGINE_TIMEOUT`（預設 3 × 2 × 1800 秒＝3 小時）；systemd 範例的 `TimeoutStartSec` 設 4 小時，改了參數要一起調。

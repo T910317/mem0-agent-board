@@ -209,6 +209,17 @@ check("讀了沒回還是球，標出誰讀了", row and row[0]["read"] == ["cod
 get(x)["created_at"] = _ts(40)
 check("預設只看 30 天內", x not in {r["id"] for r in new.ball_list()["balls"]} and x in {r["id"] for r in new.ball_list(days=60)["balls"]})
 
+# 剛逾期（0 小時）也排在逾期區；缺 from 的舊信不讓工具壞掉
+j = sid(as_("claude-laptop").message_send("codex-laptop", "剛好到期", needs_action=True, project="p"))
+md = get(j)["metadata"]
+md["due_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).isoformat(timespec="seconds")
+check("剛逾期的球排在逾期區最前面之一", "late_hours" in [r for r in new.ball_list()["balls"] if r["id"] == j][0]
+      and all("late_hours" in r for r in new.ball_list()["balls"][:new.ball_list()["overdue"]]))
+STORE.append({"id": str(uuid.uuid4()), "memory": "x", "metadata": {"type": "message", "to": "codex-laptop", "needs_action": "yes",
+              "project": "p", "subject": "沒有寄件人"}, "agent_id": "x", "created_at": _ts(), "updated_at": _ts()})
+check("缺寄件人的舊信不讓帳本壞掉", new.ball_list()["total"] >= 1)
+check("days=0 夾到 1 天", isinstance(new.ball_list(days=0)["total"], int))
+
 print()
 if fails:
     print("失敗：" + "、".join(fails))
