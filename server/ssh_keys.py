@@ -210,7 +210,7 @@ def _guard_hosts(hs: list) -> None:
     """主機清單：IP 不看（IPv6 天生就是一串 hex）；其他每台單獨看像不像亂碼。"""
     # 每台各看各的，不跨主機接起來看：成排的機群名（db01…db10、k8sWorker1…）接起來很容易像亂碼，
     # 而「把私鑰拆成好幾台主機名」不是不小心貼錯會出現的樣子（屬於存心偷渡，不在範圍內）
-    if any(secretish(h) for h in hs if not _is_ip(h)):
+    if any(secretish(h) or secret_rules.find(h) for h in hs if not _is_ip(h)):
         raise SshKeyError("hosts 裡有像鑰匙內容的亂碼（一長串英數、或拆成好幾段的 hex／base64），整筆已拒收、沒有存；"
                           "hosts 只寫主機名或 IP")
 

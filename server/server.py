@@ -8953,7 +8953,10 @@ def usage_report(report: dict) -> dict:
     if isinstance(report, dict):  # 額度報告裡人寫的文字欄位（名稱、方案、計費說明、備註）也不收憑證
         for pv in report.get("providers") or []:
             if isinstance(pv, dict):
-                _guard(**{f"額度報告 {k}": pv.get(k) for k in ("name", "plan", "billing", "note") if isinstance(pv.get(k), str)})
+                _guard(**{f"額度報告 {k}": str(pv[k]) for k in ("name", "plan", "billing", "note") if pv.get(k) is not None})
+                for w in pv.get("windows") or []:
+                    if isinstance(w, dict) and w.get("label") is not None:
+                        _guard(額度報告視窗名稱=str(w["label"]))
     return _usage.put(report, current_agent.get() or "")
 
 

@@ -170,15 +170,29 @@ def _chinese_hit(m, positions=None, plain_without_han=None) -> bool:
 _CODE_VALUE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(.*|\.[A-Za-z_$][A-Za-z0-9_$]*)")
 
 
+_PLAIN_DIGIT_SEG = re.compile(r"[a-z_$][a-z0-9_$]*|[A-Z_$][A-Z0-9_$]*")
+
+
+def _code_path(path: str) -> bool:
+    """a.b.c 每段都像程式名字：沒有數字的任何寫法（getToken），或帶數字但全小寫／全大寫（v2、sha256、S3）；
+    而且至少一段沒有數字（a1b2.c3d4 這種每段都夾數字的不算）。"""
+    segs = [x for x in path.split(".") if x]
+    if not segs:
+        return False
+    ok = all(not any(c.isdigit() for c in x) or _PLAIN_DIGIT_SEG.fullmatch(x) for x in segs)
+    return ok and any(not any(c.isdigit() for c in x) for x in segs)
+
+
 def _en_hit(m) -> bool:
     k = m.group("k")
     if _NONSECRET_SUFFIX.search(k):
         return False
     value = _HAN.split(m.group("v"), maxsplit=1)[0]
     if not m.group("q"):
-        # 函式呼叫一律算程式碼；只有點的（a.b.c）要每段都是純英文名字才算，Kx9.mQ2zLpR、ya29.xxx 這類照查
-        if _CODE_VALUE.fullmatch(value.rstrip(".,;?")) and ("(" in value or (
-                "." in value and not any(ch.isdigit() for ch in value))):
+        # 函式呼叫（getToken()）或屬性存取（config.v2.token）算程式碼；名字要像程式裡的名字才算，
+        # Kx9.mQ2zLpR、ya29.a0AfH…、Hunter2024x() 這類照查
+        v = value.rstrip(".,;?")
+        if _CODE_VALUE.fullmatch(v) and ("(" in v or "." in v) and _code_path(v.split("(", 1)[0]):
             return False
         if m.group("sep").strip().lower() in ("is", "was"):  # 「the token was refreshed」這類敘述，沒引號就只認明顯的憑證
             return _looks_secret(value, False, k)

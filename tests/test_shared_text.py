@@ -132,3 +132,33 @@ def test_old_pattern_lists_use_shared_rules():
     import experience_store
     with pytest.raises(ValueError):
         experience_store.check_text("hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+
+
+@pytest.mark.parametrize("text", [
+    "token = config.v2.token", "password = settings.db_v2.password", "secret = cfg.s3.secret",
+    "token = oauth2.credentials.token", "token = t5.tokenizer", "password: user.v2_password",
+])
+def test_attribute_paths_with_digits_are_code(text):
+    assert app.secret_rules.find(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "password=" + "Hunter2024x()", "token=" + "abc123def456()",
+    "client_secret=" + "GOCSPX.AbCdEf123456789xyz", "api_key=" + "abc123.def456ghiJKL",
+])
+def test_call_or_dotted_shape_does_not_hide_secrets(text):
+    assert app.secret_rules.find(text)
+
+
+def test_usage_report_non_string_fields_and_window_labels_are_checked(monkeypatch):
+    monkeypatch.setattr(app._usage, "put", lambda *a, **k: pytest.fail("不應寫入"))
+    tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    for pv in ({"id": "x", "note": ["token=" + tok]}, {"id": "x", "windows": [{"key": "w", "label": tok}]}):
+        with pytest.raises(ValueError):
+            app.usage_report({"source": "t", "providers": [pv]})
+
+
+def test_ssh_hosts_with_tokens_are_refused():
+    import ssh_keys
+    with pytest.raises(ValueError):
+        ssh_keys._guard_hosts(["xoxb-1234567890-" + "abcdefghijkl"])
