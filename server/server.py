@@ -32,6 +32,7 @@ import anyio
 import httpx
 import secret_rules
 import diagnostics as _diag
+import project_refs
 import ssh_keys as _sshk
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
@@ -266,6 +267,46 @@ def _report_from_metadata(metadata: dict) -> dict | None:
     return report
 
 
+_refs = None
+_REF_MISSING = "找不到：可能已刪除（memory_trash 查）或編號打錯"
+_REF_BUSY = "短碼索引尚未就緒，請改用原編號"
+_REF_READ_ERROR = "暫時無法讀取這筆資料，請稍後重試"
+
+
+def _start_refs():
+    global _refs
+    path = os.environ.get("RT_REF_INDEX_PATH") or os.path.join(os.environ.get("MONITOR_DIR", "/metrics"), "ref-index.db")
+    try:
+        _refs = project_refs.Registry(path)
+    except Exception as exc:
+        _refs = None
+        print(f"[單號] {_REF_BUSY}（{type(exc).__name__}）", flush=True)
+
+
+def _ref_fields(row, *, added=False):
+    if _refs is None:
+        return {}
+    try:
+        if added:
+            md = row.get("metadata") or {}
+            kind, mid = md.get("type"), row.get("id")
+            if kind not in project_refs.KINDS or not mid or row.get("user_id") != _uid_for(kind):
+                return {}
+            # Mem0 的新增回應沒有建立時間。只綁定同一區、同一筆且內容相符的原件。
+            saved = row if row.get("created_at") else STORE.get(mid)
+            if (not saved or any(saved.get(k) != row.get(k) for k in ("id", "user_id", "agent_id", "memory"))
+                    or not _match(saved, type=kind, project=md.get("project"))):
+                return {}
+            binding = _refs.issue(saved)
+        else:
+            binding = _refs.for_row(row)
+        return binding.fields() if binding else {}
+    except Exception as exc:
+        # 原件已寫入，不能把附加欄位失敗當作寫入失敗而誘發重送。
+        print(f"[單號] 無法附上代號（{type(exc).__name__}）", flush=True)
+        return {}
+
+
 def _fmt(m: dict) -> dict:
     md = m.get("metadata") or {}
     out = {
@@ -279,6 +320,7 @@ def _fmt(m: dict) -> dict:
         "updated": _status_when(m),  # 進度卡改優先序不算更新
         "created": m.get("created_at"),
         "updated_by": md.get("updated_by"),
+        **_ref_fields(m),
         "version": _version(m.get("memory")),  # memory_update／memory_delete 的 base_version
     }
     report = _report_from_metadata(md) if md.get("type") == "message" else None
@@ -596,8 +638,13 @@ def _match(m: dict, **want) -> bool:
 
 
 def _added(row: dict) -> dict:
-    """新增後回給呼叫端的結果：Mem0 後端照原樣回它的回應；其他後端湊成同樣的形狀（results 裡一筆 ADD）。"""
-    return row.get("raw") or {"results": [{"id": row.get("id"), "memory": row.get("memory"), "event": "ADD"}]}
+    """保留原回應欄位，只在對應的新增項目附上單號。"""
+    result = row.get("raw") or {"results": [{"id": row.get("id"), "memory": row.get("memory"), "event": "ADD"}]}
+    fields = _ref_fields(row, added=True)
+    if fields and isinstance(result, dict) and isinstance(result.get("results"), list):
+        return {**result, "results": [{**item, **fields} if isinstance(item, dict) and item.get("id") == row["id"]
+                                      else item for item in result["results"]]}
+    return result
 
 
 def _add(content: str, metadata: dict) -> dict:
@@ -2375,7 +2422,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                     "project": md.get("project"), "ref": md.get("ref"), "attachments": _atts(m),
                     "created": m.get("created_at"), "read": read, "reply_to": md.get("reply_to") or "",
                     "reply_to_info": info, "ask_opinion": bool(op), "you_owe_opinion": owe,
-                    "opinion": op})
+                    "opinion": op, **_ref_fields(m)})
         if md.get("receipt") == "yes":  # 要求查收的信才多這兩欄
             out[-1]["receipt_requested"] = True
             out[-1]["receipt_hint"] = ("寄件人要求查收：讀完請 message_ack 簽收（有串名的要帶 session=串名，不然不算）；"
@@ -4254,12 +4301,168 @@ def _snip(text: str, terms: list) -> str:
     return out
 
 
+def _ref_copies(wanted):
+    """同一份封存會有多筆副本。先比原件身分，按真正建立時間、UUID 選定，再判斷可見性。"""
+    best = {}
+    if not wanted:
+        return best
+    for copy in _list_uid(MSG_ARCHIVE_UID):
+        md = copy.get("metadata") if isinstance(copy, dict) else None
+        if not isinstance(md, dict) or not isinstance(md.get("orig_id"), str) or not md.get("orig_created"):
+            continue
+        mid = md["orig_id"]
+        if mid not in wanted or copy.get("user_id") != MSG_ARCHIVE_UID:
+            continue
+        when, cid = project_refs.utc(copy.get("created_at")), copy.get("id")
+        if not when or not isinstance(cid, str) or not cid:
+            continue
+        row = _unarchived(copy)
+        if wanted[mid].matches(row) and (mid not in best or (when, cid) < best[mid][:2]):
+            best[mid] = (when, cid, row)
+    return {mid: entry[2] for mid, entry in best.items()}
+
+
+def _ref_visible(binding, row, archived, viewer):
+    if not binding.matches(row):
+        return False
+    if row.get("user_id") != (MSG_ARCHIVE_UID if archived else _uid_for(binding.kind)):
+        return False
+    try:
+        if _msg_acl_on() and not _can_read_msg(row, viewer):
+            return False
+        if not isinstance(row.get("memory"), str):
+            return False
+        dates = [row.get("expiration_date")]
+        if archived:
+            dates.append(row["metadata"].get("orig_expiration_date"))
+        now = dt.datetime.now(dt.timezone.utc)
+        for value in dates:
+            if value in (None, ""):
+                continue
+            if len(value.strip()) <= 10:
+                if dt.date.fromisoformat(value.strip()) < now.date():
+                    return False
+            else:
+                end = project_refs.utc(value.strip())
+                if end is None or end < now:
+                    return False
+        return True
+    except (AttributeError, ValueError, TypeError):
+        return False
+
+
+
+def _resolve_ref(parts, *, viewer=None):
+    if _refs is None:
+        raise ShownError(_REF_BUSY)
+    try:
+        binding = _refs.lookup(*parts)
+        if not binding:
+            return None
+        try:
+            row = STORE.get(binding.mid)
+        except httpx.HTTPStatusError as exc:
+            if getattr(STORE, "name", "") != "mem0" or exc.response.status_code != 404:
+                raise
+            row = None
+        archived = row is None and binding.kind == "message"
+        if archived:
+            row = _ref_copies({binding.mid: binding}).get(binding.mid)
+        if not _ref_visible(binding, row, archived, current_agent.get() if viewer is None else viewer):
+            return None
+        result = _fmt(row)
+        result["resolved_ref"] = binding.label
+        if archived:
+            result["archived"] = str(row["metadata"].get("archived_at") or "")[:10]
+        return result
+    except Exception:
+        raise ShownError(_REF_READ_ERROR) from None
+
+
+@mcp.tool()
+def refs(project: str, limit: int = 200, offset: int = 0) -> list:
+    """列出已發單號且可讀的原件，按單號排序，每頁最多 200 筆。
+    memory_get 可用 專案#短碼 或 專案~短碼 查全文。修改、回覆和結案仍須用完整 id。
+    尚未發號的舊資料請用 memory_list 或原編號查。"""
+    name = _proj(project)
+    if _refs is None:
+        raise ShownError(_REF_BUSY)
+    try:
+        bindings = _refs.project(name)
+        if not bindings:
+            return []
+        current = {m["id"]: m for m in _list_all_fetch() if isinstance(m, dict) and m.get("id")}
+        copies = _ref_copies({b.mid: b for b in bindings if b.kind == "message" and b.mid not in current})
+        rows = []
+        for b in bindings:
+            row = current.get(b.mid, copies.get(b.mid))
+            if _ref_visible(b, row, b.mid in copies, current_agent.get()):
+                rows.append({"id": b.mid, "project": name, "type": b.kind, "ref": b.label,
+                             "board_url": b.fields()["board_url"]})
+        start = max(0, offset)
+        return rows[start:start + max(1, min(200, limit))]
+    except Exception:
+        raise ShownError(_REF_READ_ERROR) from None
+
+
+def _with_refcodes(read_ids):
+    """舊編號仍共用原批次讀取器，只有含新單號時才依原位置插回結果。"""
+    @functools.wraps(read_ids)
+    def read(ids):
+        raw = [v for v in re.split(r"[\s,，、]+", (ids or "").strip()) if v]
+        if not any(project_refs.parse(v) for v in raw):
+            return read_ids(ids)
+        if len(raw) > 10:
+            raise ValueError("一次最多 10 個")
+        keys = {v.lower() if v.isascii() else v: project_refs.parse(v) for v in raw}
+        legacy = [k for k, parts in keys.items() if not parts and re.fullmatch(r"[0-9a-f]{8}[0-9a-f-]{0,28}", k)]
+        rows = {}
+        if legacy:
+            try:
+                rows = dict(zip(legacy, read_ids(",".join(legacy)), strict=True))
+            except Exception:
+                # 即使原編號區暫時不可用，已發單號仍可獨立點讀。
+                rows = {k: {"id": k, "error": _REF_READ_ERROR} for k in legacy}
+        for key, parts in keys.items():
+            if parts is None:
+                rows.setdefault(key, {"id": key, "error": "記憶編號格式不對"})
+                continue
+            try:
+                rows[key] = _resolve_ref(parts) or {"id": key, "error": _REF_MISSING}
+            except ShownError as exc:
+                if len(keys) == 1:
+                    raise
+                rows[key] = {"id": key, "error": str(exc)}
+        return [rows[k] for k in keys]
+    return read
+
+
+
+def _ref_page(project, code):
+    headers = {"Cache-Control": "no-store"}
+    parts = project_refs.parse(project + "#" + code)
+    try:
+        row = _resolve_ref(parts, viewer="user") if parts else None
+    except ShownError as exc:
+        return PlainTextResponse(str(exc), status_code=503, headers=headers)
+    if not row:
+        return PlainTextResponse(_REF_MISSING, status_code=404, headers=headers)
+    title = html.escape(row["resolved_ref"])
+    body = html.escape(row["text"] or "")
+    return HTMLResponse(f'<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
+                        f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+                        f'<title>{title}</title><main style="max-width:48em;margin:auto;overflow-wrap:anywhere">'
+                        f'<h1>{title}</h1><code>{html.escape(row["id"])}</code>'
+                        f'<p style="white-space:pre-wrap">{body}</p></main></html>', headers=headers)
+
+
 def _brief(m: dict, terms: list) -> dict:
     """精簡版一則：date 是留言的寄出日、其他類型的最後修改日；chars 是全文字數。"""
     md = m.get("metadata") or {}
     ts = m.get("created_at") if md.get("type") == "message" else (m.get("updated_at") or m.get("created_at"))
     return {"id": m.get("id"), "type": md.get("type"), "project": md.get("project"), "agent": m.get("agent_id"),
-            "date": str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or "")}
+            "date": str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or ""),
+            **_ref_fields(m)}
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
@@ -4289,6 +4492,19 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         uids = [OPS_UID]
     else:  # 預設只搜原則記憶層，答案不會被大量留言擠掉
         uids = [USER_ID, OPS_UID] if messages else [USER_ID]
+    parts = project_refs.parse(q)
+    if parts and _refs is not None:
+        try:
+            exact = _resolve_ref(parts)
+        except ShownError:  # 單號索引忙或原件暫時讀不到：照一般搜尋，不讓整個搜尋失敗
+            exact = None
+        if exact:
+            layer = MSG_ARCHIVE_UID if "archived" in exact else _uid_for(exact["type"])
+            if (layer not in uids or
+                    any(exact.get("agent" if k == "agent_id" else k) != v for k, v in filters.items())):
+                return []
+            return [{**exact, "score": 1.0}]
+        # issue#123456 也可能只是一般搜尋詞。沒命中或無權讀時沿用原搜尋及其篩選。
     pool = []
     with _diag.stage("recall_ms"):
         for uid in uids:
@@ -4458,6 +4674,7 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
+@_with_refcodes
 def memory_get(ids: str) -> list:
     """讀記憶全文（含 version）。ids 可填完整 UUID 或前 8 碼以上，用逗號隔開，一次最多輸入 10 個。
     相同編號不分大小寫，只回第一次。多筆依序回傳，請逐筆看有沒有 error，找不到或讀取失敗不影響其他編號。
@@ -5264,7 +5481,7 @@ def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
             "to": md.get("to", "?"), "who": _who(md.get("from")),
             "created": m.get("created_at"), "tw": _tw(m.get("created_at")), "day": _day(m.get("created_at")),
             "subject": _rich(md.get("subject") or ""), "body": _rich(md.get("body") or ""),
-            "ref": md.get("ref") or "", "project": md.get("project") or "general",
+            "ref": md.get("ref") or "", "project": md.get("project") or "general", **_ref_fields(m),
             "needs_action": md.get("needs_action") == "yes", "readers": _readers(m), "attachments": _atts(m),
             "reply": reply, "votes": _votes(m), "opinion": _opinions(m, items, active),
             "closed": _closed(m), "todo": _is_todo(m), "waiting_on": _waits(m)[0],
@@ -7957,6 +8174,12 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path in ("/board", "/board/legacy"):
             return await HTMLResponse(_login_page(), status_code=200, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await Response("需要登入", status_code=401)(scope, receive, send)
+    if request.method == "GET" and path.startswith("/board/r/"):
+        match = re.fullmatch(r"/board/r/([^/]+)/([^/]+)", path)
+        if not match:
+            return await PlainTextResponse(_REF_MISSING, status_code=404)(scope, receive, send)
+        page = await run_in_threadpool(_ref_page, *match.groups())
+        return await page(scope, receive, send)
     if request.method == "POST" and not hasattr(request, "_body"):  # 已驗證才照正常上限讀本文
         try:
             await _read_body_limited(request, UPLOAD_MAX + 65536 if path == "/board/upload" else BOARD_BODY_MAX)
@@ -8896,6 +9119,7 @@ if __name__ == "__main__":
     import uvicorn
 
     STORE.start()  # pg：等資料庫、建表；mem0：不用做事
+    _start_refs()
     if MSG_ARCHIVE_ON:
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
     if ESCALATE_ON:

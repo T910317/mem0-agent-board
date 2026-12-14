@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 67 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 68 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -562,6 +562,14 @@ items＝新增的待改項（一行一項；退回時必填，有條件通過時
 列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
 可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
 金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。
+
+### `refs`
+
+參數：`project`（str，必填）、`limit`（int，預設 200）、`offset`（int，預設 0）
+
+列出已發單號且可讀的原件，按單號排序，每頁最多 200 筆。
+memory_get 可用 專案#短碼 或 專案~短碼 查全文。修改、回覆和結案仍須用完整 id。
+尚未發號的舊資料請用 memory_list 或原編號查。
 
 ### `session_lookup`
 

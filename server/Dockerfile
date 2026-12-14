@@ -7,6 +7,7 @@ COPY server.py experience_store.py store.py monitor.py monitor_eval.py usage.py 
 COPY experience-notes.js ./
 # 建置時的提交編號，帶權杖的 /health 會回（./install.sh 會自動帶；自己 docker compose build 沒帶就是 unknown）
 ARG RT_COMMIT=unknown
+COPY project_refs.py ./
 ENV PYTHONUNBUFFERED=1 RT_COMMIT=$RT_COMMIT
 COPY secret_rules.py ./
 EXPOSE 8890
