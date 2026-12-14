@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.28.0"><meta name="memory-revision" content="10"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.29.0"><meta name="memory-revision" content="11"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* X02 預設深色：rt.theme 是四頁共用的深色／淺色；記憶頁選「跟著系統」另記 rt.theme.mem=system；都沒選過就是深色 */try{var t=localStorage.getItem("rt.theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;else if(localStorage.getItem("rt.theme.mem")!=="system")document.documentElement.dataset.theme="dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <title>圓桌記憶｜預覽</title><style>
 :root{color-scheme:light dark;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c}
@@ -870,6 +870,8 @@ const TYPE_NAME={note:'筆記',decision:'決策',status:'進度',claim:'進行�
 const LABELS={memory:{do:'照做',skip:'不要',change:'改成…'},chatgpt:{do:'寫進經歷區',skip:'不要',change:'改成…'}};
 const TOKEN_RE=/\b[0-9a-f]{8}\b/g;
 let impOk=true,has={},list=[],rid='',review=null,state={},refs={},names={},dry=false,curTab=null,mentions={},drafts={},busy=false,loaded=false,toastTimer=null,feetNow={};
+let snapshot=null,needsReload=false;
+const reviewDrafts=new Map();
 
 // ---- 代號膠囊與說明卡 ----
 function refName(tok){const r=refs[tok];if(!r)return '';if(r.name)return r.name;const t=String(r.text||'').replace(/^\[[^\]]*\]\s*/,'').replace(/\s+/g,' ').trim();return t.length>28?t.slice(0,28)+'…':t}
@@ -958,6 +960,7 @@ const n=openTotal(),b=Q('#rvN');if(b)b.textContent=n?String(n):'';rvOl()}
 function rvOl(msg){const box=Q('#olRv');if(!box)return;if(!review||msg){box.innerHTML='<button type="button" class="olb" disabled><span>'+esc(msg||'讀取中')+'</span><b>'+(msg?'':'…')+'</b></button>';return}
 box.innerHTML=review.tabs.map(t=>{const on=t.key===curTab,n=tabCount(t);return '<button type="button" class="olb'+(on?' on':'')+'" data-tab="'+esc(t.key)+'" aria-pressed="'+on+'" title="'+esc(t.label)+'：'+n+' 件"><span>'+esc(t.label)+'</span><b>'+n+'</b></button>'}).join('')}
 function renderPanel(){const tab=review.tabs.find(t=>t.key===curTab)||review.tabs[0];let h='';
+if(!tab){Q('#rvPanel').innerHTML='<p class="empty">這裡沒有東西。</p>';return}
 const intro=Array.isArray(tab.intro)?tab.intro:(tab.intro?[tab.intro]:[]);
 if(intro.length)h+='<div class="intro">'+intro.map(p=>'<p>'+esc(p)+'</p>').join('')+'</div>';
 const waitCards=[],doneRows=[];// 上面只留還沒選的；等別人回覆的在下面；做完的收到最下面
@@ -967,11 +970,12 @@ return rest.length?groupHtml(tab,g,i,rest):''}).join('');
 h+=body||((waitCards.length||doneRows.length)?'<p class="empty">這一頁的都處理好了。</p>':'<p class="empty">這裡沒有東西。</p>');
 if(waitCards.length)h+='<section class="group" id="rvWait"><details class="gwrap" open><summary><h3>等別人回覆</h3><span class="tag amber">⚑ '+waitCards.length+' 項</span><span class="sub">對方回了會顯示在卡片上</span></summary>'+waitCards.join('')+'</details></section>';
 if(doneRows.length)h+='<section class="group" id="rvDone"><details class="gwrap"><summary><h3>已完成</h3><span class="sub">'+doneRows.length+' 項，點開看結果</span></summary>'+doneRows.join('')+'</details></section>';
-Q('#rvPanel').innerHTML=h}
+Q('#rvPanel').innerHTML=h;syncReviewControls()}
 function renderHead(){Q('#rvTitle').textContent=review.title||'記憶審核';
 const sel=Q('#rvPick');sel.hidden=list.length<2;sel.innerHTML=list.map(r=>'<option value="'+esc(r.id)+'"'+(r.id===rid?' selected':'')+'>'+esc(r.title)+(r.open?'（'+r.open+' 項沒選）':'')+'</option>').join('');
 let h='';if(dry)h+='<div class="banner test">這是測試清單：按了會照常打勾、沉下去，但不會改記憶，也不會發留言。</div>';
-h+='<div class="banner help">每張選照做／不要／改成…，<b>按了就做</b>，'+UNDO_SEC+' 秒內可復原。</div>';
+h+='<div class="banner help">每張選照做／不要／改成…，<b>按了就做</b>，'+UNDO_SEC+' 秒內可復原。'
+  +(snapshot.rev?'清單修訂版 <code>'+esc(snapshot.rev.slice(0,10))+'</code>':'舊版服務未提供清單修訂版。')+'</div>';
 Q('#rvBanner').innerHTML=h}
 function renderAll(){renderHead();renderTabs();renderPanel()}
 function showErr(msg){Q('#rvBanner').insertAdjacentHTML('afterbegin','<div class="banner err" role="alert">⚑ '+esc(msg)+'</div>')}
@@ -979,40 +983,124 @@ function showErr(msg){Q('#rvBanner').insertAdjacentHTML('afterbegin','<div class
 // ---- 讀資料 ----
 async function getJson(u){const r=await fetch(u,{cache:'no-store',headers:{Accept:'application/json'}});const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);return j}
 async function loadList(){list=await getJson(API+'list');const n=list.reduce((a,r)=>a+(r.id===(rid||(list.find(x=>!x.dry_run)||list[0]||{}).id)?r.open:0),0),b=Q('#rvN');if(b)b.textContent=n?String(n):''}
-async function load(id){await loadList();if(!list.length){Q('#rvTitle').textContent='記憶審核';Q('#rvTabs').innerHTML='';Q('#rvBanner').innerHTML='';Q('#rvPanel').innerHTML='<p class="empty">沒有要審核的清單</p>';rvOl('沒有要審核的清單');return}
-const want=id||rid||new URLSearchParams(location.search).get('rv')||store.get('memreview:id');rid=list.some(r=>r.id===want)?want:(list.find(r=>!r.dry_run)||list[0]).id;store.set('memreview:id',rid);
-const j=await getJson(API+encodeURIComponent(rid));review=j.data;state=j.state||{};refs=(j.refs&&j.refs.refs)||{};names=j.names||{};dry=!!j.dry_run;feetNow=j.feet||{};impOk=j.import_target==='experience';
-const wantTab=store.get('memreview:tab');curTab=review.tabs.some(t=>t.key===curTab)?curTab:(review.tabs.some(t=>t.key===wantTab)?wantTab:review.tabs[0].key);
+async function load(id,expected){
+await loadList();
+if(id&&!list.some(r=>r.id===id))throw new Error('找不到原本的審核清單');
+if(!list.length){Q('#rvTitle').textContent='記憶審核';Q('#rvTabs').innerHTML='';Q('#rvBanner').innerHTML='';Q('#rvPanel').innerHTML='<p class="empty">沒有要審核的清單</p>';rvOl('沒有要審核的清單');return}
+const want=id||rid||new URLSearchParams(location.search).get('rv')||store.get('memreview:id');
+const target=list.some(r=>r.id===want)?want:(list.find(r=>!r.dry_run)||list[0]).id;
+const j=await getJson(API+encodeURIComponent(target));
+if(!j.data||!Array.isArray(j.data.tabs)||(j.rev!==undefined&&typeof j.rev!=='string'))throw new Error('讀不到審核清單');
+if(expected&&expected.rev!==j.rev)throw new Error('處理後清單又有更新');
+// 讀成功才一起切換內容、清單編號和修訂版。舊草稿留在原本的清單及版本。
+const key=JSON.stringify([target,j.rev]);
+if(!reviewDrafts.has(key))reviewDrafts.set(key,Object.create(null));
+drafts=reviewDrafts.get(key);
+if(rid!==target)curTab=null;
+rid=target;store.set('memreview:id',rid);snapshot={id:rid,rev:j.rev};needsReload=false;
+review=j.data;state=j.state||{};refs=(j.refs&&j.refs.refs)||{};names=j.names||{};dry=!!j.dry_run;feetNow=j.feet||{};impOk=j.import_target==='experience';
+const wantTab=store.get('memreview:tab');curTab=review.tabs.some(t=>t.key===curTab)?curTab:(review.tabs.some(t=>t.key===wantTab)?wantTab:review.tabs[0]?.key);
 has={};for(const t of review.tabs)for(const g of t.groups||[])for(const it of g.items||[])if(it.exists)has[it.id]=it.exists;
 buildMentions();renderAll();loaded=true}
-async function refresh(){const y=window.scrollY;await load(rid);window.scrollTo(0,y)}
+async function selectReview(id){
+  if(busy){Q('#rvPick').value=rid;return}
+  const previous=snapshot;
+  setBusy(true);hideToast();closeDrawer();
+  try{await load(id)}
+  catch(e){
+    Q('#rvPick').value=rid;
+    if(!previous||snapshot!==previous){
+      Q('#rvPanel').innerHTML='<p class="empty">讀不到審核清單</p>';
+      rvOl('讀不到審核清單');requireReload('讀取失敗，請再試一次。');
+    }else showErr('讀不到審核清單：'+e.message);
+  }
+  finally{setBusy(false)}
+}
+function requireReload(msg){
+  needsReload=true;hideToast();
+  Q('#rvBanner').innerHTML='<div class="banner err" role="alert">'+esc(msg)
+    +' 請先複製未送出的文字，再核對新版。<button class="btn" type="button">重新讀取清單</button></div>';
+  const button=Q('#rvBanner button');
+  button.onclick=()=>selectReview(rid);button.focus();
+}
+async function refreshAfterWrite(ctx){
+  const y=window.scrollY;
+  try{await load(ctx.id,ctx);window.scrollTo(0,y);return true}
+  catch(e){requireReload('操作已送出，請勿重複送出。'+e.message);return false}
+}
 
 // ---- 按下去 ----
-async function post(verb,body){const r=await fetch(API+encodeURIComponent(rid)+'/'+verb,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)});
-const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);return j}
-function setBusy(on){busy=on;document.querySelectorAll('#rvPanel button[data-act],#rvPanel button[data-bulk]').forEach(b=>b.disabled=on)}
+async function post(ctx,verb,body){
+  const r=await fetch(API+encodeURIComponent(ctx.id)+'/'+verb,{method:'POST',
+    headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({...body,rev:ctx.rev})});
+  const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));
+  if(!r.ok||j.error)throw Object.assign(new Error(j.error||r.status),{code:j.code});
+  return j;
+}
+function syncReviewControls(){
+  Q('#rvPick').disabled=busy;
+  document.querySelectorAll('#rvPanel button[data-act],#rvPanel button[data-bulk]').forEach(b=>b.disabled=busy||needsReload);
+  document.querySelectorAll('#rvPanel textarea.chg').forEach(t=>t.readOnly=busy||needsReload);
+}
+function setBusy(on){busy=on;syncReviewControls()}
+function actionError(e,prefix){
+  if(e.code==='review_revision_conflict')requireReload(prefix+e.message);
+  else showErr(prefix+e.message);
+}
 const toExp=choice=>curTab==='chatgpt'&&choice!=='skip';// 寫進經歷區：刪不掉，送出前先給幾秒取消
 function pend(text,go){let left=UNDO_SEC;const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;b.hidden=false;b.textContent='取消（'+left+'）';
 b.onclick=()=>{clearInterval(toastTimer);t.hidden=true;setBusy(false);toast('取消了，沒有寫進去',null)};
 toastTimer=setInterval(()=>{left--;if(left<=0){clearInterval(toastTimer);t.hidden=true;go()}else b.textContent='取消（'+left+'）'},1000)}
-async function doAct(id,choice,text){try{const j=await post('act',{item:id,choice,text:text||''});delete drafts[id];await refresh();toast(j.note||'已處理',toExp(choice)?null:[{item:id,token:j.undo_token}])}
-catch(e){setBusy(false);showErr('沒做成：'+e.message)}finally{busy=false}}
-async function act(id,choice,text){if(busy)return;setBusy(true);
-if(toExp(choice)){pend((choice==='change'?'5 秒後照你寫的字':'5 秒後')+'寫進經歷區；寫進去就刪不掉，要反悔現在按取消',()=>doAct(id,choice,text));return}
-doAct(id,choice,text)}
-async function bulk(gi,choice){if(busy)return;const tab=review.tabs.find(t=>t.key===curTab),g=tab.groups[gi],todo=(g.items||[]).filter(it=>!sOf(it.id)&&!it.exists);if(!todo.length)return;
-setBusy(true);const exp=toExp(choice),run=async()=>{const tokens=[];let err='';
-for(const it of todo){try{const j=await post('act',{item:it.id,choice,text:''});tokens.push({item:it.id,token:j.undo_token})}catch(e){err=e.message;break}}
-await refresh();if(err)showErr('做到一半停下來了：'+err);busy=false;if(tokens.length)toast((exp?'已寫進經歷區 ':'已標「不要」 ')+tokens.length+' 條',exp?null:tokens)};
-if(exp){pend('5 秒後把這 '+todo.length+' 條寫進經歷區；寫進去就刪不掉，要反悔現在按取消',run);return}
-run()}
-async function undo(tokens){hideToast();if(busy)return;setBusy(true);let err='';
-for(const t of tokens.slice().reverse()){try{await post('undo',t)}catch(e){err=e.message}}
-await refresh();busy=false;if(err)showErr('復原沒有全部成功：'+err);else toast('已復原',null)}
+function act(id,choice,text){submitChoices([id],choice,text,false)}
+function bulk(gi,choice){
+  const group=review.tabs.find(t=>t.key===curTab).groups[gi];
+  const ids=(group.items||[]).filter(it=>!sOf(it.id)&&!it.exists).map(it=>it.id);
+  submitChoices(ids,choice,'',true);
+}
+function submitChoices(ids,choice,text,group){
+  if(busy||needsReload||!ids.length)return;
+  const ctx=snapshot,exp=toExp(choice);
+  setBusy(true);
+  // 延遲送出、整批操作和復原都綁定按下當時的版本，絕不拿新版自動重試。
+  async function run(){
+    const tokens=[];
+    let result;
+    try{
+      for(const item of ids){
+        result=await post(ctx,'act',{item,choice,text});
+        tokens.push({item,token:result.undo_token});
+        delete drafts[item];
+      }
+      if(!await refreshAfterWrite(ctx))return;
+      const note=group?(exp?'已寫進經歷區 ':'已標「不要」 ')+tokens.length+' 條':result.note||'已處理';
+      toast(note,exp?null:()=>undo(ctx,tokens));
+    }catch(e){
+      if(tokens.length&&e.code!=='review_revision_conflict'&&await refreshAfterWrite(ctx)&&!exp){
+        toast('已處理 '+tokens.length+' 條',()=>undo(ctx,tokens));
+      }
+      actionError(e,group?'這批已完成 '+tokens.length+' 條，其餘停止。':'');
+    }finally{setBusy(false)}
+  }
+  if(exp){
+    const label=group?'把這 '+ids.length+' 條':choice==='change'?'照你寫的字':'';
+    pend('5 秒後'+label+'寫進經歷區；寫進去就刪不掉，要反悔現在按取消',run);
+  }else run();
+}
+async function undo(ctx,tokens){
+  if(busy||needsReload||ctx.id!==rid)return;
+  hideToast();setBusy(true);
+  try{
+    for(const t of tokens.slice().reverse())await post(ctx,'undo',t);
+    if(await refreshAfterWrite(ctx))toast('已復原',null);
+  }catch(e){
+    if(e.code!=='review_revision_conflict')await refreshAfterWrite(ctx);
+    actionError(e,'復原沒有全部成功：');
+  }finally{setBusy(false)}
+}
 function hideToast(){clearInterval(toastTimer);Q('#rvToast').hidden=true}
-function toast(text,tokens){const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
-if(!tokens){b.hidden=true;toastTimer=setInterval(hideToast,2500);return}
-let left=UNDO_SEC;b.hidden=false;b.textContent='復原（'+left+'）';b.onclick=typeof tokens==='function'?tokens:()=>undo(tokens);
+function toast(text,onUndo){const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
+if(!onUndo){b.hidden=true;toastTimer=setInterval(hideToast,2500);return}
+let left=UNDO_SEC;b.hidden=false;b.textContent='復原（'+left+'）';b.onclick=onUndo;
 toastTimer=setInterval(()=>{left--;if(left<=0)hideToast();else b.textContent='復原（'+left+'）'},1000)}
 
 // ---- 說明卡 ----
@@ -1047,14 +1135,14 @@ else if(b.dataset.act==='change'){const tx=String(drafts[id]||'').trim();if(!tx)
 Q('#rvPanel').addEventListener('input',e=>{const t=e.target;if(t.classList.contains('chg'))drafts[t.dataset.id]=t.value});
 Q('#olRv').addEventListener('click',e=>{const b=e.target.closest('.olb[data-tab]');if(!b)return;curTab=b.dataset.tab;store.set('memreview:tab',curTab);renderTabs();renderPanel();Q('#rv').scrollIntoView()});
 Q('#rvTabs').addEventListener('click',e=>{const b=e.target.closest('.tab');if(!b)return;curTab=b.dataset.tab;store.set('memreview:tab',curTab);renderTabs();renderPanel();Q('#rv').scrollIntoView()});
-Q('#rvPick').onchange=e=>{rid=e.target.value;curTab=null;load(rid).catch(err=>showErr(err.message))};
+Q('#rvPick').onchange=e=>selectReview(e.target.value);
 
 // ---- 全部記憶／審核 切換（網址 #review 直接打開審核）----
 function view(v){const rv=v==='review',ex=v==='experience';Q('#allView').hidden=rv||ex;Q('#rv').hidden=!rv;Q('#ex').hidden=!ex;
 document.body.classList.toggle('rv-mode',rv);document.body.classList.toggle('ex-mode',ex);
 document.querySelectorAll('.views button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===v)));
 const want=rv?'#review':ex?'#experience':'';if(location.hash!==want)history.replaceState(null,'',want||location.pathname);
-if(rv&&!loaded)load().catch(e=>{Q('#rvPanel').innerHTML='<p class="empty">讀不到審核清單：'+esc(e.message)+'</p>';rvOl('讀不到審核清單')});if(ex)exLoad()}
+if(rv&&!loaded)selectReview();if(ex)exLoad()}
 const hashView=()=>location.hash==='#review'?'review':location.hash==='#experience'?'experience':'all';
 document.querySelectorAll('.views button').forEach(b=>b.onclick=()=>view(b.dataset.view));
 window.addEventListener('hashchange',()=>view(hashView()));
