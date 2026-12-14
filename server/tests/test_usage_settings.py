@@ -43,7 +43,7 @@ _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
                    "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16, "MSG_ARCHIVE": "0", "MONITOR_DIR": TMP, "MONITOR_ON": "0"})
 
 spec = importlib.util.spec_from_file_location("srv", os.path.join(SRC, "server.py"))

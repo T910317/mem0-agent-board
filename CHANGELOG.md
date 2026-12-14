@@ -4,6 +4,10 @@
 
 ## 下一版（未發布）
 
+**人格備份改成「誰能改哪個人格」（不相容）**
+- 新設定 `PERSONA_OWNERS=writer-a:alpha;writer-b:beta`，配合 `PERSONA_NAMES` 指定每個身分能更新哪幾個人格；`default` 一律唯讀。設定寫錯就整份不採用（全部停寫），不會只吃一半。
+- **升級注意**：舊的 `PERSONA_WRITERS` 只說誰能寫、沒說能寫哪個，升級後只留舊設定會停用人格寫入，伺服器日誌會提示。照 `docs/persona-upgrade.md` 改成 `PERSONA_OWNERS` 即可，讀取不受影響。
+
 **伺服器映像的套件版本全部固定**
 - 新增 `server/constraints.txt`，固定 31 個直接與間接相依套件的版本；建映像時照它裝，裝完跑 `pip check`。今天和半年後建出來的映像會裝同一批套件。要升級套件請一起更新這份檔案。
 
