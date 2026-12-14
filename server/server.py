@@ -710,7 +710,7 @@ def _priority(md: dict) -> int:
     return int(v) if v in ("1", "2", "3", "4", "5") else 0
 
 
-def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) -> dict:
+def _write_readback(memory_id: str, text: str | None, metadata: dict, agent_id=None) -> dict:
     """按完整 ID 直接讀儲存層；結果未知時不重寫、不猜 ID、不帶出他筆內容。"""
     out = {"verified": False, "id": memory_id or None,
            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
@@ -724,6 +724,8 @@ def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) ->
         return dict(out, reason="not_found", retry_write=False)
     if not isinstance(row, dict) or not isinstance(row.get("metadata"), dict):
         return dict(out, reason="invalid_record", retry_write=False)
+    if text is None:
+        return dict(out, reason="original_unknown", retry_write=False)
     if (row.get("id") != memory_id or row.get("memory") != text
             or row.get("user_id") != _uid_for(metadata["type"])
             or any(row["metadata"].get(k) != v for k, v in metadata.items())
@@ -947,6 +949,24 @@ def claim_release(project: str, target: str, session: str = "") -> dict:
     return out
 
 
+def _replay_text(mid: str, tag: str, original: str, stamped: bool) -> str | None:
+    """操作指紋不含自動時間。只認同一筆的原始新增紀錄，改過又改回也不當作原版。"""
+    history = _review_history(mid) if mid else None
+    if not history or len(history) != 1 or history[0].get("event") != "ADD":
+        return None
+    text = history[0].get("new_memory")
+    if not isinstance(text, str):
+        return None
+    if stamped:
+        stamp = text[len(tag):len(tag) + 17]
+        try:
+            dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M ")
+        except ValueError:
+            return None
+        original = stamp + original
+    return text if text == tag + original else None
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_add(type: str, project: str, content: str, session: str = "", operation_id: str = "") -> dict:
     """新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
@@ -980,7 +1000,19 @@ def memory_add(type: str, project: str, content: str, session: str = "", operati
         _list_patch((row or {}).get("id"), uid=_uid_for(type))
         res = _added(row)
         if not created:
-            return {"by": me, "result": res, "week_count": None, "replayed": True}
+            mid = row.get("id")
+            text = _replay_text(mid, tag, original, body != original)
+            readback = _write_readback(mid, text, {**metadata, "updated_by": None, "revision": None}, me)
+            # add_once 可能回傳修改後的內容。只沿用同一 ID 的單號，不回傳未核對的原始回應。
+            item = {"id": mid, "event": "ADD"}
+            for r in _items(res):
+                if isinstance(r, dict) and mid and r.get("id") == mid and isinstance(r.get("ref"), str):
+                    item["ref"] = r["ref"]
+                    break
+            if readback["verified"]:
+                item["memory"] = text
+            return {"by": me, "result": {"results": [item]}, "readback": readback,
+                    "week_count": None, "replayed": True}
     else:
         res = _add(tag + body, metadata)
     mid = _first_id(res)
