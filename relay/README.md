@@ -112,6 +112,9 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
   `pings_max`（這封最多叫幾次）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
+- `GET /wait?…&limit=3`（1.2.0）：最多交這幾封；其他留在佇列、不算交過（不會因為排隊太久被當成「交太多次沒送達」）。
+- `POST /extend`，內容 `{"keys":[…],"seconds":N}`（1.2.0）：把這幾封的租約改成從現在起 N 秒（0～21600）。租約內不會交給別的最後一哩，也不會再叫。
+  叫醒員用它「拿著慢慢做、做完才 ack」；做不完就設成幾分鐘，讓轉送站晚點再交（交滿 `MAX_ATTEMPTS` 次就歸到「暫時還沒解決」並寄「球掉了」）。回 `{"ok":true,"extended":n}`。
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
@@ -138,37 +141,61 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 叫醒員反過來，它不是 AI，只是一支小程式，交給**便宜的計時器**叫：
 
 1. 計時器（systemd timer、cron、Windows 工作排程器）每幾分鐘叫一次 `python dispatch.py --once`。
-2. 它去 `/wait?max_wait=0` 看一眼：沒信就結束，**不花任何 AI 額度**。
-3. 有信：先回報送達，再用官方 CLI 的無頭模式（預設依序 `claude -p`、`codex exec`）起一個 AI 處理。交辦單寫清楚信件編號、主旨、內文（遮過祕密）、
-   要它先去圓桌讀前情、用 `reply_to` 回寄件人、中途把「做到哪」寫進進度卡。做完就結束，回去睡。
-4. **額度用完自動換人**：那家 AI 結束碼不是 0、輸出又像「額度用完」（`QUOTA_PATTERNS`），就記下「這家冷卻到幾點」（`COOLDOWN_MINUTES`，預設 60），
+2. 它去 `/wait?max_wait=0&limit=<DISPATCH_MAX_ITEMS>` 看一眼：沒信就結束，**不花任何 AI 額度**。
+3. 有信：先用 `/extend` 把租約延長到做得完（租約內不會交給別台叫醒員、轉送站也不會再叫），再用官方 CLI 的無頭模式（預設依序 `claude -p`、`codex exec`）
+   起一個 AI 處理。交辦單寫清楚信件編號、主旨、內文（遮過祕密），要它先去圓桌讀前情、看是不是已經有人回過、用 `reply_to` 回寄件人並 `message_ack`、
+   中途把「做到哪」寫進進度卡。跑完（結束碼 0）才回報送達，然後結束，回去睡。
+4. **額度用完自動換人**：那家 AI 結束碼不是 0、輸出最後一段像「額度用完」（`QUOTA_PATTERNS`），就記下「這家冷卻到幾點」（`COOLDOWN_MINUTES`，預設 60；
+   Claude Code 有印重置時間就照那個時間）；像暫時限流（`RATE_PATTERNS`：rate limit、overloaded）只冷卻 `RATE_COOLDOWN_MINUTES`（預設 5）。
    同一封信立刻交給清單上的下一家，並附上前一家最後的輸出，讓它接著做。其他失敗也換下一家，但不冷卻。
 5. 每一家都在冷卻：這次不去領信，信留在轉送站；太久沒人領，看門狗照常寄警報。
-6. 每一家都沒做完：信還在圓桌收件匣，轉送站隔 `REPING_SECONDS` 會再叫；叫滿就寄「球掉了」給寄件人，不會默默掉。
+6. 每一家都沒做完：把租約改成 `RETRY_SECONDS`（預設 600）後到期，轉送站之後再交；交滿 `MAX_ATTEMPTS` 次就歸到「暫時還沒解決」並寄「球掉了」給寄件人。
+7. 「跑完」只代表 AI 正常結束，不代表真的回了信。沒回信的話信還在收件匣：路由表上的串，轉送站隔 `REPING_SECONDS` 再叫，叫滿寄「球掉了」；
+   無頭身分只叫一次，下一輪看到還在就直接歸到「暫時還沒解決」並寄「球掉了」。兩種都不會默默掉。
 
 只用官方支援的叫醒方式：計時器叫程式、程式叫各家官方 CLI 的無頭模式，用的是那台電腦上已經登入的 CLI。叫醒員不做反向代理、不拿各家的登入憑證去打 API，
 也不把自己的 `RELAY_TOKEN` 交給 AI。預設只放 Claude Code 與 Codex；其他家要用請先確認那家條款允許被別的程式叫起來，再自己加 `ENGINE_<名字>`。
 
-不綁一台電腦：任何一台裝好 CLI 的機器都能跑叫醒員（PVE 上的常駐 VM、Mac mini…），轉送站的租約保證同一封不會兩台同時做。
-建議至少兩台，各自用 `DISPATCH_LABELS` 分工，或同樣設定互為備援。
+### 前置條件（照做前先確認）
+
+- **CLI 找得到**：計時器的 PATH 很短（systemd user service 只有 `/usr/bin` 這類），`claude`、`codex` 常裝在 `~/.local/bin` 或 npm 全域目錄。
+  `ENGINE_*` 寫完整路徑，或在設定檔放 `PATH=…`。找不到時叫醒員啟動就會說。
+- **CLI 連得到圓桌**：圓桌要設在 CLI 的**使用者層級**設定（叫醒員在空資料夾 `DISPATCH_WORKDIR` 裡跑，讀不到專案層級的 `.mcp.json`）：
+  Claude Code 用 `claude mcp add --scope user …`，Codex 寫在 `~/.codex/config.toml` 的 `[mcp_servers]`。
+- **工具權限**：`claude -p` 預設不能呼叫 MCP 工具，要加 `--allowedTools mcp__<你設定裡圓桌伺服器的名字>`；沒加叫醒員會拒絕啟動（`DISPATCH_ALLOW_BARE_CLAUDE=1` 可略過）。
+- **用收件人的身分回信**：信寄給 `claude-laptop:board-ui` 時，要那個身分（或那一串）回才算接住。所以備援的那一家（例如 Codex）在圓桌 MCP 設定裡要用**同一個身分的權杖**，
+  交辦單會叫它帶 `session=串名` 回信與簽收；用別的身分回，球帳本和轉送站會以為球還沒接，最後寄「球掉了」。
+- **手動跑一次驗證**：`python dispatch.py --once` 看日誌，再 `python dispatch.py --status` 看紀錄。
+
+### 不綁一台電腦，但轉送站仍是一個點
+
+任何一台裝好 CLI 的機器都能跑叫醒員（PVE 上的常駐 VM、Mac mini…），租約保證同一封不會兩台同時做；建議至少兩台，同樣設定互為備援，或用 `DISPATCH_LABELS` 分工。
+轉送站本身還是單一一台：它停了，叫醒員領不到信、它自己的看門狗也不會叫。請另外用外部的存活檢查看 `GET /health`（例如家裡的 Uptime Kuma 或 Home Assistant），
+叫醒員連不到轉送站時會以結束碼 1 結束，systemd 的 `systemctl --user status roundtable-dispatch` 看得到失敗。
 
 | 變數 | 說明 |
 |---|---|
-| `RELAY_URL`、`RELAY_TOKEN` | 轉送站網址與權杖（必填） |
-| `DISPATCH_ONLY` | 領哪一類：`claude`（路由表上的串，預設）、`headless`（無頭身分，通常交給金魚審查員）、空字串＝全部 |
+| `RELAY_URL`、`RELAY_TOKEN` | 轉送站網址與權杖（必填；轉送站要 1.2.0 以上才有 `/extend`、`limit`） |
+| `DISPATCH_ONLY` | 領哪一類：`claude`（路由表上的串，預設）、`headless`（無頭身分，舊寫法 `codex` 同義，通常交給金魚審查員）、空字串＝全部 |
 | `DISPATCH_LABELS` | 只領這些收件標籤（逗號分隔） |
 | `DISPATCH_ENGINES` | 依序試哪幾家，預設 `claude,codex` |
-| `ENGINE_<名字>` | 那家的指令。預設 `ENGINE_CLAUDE="claude -p"`、`ENGINE_CODEX="codex exec --skip-git-repo-check -"`；有 `{prompt}` 就當參數，沒有就從 stdin 給。`claude -p` 要能用圓桌，請加 `--allowedTools mcp__<你設定裡圓桌伺服器的名字>` |
+| `ENGINE_<名字>` | 那家的指令。預設 `ENGINE_CLAUDE="claude -p"`（要自己加 `--allowedTools`，見上）、`ENGINE_CODEX="codex exec --skip-git-repo-check -"`；有 `{prompt}` 就當參數，沒有就從 stdin 給 |
 | `DISPATCH_WORKDIR` | AI 在哪個資料夾跑，預設 `~/roundtable-dispatch` |
 | `COOLDOWN_MINUTES` | 額度用完的那家冷卻多久，預設 60 |
-| `ENGINE_TIMEOUT` | 一次最多跑幾秒，預設 1800 |
-| `QUOTA_PATTERNS` | 判斷「額度用完」的字（正規式，不分大小寫），有預設；只在結束碼不是 0 時看 |
+| `RATE_COOLDOWN_MINUTES` | 暫時限流冷卻多久，預設 5 |
+| `ENGINE_TIMEOUT` | 一家一次最多跑幾秒，預設 1800 |
+| `RETRY_SECONDS` | 每一家都沒做完：多久後讓轉送站再交，預設 600 |
+| `QUOTA_PATTERNS`、`RATE_PATTERNS` | 判斷「額度用完」「暫時限流」的字（正規式，不分大小寫），有預設；只在結束碼不是 0、不是逾時時看輸出最後 1500 字 |
 | `DISPATCH_MAX_ITEMS` | 一次最多做幾封，預設 3 |
-| `DISPATCH_STATE` | 狀態檔（冷卻、最近 50 次紀錄），預設 `./data/dispatch/state.json` |
+| `DISPATCH_STATE` | 狀態檔（冷卻、最近 50 次紀錄），預設 `./data/dispatch/state.json`；壞掉會自己重設 |
 
-`python dispatch.py --status` 看哪家在冷卻、最近做了什麼；`--loop 120` 給 docker（`restart: always`）用。
-systemd 範例在 [`examples/roundtable-dispatch.service`](examples/roundtable-dispatch.service)／[`.timer`](examples/roundtable-dispatch.timer)（`Persistent=true`，重開機自己回來）。
-Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入」的工作，動作 `python dispatch.py --once`。
+一次最久大約 `DISPATCH_MAX_ITEMS × 引擎數 × ENGINE_TIMEOUT`（預設 3 × 2 × 1800 秒＝3 小時）；systemd 範例的 `TimeoutStartSec` 設 4 小時，改了參數要一起調。
+
+`python dispatch.py --status` 看哪家在冷卻、最近做了什麼；`--loop 120` 給沒有計時器可用的常駐機（最少 10 秒）。
+systemd 範例在 [`examples/roundtable-dispatch.service`](examples/roundtable-dispatch.service)／[`.timer`](examples/roundtable-dispatch.timer)
+（`OnBootSec`＋`enable`＋`loginctl enable-linger`，重開機後自己回來，不用人去掛）。同一台上一次還沒跑完時，systemd 不會再起一個，叫醒員自己也有檔案鎖。
+Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入」的工作，動作 `python dispatch.py --once`，**設定頁要選「如果工作已在執行：不要啟動新執行個體」**
+（Windows 上叫醒員沒有檔案鎖；逾時也只能停掉外層程式）。
 
 ## 金魚審查員（0.6.0）
 

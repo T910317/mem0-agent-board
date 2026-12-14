@@ -4,7 +4,8 @@
 叫醒員反過來：它本身不是 AI，只是一支小程式。便宜的計時器（systemd timer、cron、Windows 工作排程器、
 docker 的 restart）每隔幾分鐘叫它一次，它去轉送站看有沒有信：
   - 沒信：什麼都不做就結束（不花任何 AI 額度）。
-  - 有信：用官方的無頭模式（`claude -p`、`codex exec`）起一個 AI 處理這封信，處理完就結束，回去睡。
+  - 有信：延長轉送站的租約（做的時候不會交給別人），用官方的無頭模式（`claude -p`、`codex exec`）起一個 AI 處理，
+    跑完才回報送達，然後結束，回去睡。
   - 那家 AI 額度用完：記下「這家冷卻到幾點」，同一封信立刻交給清單上的下一家，並附上前一家做到哪（輸出尾巴）。
   - 全部都在冷卻：不去領信（信留在轉送站，額度回來再做；太久沒人領轉送站的看門狗會寄警報）。
 
@@ -13,22 +14,25 @@ docker 的 restart）每隔幾分鐘叫它一次，它去轉送站看有沒有�
 
 只用標準函式庫。用法：
   python dispatch.py --once        領一批、做完、結束（給計時器用；這是主要用法）
-  python dispatch.py --loop 120    每 120 秒做一次 --once（給 docker restart=always 用）
+  python dispatch.py --loop 120    每 120 秒做一次 --once（給沒有計時器的常駐機用；最少 10 秒）
   python dispatch.py --status      印出哪家在冷卻、最近幾次做了什麼，不連任何東西
 
 環境變數
   RELAY_URL         轉送站網址，例 http://relay:8891（必填）
   RELAY_TOKEN       跟轉送站同一把（必填；只用來連轉送站，不會交給 AI）
-  DISPATCH_ONLY     領哪一類信：claude（路由表上的串，預設）、headless（無頭身分；通常交給金魚審查員）、空字串＝全部
+  DISPATCH_ONLY     領哪一類信：claude（路由表上的串，預設）、headless（無頭身分；舊寫法 codex 同義，通常交給金魚審查員）、空字串＝全部
   DISPATCH_LABELS   只領這些收件標籤（逗號分隔），空＝不限
   DISPATCH_ENGINES  依序試哪幾家，預設 claude,codex
   ENGINE_<名字>     那家的指令，預設 ENGINE_CLAUDE="claude -p"、ENGINE_CODEX="codex exec --skip-git-repo-check -"；
                     指令裡有 {prompt} 就把交辦單當參數，沒有就從 stdin 給。要讓 claude -p 能用圓桌，
                     在這裡加 --allowedTools（例：claude -p --allowedTools mcp__圓桌伺服器名）
   DISPATCH_WORKDIR  AI 在哪個資料夾跑，預設 ~/roundtable-dispatch
-  COOLDOWN_MINUTES  額度用完的那家冷卻多久，預設 60
+  COOLDOWN_MINUTES  額度用完的那家冷卻多久，預設 60（Claude Code 有給重置時間就照那個時間）
+  RATE_COOLDOWN_MINUTES  暫時限流（rate limit、overloaded）冷卻多久，預設 5
+  RETRY_SECONDS     每一家都沒做完：過這麼久再讓轉送站交一次，預設 600
+  DISPATCH_ALLOW_BARE_CLAUDE  1 = 允許 claude -p 不給工具權限（預設會擋，因為叫不了圓桌）
   ENGINE_TIMEOUT    一次最多跑幾秒，預設 1800
-  QUOTA_PATTERNS    看到這些字（正規式、不分大小寫）又結束碼不是 0，就算「額度用完」，有預設
+  QUOTA_PATTERNS、RATE_PATTERNS  結束碼不是 0 時，輸出最後 1500 字看到這些字（正規式、不分大小寫）就算額度用完／暫時限流，有預設
   DISPATCH_MAX_ITEMS  一次最多做幾封，預設 3（其他留給下一次）
   DISPATCH_STATE    狀態檔（冷卻、最近紀錄），預設 ./data/dispatch/state.json
 """
@@ -38,6 +42,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -56,8 +61,12 @@ DEFAULT_ENGINES = {
     "claude": "claude -p",
     "codex": "codex exec --skip-git-repo-check -",
 }
-DEFAULT_QUOTA = (r"usage limit|rate[ _-]?limit|quota|limit reached|hit your limit|too many requests|\b429\b"
-                 r"|credit balance|out of credits|insufficient credits|resets? at|try again (?:at|in|later)")
+# 額度用完（要等幾小時）：冷卻 COOLDOWN_MINUTES，或照 CLI 給的重置時間
+DEFAULT_QUOTA = (r"usage limit|limit reached|hit your (?:usage )?limit|quota exceeded|exceeded your (?:current )?quota"
+                 r"|credit balance is too low|out of credits|insufficient credits")
+# 暫時限流（幾秒到幾分鐘就好）：只冷卻 RATE_COOLDOWN_MINUTES
+DEFAULT_RATE = r"rate[ _-]?limit(?:ed)?|too many requests|overloaded|\b529\b"
+RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")  # Claude Code：「Claude AI usage limit reached|<重置時間>」
 HISTORY_KEEP = 50
 TAIL = 1500  # 交給下一家的「前一家做到哪」最多幾字
 # 交給 AI 的環境變數不帶這些（叫醒員自己的權杖）
@@ -82,17 +91,26 @@ class Config:
                 self.engines[k[len("ENGINE_"):].lower()] = v.strip()
         self.workdir = Path(os.path.expanduser(env.get("DISPATCH_WORKDIR") or "~/roundtable-dispatch"))
         self.cooldown = float(env.get("COOLDOWN_MINUTES") or 60) * 60
+        self.rate_cooldown = float(env.get("RATE_COOLDOWN_MINUTES") or 5) * 60
         self.timeout = float(env.get("ENGINE_TIMEOUT") or 1800)
-        try:
-            self.quota = re.compile(env.get("QUOTA_PATTERNS") or DEFAULT_QUOTA, re.I)
-        except re.error:
-            self.quota = re.compile(DEFAULT_QUOTA, re.I)
+        self.retry = float(env.get("RETRY_SECONDS") or 600)  # 每一家都沒做完：過這麼久再讓轉送站交一次
+        self.pattern_errors = []
+        self.quota = self._re(env, "QUOTA_PATTERNS", DEFAULT_QUOTA)
+        self.rate = self._re(env, "RATE_PATTERNS", DEFAULT_RATE)
         self.max_items = max(1, int(env.get("DISPATCH_MAX_ITEMS") or 3))
+        self.allow_bare = env.get("DISPATCH_ALLOW_BARE_CLAUDE") == "1"
         self.state = Path(env.get("DISPATCH_STATE") or "./data/dispatch/state.json")
         G.add_secrets(self.relay_token)
 
+    def _re(self, env, key, default):
+        try:
+            return re.compile(env.get(key) or default, re.I)
+        except re.error:
+            self.pattern_errors.append(f"{key} 不是合法的正規式，改用預設")
+            return re.compile(default, re.I)
+
     def problems(self) -> list[str]:
-        out = []
+        out = list(self.pattern_errors)
         if not self.relay_url:
             out.append("沒設 RELAY_URL（轉送站網址）")
         if not self.relay_token:
@@ -104,22 +122,47 @@ class Config:
         missing = [e for e in self.order if e not in self.engines]
         if missing:
             out.append(f"這幾家沒有指令：{','.join(missing)}（設 ENGINE_{missing[0].upper()}）")
-        if self.cooldown < 60:
-            out.append("COOLDOWN_MINUTES 至少 1 分鐘")
+        if self.cooldown < 60 or self.rate_cooldown < 60:
+            out.append("COOLDOWN_MINUTES、RATE_COOLDOWN_MINUTES 至少 1 分鐘")
+        for e in self.order:
+            spec = self.engines.get(e) or ""
+            try:
+                argv = shlex.split(spec)
+            except ValueError:
+                out.append(f"ENGINE_{e.upper()} 的引號沒配好")
+                continue
+            if not argv:
+                continue
+            if not shutil.which(argv[0]):
+                out.append(f"找不到 {argv[0]}（{e}）：計時器的 PATH 通常很短，請把 ENGINE_{e.upper()} 寫成完整路徑，或在設定檔設 PATH")
+            if (os.path.basename(argv[0]).lower() in ("claude", "claude.exe", "claude.cmd") and not self.allow_bare
+                    and not any(a.startswith(("--allowedTools", "--allowed-tools", "--permission-mode",
+                                               "--dangerously-skip-permissions")) for a in argv)):
+                out.append("claude -p 沒給工具權限，無頭模式叫不了圓桌（會看起來跑完、其實沒回信）："
+                           "ENGINE_CLAUDE 加 --allowedTools mcp__<你的圓桌伺服器名>；確定不用就設 DISPATCH_ALLOW_BARE_CLAUDE=1")
         return out
 
 
 # ---------- 狀態：哪家在冷卻、最近做了什麼 ----------
 def load_state(path: Path) -> dict:
+    """讀狀態檔；檔案壞了、欄位型別不對就把那一欄重設，不讓叫醒員因為狀態檔停擺。"""
     try:
         st = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(st, dict):
-            st.setdefault("cooldown", {})
-            st.setdefault("history", [])
-            return st
     except (OSError, ValueError):
-        pass
-    return {"cooldown": {}, "history": []}
+        st = {}
+    if not isinstance(st, dict):
+        st = {}
+    cd = st.get("cooldown")
+    st["cooldown"] = {k: v for k, v in cd.items() if isinstance(v, dict)} if isinstance(cd, dict) else {}
+    st["history"] = [h for h in st.get("history") if isinstance(h, dict)] if isinstance(st.get("history"), list) else []
+    return st
+
+
+def _until(cd: dict) -> float:
+    try:
+        return float(cd.get("until") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def save_state(path: Path, st: dict) -> None:
@@ -134,8 +177,7 @@ def ready_engines(cfg: Config, st: dict, now: float) -> list[str]:
     """現在能用的引擎（照順序，跳過還在冷卻的）。"""
     out = []
     for e in cfg.order:
-        cd = (st.get("cooldown") or {}).get(e) or {}
-        if float(cd.get("until") or 0) > now:
+        if _until((st.get("cooldown") or {}).get(e) or {}) > now:
             continue
         out.append(e)
     return out
@@ -143,7 +185,7 @@ def ready_engines(cfg: Config, st: dict, now: float) -> list[str]:
 
 # ---------- 交辦單（給 AI 看的，大象金魚：信裡沒寫的它都不知道，要它自己去圓桌讀） ----------
 def handoff(it: dict, tried: list[dict]) -> str:
-    who_ = it.get("session") or it.get("label") or ""
+    who_ = it.get("label") or ""  # 路由表上的串＝串名；無頭身分＝身分名（session 欄是對話串編號，不是串名）
     lines = [
         "你是被叫醒員臨時叫起來處理一封圓桌信的 AI。你之前沒有任何上下文，所有前情都在圓桌（Lh317 MCP）裡。",
         f"你代替的收件串／身分：{who_}（收件標籤 {it.get('label', '')}）",
@@ -167,13 +209,17 @@ def handoff(it: dict, tried: list[dict]) -> str:
             lines.append(f"--- {t['engine']}（{t['why']}）---")
             lines.append(G.redact(t.get("tail") or "（沒有輸出）"))
         lines.append("")
+    mid = str(it.get("id", ""))
+    proj = str(it.get("project") or "")
+    sess = ', session="%s"' % who_ if who_ and not it.get("is_codex") else ""
+    projs = ', projects="%s"' % proj if proj else ""
     lines += [
         "做法：",
-        f"1. 先看圓桌：inbox(session=\"{who_}\"{', projects=\"' + it['project'] + '\"' if it.get('project') else ''})、"
-        + (f"project_status(\"{it['project']}\")" if it.get("project") else "相關專案的進度卡")
-        + "，了解做到哪。",
+        "1. 先看圓桌：inbox(include_read=true%s%s)、%s，了解做到哪；也看這封信是不是已經有人回過（回過就只補充，不要重做、不要重寄）。"
+        % (sess, projs, 'project_status("%s")' % proj if proj else "相關專案的進度卡"),
         "2. 做信裡要你做的事；做不了就說明為什麼、卡在誰。",
-        f"3. 用 message_send(reply_to=\"{it.get('id', '')}\") 回覆寄件人，寫清楚做了什麼、證據在哪。",
+        '3. 用 message_send(reply_to="%s"%s) 回覆寄件人，寫清楚做了什麼、證據在哪；再 message_ack(message_id="%s"%s)。'
+        "沒回信就算你做完了，轉送站還是會當成沒人接。" % (mid, sess, mid, sess),
         "4. 中途如果可能做不完（額度、時間），先把「做到哪、下一步」寫進進度卡（project_set_status），下一家 AI 才接得下去。",
         "5. 合併、發版、刪除、對外寄信、動金鑰這類不能回頭的事，不要自己做，寄給 user 請他決定。",
     ]
@@ -213,7 +259,7 @@ class Dispatcher:
             return json.loads(r.read() or b"{}")
 
     def wait_url(self) -> str:
-        q = {"max_wait": "0"}  # 不長輪詢：看一眼就走，有信才花錢
+        q = {"max_wait": "0", "limit": str(self.cfg.max_items)}  # 不長輪詢：看一眼就走，有信才花錢；只拿要做的幾封
         if self.cfg.only:
             q["only"] = self.cfg.only
         if self.cfg.labels:
@@ -237,22 +283,41 @@ class Dispatcher:
         try:
             out, _ = proc.communicate(input=prompt if use_stdin else None, timeout=self.cfg.timeout)
         except subprocess.TimeoutExpired:
-            try:
+            try:  # 整個程序群組一起殺（Windows 沒有 killpg，只能殺外層）
                 os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
+            except (OSError, AttributeError):
                 proc.kill()
-            out, _ = proc.communicate()
+            try:
+                out, _ = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                out = ""
             return 124, (out or "") + f"\n（超過 {self.cfg.timeout:g} 秒，已停掉）"
         return proc.returncode, out or ""
 
     def classify(self, code: int, out: str) -> str:
-        """ok／quota（額度用完，換下一家並冷卻這家）／fail（其他失敗，換下一家但不冷卻）。
-        結束碼是 0 就算做完，不看內容（AI 做的事可能正好跟額度有關，不能拿字眼誤判）。"""
+        """ok／quota（額度用完，冷卻久）／rate（暫時限流，冷卻幾分鐘）／fail（其他失敗，不冷卻）；都會換下一家。
+        結束碼是 0 就算跑完，不看內容（AI 做的事可能正好跟額度有關，不能拿字眼誤判）；逾時（124、127 起不來）不看字眼。
+        只看輸出最後 1500 字：CLI 的錯誤訊息在最後，前面是 AI 自己的工作內容。"""
         if code == 0:
             return "ok"
-        if self.cfg.quota.search(out[-4000:]):
+        if code in (124, 127):
+            return "fail"
+        tail = out[-1500:]
+        if self.cfg.quota.search(tail):
             return "quota"
+        if self.cfg.rate.search(tail):
+            return "rate"
         return "fail"
+
+    def cool_until(self, kind: str, out: str, now: float) -> float:
+        if kind == "rate":
+            return now + self.cfg.rate_cooldown
+        m = RESET_EPOCH.search(out[-1500:])
+        if m:
+            t = float(m.group(1))
+            if now + 60 <= t <= now + 7 * 86400:  # CLI 給的重置時間合理才用
+                return t
+        return now + self.cfg.cooldown
 
     def handle(self, it: dict, st: dict, now: float) -> dict:
         """一封信照順序試各家；回這封的紀錄。"""
@@ -264,17 +329,18 @@ class Dispatcher:
             kind = self.classify(code, out)
             rec["tries"].append({"engine": engine, "code": code, "kind": kind})
             if kind == "ok":
-                rec["result"] = f"{engine} 做完"
-                log(f"{it.get('label')}：信 {rec['id']} 由 {engine} 做完")
+                rec["result"] = f"{engine} 跑完"
+                rec["ok"] = True
+                log(f"{it.get('label')}：信 {rec['id']} 由 {engine} 跑完（有沒有真的回信，轉送站之後會再看）")
                 return rec
-            why = "額度用完" if kind == "quota" else f"失敗（結束碼 {code}）"
-            if kind == "quota":
+            why = {"quota": "額度用完", "rate": "暫時限流"}.get(kind, f"失敗（結束碼 {code}）")
+            if kind in ("quota", "rate"):
                 st.setdefault("cooldown", {})[engine] = {
-                    "until": time.time() + self.cfg.cooldown, "why": G.redact(out[-200:].strip()),
+                    "until": self.cool_until(kind, out, time.time()), "why": G.redact(out[-200:].strip()),
                     "since": time.strftime("%Y-%m-%d %H:%M:%S")}
             log(f"{it.get('label')}：信 {rec['id']} {engine} {why}，換下一家")
             tried.append({"engine": engine, "why": why, "tail": out[-TAIL:].strip()})
-        log(f"{it.get('label')}：信 {rec['id']} 每一家都沒做完；信還在收件匣，轉送站之後會再叫，叫滿會通知寄件人")
+        log(f"{it.get('label')}：信 {rec['id']} 每一家都沒做完；{self.cfg.retry:g} 秒後轉送站再交，交滿會寄「球掉了」給寄件人")
         return rec
 
     def once(self) -> int:
@@ -296,20 +362,32 @@ class Dispatcher:
             log("每一家都在冷卻（額度用完），這次不領信；信留在轉送站")
             return 0
         res = self.http("GET", self.wait_url(), timeout=30)
-        items = (res.get("items") or [])
-        if not items:
+        mine = (res.get("items") or [])[:self.cfg.max_items]
+        if not mine:
             return 0
-        mine, rest = items[:self.cfg.max_items], items[self.cfg.max_items:]
-        # 收下的先回報送達：AI 可能跑很久，不回報的話轉送站租約一到會把同一封交給別人，變成兩家做同一件事。
-        # 沒做完的信還在圓桌收件匣，轉送站隔一陣子會再叫（叫滿就寄「球掉了」給寄件人），所以不會默默掉。
-        self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": [it["key"] for it in mine]})
-        if rest:
-            log(f"這批 {len(items)} 封，先做 {len(mine)} 封；其他 {len(rest)} 封等轉送站租約到期再交")
+        # 拿著慢慢做、做完才 ack：先把整批的租約延長到做得完（每封每家最多 ENGINE_TIMEOUT），租約內轉送站不會交給別人、也不會再叫，
+        # 兩台叫醒員不會做到同一封。做完的 ack；每一家都沒做完的把租約改短（RETRY_SECONDS），讓轉送站晚點再交，
+        # 交滿 MAX_ATTEMPTS 次就歸到「暫時還沒解決」並寄「球掉了」，不會默默掉（無頭身分也一樣）。
+        keys = [it["key"] for it in mine]
+        self.extend(keys, self.cfg.timeout * len(self.cfg.order) * len(mine) + 300)
         for it in mine:
             rec = self.handle(it, st, now)
             st.setdefault("history", []).append(rec)
             save_state(self.cfg.state, st)
+            try:
+                if rec.get("ok"):
+                    self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": [it["key"]]})
+                else:
+                    self.extend([it["key"]], self.cfg.retry)
+            except (urllib.error.URLError, OSError, ValueError) as e:  # 回報不了：租約到期轉送站自己會再交
+                log(f"回報轉送站失敗：{e}")
         return len(mine)
+
+    def extend(self, keys: list, seconds: float) -> None:
+        try:
+            self.http("POST", f"{self.cfg.relay_url}/extend", {"keys": keys, "seconds": min(seconds, 6 * 3600)})
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            log(f"延長租約失敗（轉送站太舊？要 1.2.0 以上）：{e}")
 
 
 def status(cfg: Config) -> str:
@@ -318,7 +396,7 @@ def status(cfg: Config) -> str:
     rows = [f"叫醒員 {VERSION}；引擎順序 {','.join(cfg.order)}"]
     for e in cfg.order:
         cd = (st.get("cooldown") or {}).get(e) or {}
-        until = float(cd.get("until") or 0)
+        until = _until(cd)
         rows.append(f"- {e}：" + (f"冷卻到 {time.strftime('%m/%d %H:%M', time.localtime(until))}（{cd.get('why', '')[:80]}）"
                                   if until > now else "可用"))
     for h in st.get("history", [])[-10:]:
@@ -340,7 +418,11 @@ def main(argv: list[str]) -> int:
     d = Dispatcher(cfg)
     if "--loop" in argv:
         i = argv.index("--loop")
-        every = float(argv[i + 1]) if i + 1 < len(argv) else 120.0
+        try:
+            every = max(10.0, float(argv[i + 1])) if i + 1 < len(argv) else 120.0
+        except ValueError:
+            log("--loop 後面要接秒數，例：--loop 120")
+            return 2
         stop = {"v": False}
         signal.signal(signal.SIGTERM, lambda *_: stop.update(v=True))
         log(f"叫醒員 {VERSION}：每 {every:g} 秒看一次")
@@ -352,7 +434,7 @@ def main(argv: list[str]) -> int:
             for _ in range(int(every)):
                 if stop["v"]:
                     break
-                time.sleep(1)
+                time.sleep(1)  # every 至少 10 秒，不會變成忙迴圈
         return 0
     try:
         d.once()

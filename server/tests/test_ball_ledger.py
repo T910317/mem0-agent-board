@@ -147,6 +147,9 @@ x = sid(s.message_send("codex-laptop", "自己寫期限", needs_action=True, due
 check("自己寫的期限優先、不標預設", get(x)["metadata"].get("due_hours") == "2.0" and "due_default" not in get(x)["metadata"])
 z = sid(s.message_send("codex-laptop", "不要期限", needs_action=True, due_hours=-1, project="p"))
 check("due_hours=-1 不要期限", "due_at" not in get(z)["metadata"])
+check("其他負數照舊擋下（打錯字不默默變沒期限）", raises(lambda: s.message_send("codex-laptop", "負五", needs_action=True, due_hours=-5)))
+mixed = sid(s.message_send("user,codex-laptop", "混合收件人", needs_action=True, project="p"))
+check("混合收件人（user＋AI）照樣套預設期限", get(mixed)["metadata"].get("due_default") == "yes")
 e = sid(s.message_send("codex-laptop", "只給升級鏈", needs_action=True, escalate_to="codex-pc", project="p"))
 check("只給 escalate_to 也行（用預設期限）", get(e)["metadata"].get("escalate_to") == "codex-pc" and bool(get(e)["metadata"].get("due_at")))
 
@@ -173,6 +176,23 @@ check("帳本看得到升到第幾層、給誰", b["balls"][0].get("escalated_le
 esc = [m for m in STORE if (m["metadata"].get("escalation_of") == a)]
 check("升級信本身沒有被加預設期限（不會升級升級信）", esc and "due_at" not in esc[0]["metadata"])
 check("升級信不另算一顆球", esc and esc[0]["id"] not in {r["id"] for r in new.ball_list()["balls"]})
+
+# 預設期限只升第一層：設成兩層鏈也不往下
+new.ESCALATE_TO = "codex-pc,hermes-gamma"
+d2 = sid(s.message_send("codex-laptop", "兩層鏈的預設期限球", needs_action=True, project="p"))
+age(d2, 30)
+new._escalate_overdue()
+age(d2, 30)
+new._escalate_overdue()
+esc2 = [m for m in STORE if m["metadata"].get("escalation_of") == d2]
+check("預設期限的球只升第一層一次", len(esc2) == 1 and esc2[0]["metadata"]["to"] == "codex-pc")
+e2 = sid(s.message_send("codex-laptop", "自己給鏈的球", needs_action=True, escalate_to="codex-pc,hermes-gamma", project="p"))
+age(e2, 30)
+new._escalate_overdue()
+age(e2, 30)
+new._escalate_overdue()
+check("自己給 escalate_to 的走完整條鏈", len([m for m in STORE if m["metadata"].get("escalation_of") == e2]) == 2)
+new.ESCALATE_TO = "codex-pc"
 
 # 接住：收件人回覆原信
 as_("codex-laptop").message_send("claude-laptop", "做好了", reply_to=a, project="p")

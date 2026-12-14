@@ -64,8 +64,8 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
 due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
-沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；寄給 user 或 all 的不套）；
-真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
+沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；只寄給 user、或收件人含 all 的不套），
+逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
 這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
 寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
 "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -120,6 +120,8 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
 不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
 球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
+回傳 total（幾顆）、overdue、no_due、by_holder（每人幾顆、逾期幾顆、沒期限幾顆）、balls（逾期久的在前，最多 100 顆，
+超過標 truncated=true）；days 會限制在 1～365。
 
 ### `inbox`
 

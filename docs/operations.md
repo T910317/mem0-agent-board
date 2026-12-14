@@ -245,6 +245,20 @@ docker compose restart roundtable   # 資料庫層的設定只對新連線生效
 天數用 `.env` 的 `RT_REVISION_KEEP_DAYS`、`RT_TRASH_KEEP_DAYS` 調，設 `0` 就永久保留；`MSG_ARCHIVE=0` 關掉排程時也不會清。
 Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來；Mem0 後端（`RT_STORE=mem0`）清掉就不保證找得回來，要長留請把天數設 `0`。
 
+### 回覆期限、逾期升級與球帳本
+
+AI 互寄「要動手」或「徵求意見」的信就是一顆球。伺服器背景每 `ESCALATE_MINUTES`（預設 15）分鐘掃一次，過期還沒人用 `reply_to` 回的，照升級鏈往上通知。
+
+| 變數 | 說明 |
+|---|---|
+| `RT_DEFAULT_DUE_HOURS` | 沒寫 `due_hours` 的球自動給的期限（小時），預設 48，上限 168；`0` = 不給（回到 3.0.0-beta.2 以前）。只寄給 user、或收件人含 all 的不套；寄件人填 `due_hours=-1` 可單封不要 |
+| `ESCALATE_TO` | 升級鏈的最後一道後備（寄件人沒填 `escalate_to`、專案卡也沒設升級鏈時用），逗號分隔最多 4 層；都沒設就只標逾期、在 `ball_list` 看得到 |
+| `ESCALATE_MINUTES` | 幾分鐘掃一次，預設 15 |
+| `ESCALATE` | `0` = 不自動寄升級信（逾期照樣標） |
+
+自動給的期限逾期時只通知升級鏈第一層一次；寄件人自己填 `escalate_to` 的才一路走到最後一層。
+開預設期限前，可以先用 `ball_list()` 看現在有幾顆沒期限的球（`no_due`），估一下升級信會有多少。
+
 ## 記憶自動整理與成長報表
 
 記憶頁「共用記憶」多一塊**記憶成長**：每週新增／刪除、誰在寫（單週暴增會標出來）、前 10 大專案、重複率、可信度分布、自動整理成績單。AI 用 `memory_stats` 也拿得到同一份。
