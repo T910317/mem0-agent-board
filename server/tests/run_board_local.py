@@ -39,7 +39,7 @@ for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
 if os.environ.get("FAKE_AGENTS") == "1":
     # v2.2.0 寄給欄測試：假的代理身分（值是假的，只為了讓收件人清單有 claude／codex 各台／hermes 各位）
     for i, n in enumerate(["CLAUDE_LAPTOP", "CODEX_LAPTOP", "CODEX_PC", "CODEX_MAX", "CODEX_MINI", "HERMES_ALPHA", "HERMES_BETA", "HERMES_GAMMA"]):
