@@ -155,8 +155,6 @@ setst("p1", "第一版")
 t0 = card("p1")["updated_at"]
 check("新卡：updated＝建立時間", ps("p1")["status"]["updated"] == t0 and wb("p1")["tw"] == S._tw(t0))
 
-as_("user", S._project_pingpong, "p1", True)
-check("切乒乓：updated 不變", ps("p1")["status"]["updated"] == t0 and wb("p1")["tw"] == S._tw(t0))
 as_("user", S._project_priority, "p1", 2)
 check("設優先序：updated 不變", ps("p1")["status"]["updated"] == t0 and wb("p1")["tw"] == S._tw(t0))
 
@@ -164,13 +162,20 @@ setst("p1", "第二版")
 t1 = card("p1")["updated_at"]
 check("切完再改內容：updated 換新", t1 != t0 and ps("p1")["status"]["updated"] == t1 and wb("p1")["tw"] == S._tw(t1))
 check("status_at 寫成空字串", card("p1")["metadata"].get("status_at") == "")
-check("乒乓、優先序留著", (card("p1")["metadata"].get("pingpong"), ps("p1")["priority"]) == ("yes", 2))
+check("優先序留著", ps("p1")["priority"] == 2)
 
-as_("user", S._project_pingpong, "p1", False)
-check("再切乒乓：updated 停在第二版", ps("p1")["status"]["updated"] == t1 and wb("p1")["tw"] == S._tw(t1))
-check("再切時記的是第二版時間", card("p1")["metadata"].get("status_at") == t1)
+as_("user", S._project_priority, "p1", 3)
+check("再改優先序：updated 停在第二版", ps("p1")["status"]["updated"] == t1 and wb("p1")["tw"] == S._tw(t1))
+check("再改時記的是第二版時間", card("p1")["metadata"].get("status_at") == t1)
 as_("user", S._project_priority, "p1", 5)
 check("再設優先序：還是第二版時間", ps("p1")["status"]["updated"] == t1 and card("p1")["metadata"].get("status_at") == t1)
+
+# 已移除的乒乓開關在舊卡上留下的切換時間與次數：AI 更新進度時照樣留著（「最後更新」「更新幾次」才算得對），開關本身不再留
+card("p1")["metadata"].update(pingpong="yes", pingpong_by="user", pingpong_at="2026-10-19T21:02:00+08:00", pingpong_flips="2")
+setst("p1", "第三版")
+md3 = card("p1")["metadata"]
+check("舊卡的乒乓切換時間、次數留著", (md3.get("pingpong_at"), md3.get("pingpong_flips")) == ("2026-10-19T21:02:00+08:00", "2"))
+check("project_status 不再回 pingpong", "pingpong" not in ps("p1") and "pingpong" not in wb("p1"))
 
 # 10/21 前的舊資料：status_at 留在很久以前，之後又改過內容（最後寫入比最後切開關晚很多）
 setst("p2", "舊資料")

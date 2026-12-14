@@ -29,22 +29,22 @@
 - [安全須知](#安全須知)
 - [授權](#授權)
 
-更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)。
+更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)、[功能淘汰](docs/deprecation.md)、[接 Home Assistant](docs/home-assistant.md)。
 
 ## 數字一覽
 
-> **`main` 目前是 3.0.0-beta.1 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
+> **`main` 目前是 3.0.0-beta.2 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
 > 已含：內部新底版（新增 `server/diagnostics.py` 選配耗時診斷、`server/http_pool.py` 共用連線池、`server/op_ledger.py` 重送防重帳本）與補強後的測試。
 > 還沒合入：讀取紀錄批次化、派工只送一次、撤回紀錄、經驗補充、審查修訂、人格權限、編號改版、密碼攔截、相依套件釘版（容器檔在公開版是手寫的，這次沒更新）。
 > 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的伺服器測試與安全測試已在 Linux 全套跑過（Postgres 兩支沒接資料庫的部分略過）。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.1-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-42-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-45-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是 2.2.0 實際跑出來的，不是估的；個別沿用舊計數的格子會在該格註明。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
-| MCP 工具 | **42 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 37 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表），3.0 再多 7 個：`message_readers`、`message_overdue`（回覆期限）與審查單 5 個（`review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`） |
+| MCP 工具 | **45 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 40 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表），3.0 再多 7 個：`message_readers`、`message_overdue`（回覆期限）與審查單 5 個（`review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`），之後再加短期布告欄 3 個（`bulletin_post`、`bulletin_clear`、`bulletin_list`） |
 | 伺服器測試 | **29 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的 2 個 |
 | 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
 | 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py`；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
@@ -109,6 +109,8 @@
 | 2.0.0（2026-10-31） | — | Postgres 直存、轉送站、4 項安全修補 |
 | 2.1.1（2026-11-03） | 2.22.3 | 多了運作監控與額度頁；內部版 2.22.3 是使用者已採用的版本，公開版去掉個人環境相關的預設值後匯出 |
 | **2.2.0**（2026-11-28） | **2.22.3** | 內部來源同 2.22.3（固定基線 3f5cf1f）；另加五項安全修補與審查修正，是在匯出之後補上的補丁 |
+| 3.0.0-beta.1（2026-12-12，預覽） | 2.24.20 | 公告欄打開先看到專案進度、白板甘特圖、監控總表、額度用量圖 |
+| 3.0.0-beta.2（2026-12-13，預覽） | 2.25.0 | 緊急公告橫幅與管理公告頁、監控標出沒回報的節點；網頁版號從這版起跟著公開版一起升 |
 
 ## 架構
 
@@ -248,7 +250,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ## AI 怎麼用：一天的流程
 
-工具一共 42 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
+工具一共 43 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
 
 | 什麼時候 | 工具 | 做什麼 |
 |---|---|---|
@@ -351,10 +353,10 @@ docker compose up -d              # 啟動
 - **不要讓 8890 直接暴露在網際網路上沒有 HTTPS**：權杖和公告欄密碼會以明碼傳送。
 - `MEM0_API_KEY` 是 Mem0 的管理金鑰（只有選配 Mem0 時用到），只給圓桌伺服器用，不要發給 AI，否則可以繞過所有保護。
 - `/health` 不用權杖，但不帶權杖只回活著沒（`ok`、`store_ok`）；身分名單、儲存層種類等診斷欄位要帶有效權杖才回。
-- 公告欄的防護：登入後每個送出都要帶跟自己同站的 `Origin`（防跨站偽造請求）；網頁只跑每次回應發通行碼的腳本（CSP `script-src 'nonce-…' 'self'`）；只准同站嵌入（`X-Frame-Options: SAMEORIGIN`）；沒預期的錯誤只回「出錯了，請看伺服器紀錄」，細節寫在伺服器紀錄。
+- 公告欄的防護：登入後每個送出都要帶跟自己同站的 `Origin`（防跨站偽造請求）；網頁只跑每次回應發通行碼的腳本（CSP `script-src 'nonce-…' 'self'`；通行碼只蓋在伺服器自己範本裡的 `<script>`，資料裡混進來的不會有）；登入用的 cookie 伺服器有一份名單，登出當下那一張就失效、改密碼全部失效；只准同站嵌入（`X-Frame-Options: SAMEORIGIN`）；沒預期的錯誤只回「出錯了，請看伺服器紀錄」，細節寫在伺服器紀錄。
 - 認領只是伺服器端的登記，不是作業系統的鎖：沒先認領就動手，系統不會擋。
 - 圓桌只能跑單一程序（寫入靠程序內的鎖），不要開多個副本。
-- 不要把金鑰、密碼存進記憶或留言：公告欄看得到全部內容。`persona_put` 會擋常見的金鑰格式，其他工具不會。
+- 不要把金鑰、密碼存進記憶或留言：公告欄看得到全部內容。`persona_put` 會擋常見的金鑰格式，記憶、留言、進度摘要、審查單與各種理由欄位也會在寫入前檢查常見格式（整筆拒絕、錯誤只列欄位和類別）。請只寫保管位置；附件、經歷卡與既有資料不在檢查範圍。
 
 ## 授權
 
