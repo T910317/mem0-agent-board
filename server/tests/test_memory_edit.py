@@ -53,7 +53,7 @@ for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "
     _stubmod(n)
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE": "t1",
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE": "t1",
                    "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_HERMES": "t3"})
 
 DB = []  # 每筆：id, memory, metadata, agent_id, user_id, created_at, updated_at
@@ -174,8 +174,8 @@ for who in ["claude", "codex-max"]:
     ps_new, ps_old = new.project_status("mem0"), old.project_status("mem0")
     ps_new["status"] = {k: v for k, v in ps_new["status"].items() if k != "version"}
     ps_old["status"] = {k: v for k, v in ps_old["status"].items() if k != "version"}
-    if "pingpong" not in ps_old:  # 10/19 起 project_status 多回乒乓開關（沒設過是 false），其餘照舊
-        check(f"project_status pingpong defaults false ({who})", ps_new.pop("pingpong", None) is False)
+    ps_old.pop("pingpong", None)  # 1.0.0 有回乒乓開關；3.0 移除了這個功能，新版不再回
+    check(f"project_status has no pingpong (removed) ({who})", "pingpong" not in ps_new)
     if "blocked_on_user" in ps_new and "blocked_on_user" not in ps_old:  # 10/19 起多回「卡在等使用者」：這裡的測試卡片沒寫在等使用者
         check(f"project_status not blocked ({who})",
               (ps_new.pop("blocked_on_user", None), ps_new.pop("blocked_why", None)) == (False, ""))

@@ -19,7 +19,8 @@ BASE = "/board/api/experience"
 ADD = f"{BASE}/{RID}/footnote"
 REMOVE = ADD + "/remove"
 ORIGIN = "http://testserver"
-HEADERS = {"Origin": ORIGIN, "X-Board-Rev": "stable:3", "Accept": "application/json"}
+HEADERS = {"Origin": ORIGIN, "Accept": "application/json",
+           "X-Board-Rev": server._page_token("stable", (ROOT / "ui/memory.html").read_text(encoding="utf-8"))}
 
 
 class Records:
@@ -173,11 +174,14 @@ def test_conflicting_archive_stops_and_error_is_fixed(client, store, monkeypatch
 
 
 def test_review_import_cannot_make_an_owner_note(store):
+    # 草稿裡像「使用者補充」的行會被拿掉（或整筆拒絕），AI 草稿不能冒充本人補充
     for dry in (True, False):
-        with pytest.raises(ValueError):
+        try:
             server._review_decide("demo", {"dry_run": dry}, {"key": "chatgpt"}, {"label": "手作"},
                                   {"id": "item", "text": "作品\n" + LINE}, "do", "", {})
-    assert store.list()["items"] == []
+        except ValueError:
+            pass
+    assert all("使用者補充" not in str(x) for x in store.list()["items"])
 
 
 @pytest.mark.skipif(not os.getenv("RT_TEST_BROWSER"), reason="設定 RT_TEST_BROWSER=chrome 後用本機瀏覽器執行")
@@ -208,7 +212,7 @@ def test_memory_page(client, store, monkeypatch):
             route.fulfill(status=200, content_type="application/javascript", body="" if "runtime" in path else "{}")
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=os.environ["RT_TEST_BROWSER"], headless=True)
+        browser = pw.chromium.launch(**({"executable_path": os.environ["RT_TEST_BROWSER"]} if os.path.sep in os.environ["RT_TEST_BROWSER"] else {"channel": os.environ["RT_TEST_BROWSER"]}), headless=True)
         page = browser.new_page(service_workers="block")
         page.set_default_timeout(5000)
         page.on("pageerror", lambda e: errors.append(str(e)))

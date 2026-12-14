@@ -44,7 +44,7 @@ _stubmod("experience_store", register=lambda *a, **k: None)
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
 UP = tempfile.mkdtemp(prefix="rt-up-")
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
                    "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_PC": "t3",
                    "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16, "MSG_ARCHIVE": "0", "UPLOAD_DIR": UP})
 
@@ -305,20 +305,19 @@ h = len(HIST[status_md("mem0")["id"]])
 check("設成一樣的不寫入", prio("mem0", 2).json() == {"project": "mem0", "priority": 2}
       and len(HIST[status_md("mem0")["id"]]) == h and status_md("mem0")["metadata"]["priority_flips"] == "1")
 check("字串 \"3\" 也收", prio("mem0", "3").json() == {"project": "mem0", "priority": 3})
-web.post("/board/api/project/pingpong", json={"project": "mem0", "on": True}, headers=H)
 S.project_set_status("mem0", "名稱：圓桌記憶\n現在：第二步\n- [x] 第一步", "", S.project_status("mem0")["version"])
 md = status_md("mem0")["metadata"]
-check("AI 更新進度後優先序和乒乓都還在", md.get("priority") == "3" and md.get("priority_flips") == "2" and md.get("pingpong") == "yes")
-check("更新次數扣掉乒乓和優先序：只算 AI 那一次", card("mem0")["updates"] == 1)
+check("AI 更新進度後優先序還在", md.get("priority") == "3" and md.get("priority_flips") == "2")
+check("更新次數扣掉優先序：只算 AI 那一次", card("mem0")["updates"] == 1)
 prio("mem0", 5)
 ps = S.project_status("mem0")
-check("P5＝暫停：paused=true、project_status 的 pingpong 回 false（乒乓跳過）", ps["paused"] is True and ps["priority"] == 5
-      and ps["pingpong"] is False)
-check("白板卡片照樣顯示乒乓開關原本的值", card("mem0")["pingpong"] is True and card("mem0")["priority"] == 5)
+check("P5＝暫停：paused=true", ps["paused"] is True and ps["priority"] == 5)
+check("乒乓已移除：project_status 和白板卡片都沒有 pingpong 欄位", "pingpong" not in ps and "pingpong" not in card("mem0")
+      and card("mem0")["priority"] == 5)
 prio("mem0", 0)
 ps = S.project_status("mem0")
-check("0＝清除：priority 寫空字串、回 0、乒乓恢復", status_md("mem0")["metadata"]["priority"] == ""
-      and ps["priority"] == 0 and ps["pingpong"] is True and not ps["paused"])
+check("0＝清除：priority 寫空字串、回 0", status_md("mem0")["metadata"]["priority"] == ""
+      and ps["priority"] == 0 and not ps["paused"])
 check("更新次數還是 1", card("mem0")["updates"] == 1)
 check("沒有進度卡的專案回 404", prio("nosuch", 1).status_code == 404)
 bad = [prio("mem0", x).status_code for x in (6, -1, True, "x", 1.5, None)]
