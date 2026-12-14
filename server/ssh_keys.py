@@ -19,6 +19,8 @@ import ipaddress
 import re
 import unicodedata
 
+import secret_rules
+
 FP_SHOW = 8            # 顯示用：SHA256: 後面前幾碼（跟 ssh-keygen -lf 印出來的開頭一樣，終端機一眼對得上）
 MAX_KEYS_PER_AGENT = 20
 MAX_HOSTS_PER_KEY = 30
@@ -191,7 +193,7 @@ def _guard(*fields: str) -> None:
 
 def _guard_stored(*fields: str) -> None:
     """會原樣存下來、顯示在公告欄的欄位：再多擋一層「像鑰匙內容的亂碼」（見 secretish）。"""
-    if any(secretish(f) for f in fields):
+    if any(secretish(f) or secret_rules.find(f or "") for f in fields):
         raise SshKeyError("hosts／cluster／note 裡有像鑰匙內容的亂碼（一長串英數、或拆成一段段的 hex／base64），整筆已拒收、沒有存；"
                           "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
 

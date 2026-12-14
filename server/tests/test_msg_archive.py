@@ -554,5 +554,48 @@ a = next(iter(zone(ARCH).values()))
 a["metadata"]["recall_log"] = '{"id":"x","kind":"recall","reason":"不明來源"}'
 check("副本紀錄來路不明（不是少了後來幾筆）仍停下給人看", failed(lambda: S._archive_msg(DB[mid])) and mid in DB)
 
+# ── 金魚第二輪：撤回紀錄到上限＋搬一半、上限時的復原、搬一半後又有簽收 ──
+reset()
+msg(mid, days=30)
+for n in range(S.RECALL_LOG_MAX // 2):
+    S.message_recall(mid, "r"); S.message_recall(mid, "u", undo=True)
+FAULT["delete_noop"] = True
+failed(lambda: S._archive_msg(DB[mid]))
+FAULT["delete_noop"] = False
+S.message_recall(mid, "最後一次撤回")
+msg(uid(777), days=16)
+r = S._archive_old_messages(NOW)
+check("紀錄到上限後搬一半再撤回：照樣搬完，不卡住後面的信", r["error"] == "" and mid not in DB and uid(777) not in DB
+      and len([a for a in zone(ARCH).values() if a["metadata"].get("orig_id") == mid]) == 1)
+
+
+def keep_old_log(i, text, md):
+    real_update(i, text, dict(md, recall_log=DB[i]["metadata"].get("recall_log")))
+
+
+reset()
+msg(mid)
+for n in range(S.RECALL_LOG_MAX // 2):
+    S.message_recall(mid, "r"); S.message_recall(mid, "u", undo=True)
+S.message_recall(mid, "r")
+with patch.object(S.STORE, "update", side_effect=keep_old_log):
+    f = failed(lambda: S.message_recall(mid, "取消", undo=True))
+last = json.loads(DB[mid]["metadata"]["recall_log"].splitlines()[-1])
+check("紀錄到上限時取消撤回沒存住：退回撤回狀態，現況和紀錄一致", f and DB[mid]["metadata"].get("closed_kind") == "recall"
+      and last["kind"] == "撤回")
+
+reset()
+msg(mid, read_by="")
+FAULT["delete_noop"] = True
+failed(lambda: S._archive_msg(DB[mid]))
+FAULT["delete_noop"] = False
+S.current_agent.set("claude-laptop")
+S.message_ack(mid)
+S.current_agent.set("codex-laptop")
+for a in zone(ARCH).values():
+    a["created_at"] = ago(1)
+check("搬一半後又簽收：只留一份新副本，讀到的是簽收後的狀態", not failed(lambda: S._archive_msg(DB[mid]))
+      and len(zone(ARCH)) == 1 and S._archived_copy(mid)["metadata"].get("read_by") == "claude-laptop")
+
 print("\n全部通過" if not fails else "\n有 %d 項失敗：%s" % (len(fails), "、".join(fails)))
 sys.exit(1 if fails else 0)

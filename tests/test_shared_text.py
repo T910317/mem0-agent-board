@@ -108,3 +108,27 @@ def test_more_formats_and_obfuscation_are_caught(text):
 ])
 def test_code_and_placeholders_are_not_blocked(text):
     assert app.secret_rules.find(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "password=Kx9.mQ2zLpR",
+    "token: ya29.a0AfH6SMBxx1234567890abcdef",
+    "gh\x01p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    "pass️word=" + "Hunter2024x",
+    "password=\x00" + "Hunter2024x",
+])
+def test_dotted_values_and_invisible_characters_are_caught(text):
+    assert app.secret_rules.find(text)
+
+
+def test_bulletin_refuses_secrets_before_storing(isolated):
+    with pytest.raises(ValueError, match="密碼"):
+        app._bulletin_text("db 掛了，密碼：" + "Hunter2024", "標題", 200)
+
+
+def test_old_pattern_lists_use_shared_rules():
+    hits = [label for label, rx in app.SECRET_PATTERNS if rx.search("postgres://a:" + "S3cretX" + "@db/x")]
+    assert hits
+    import experience_store
+    with pytest.raises(ValueError):
+        experience_store.check_text("hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345")

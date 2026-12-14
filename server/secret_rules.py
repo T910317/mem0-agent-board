@@ -176,7 +176,9 @@ def _en_hit(m) -> bool:
         return False
     value = _HAN.split(m.group("v"), maxsplit=1)[0]
     if not m.group("q"):
-        if _CODE_VALUE.fullmatch(value.rstrip(".,;?")) and ("(" in value or value.count(".") >= 1 and not value[-1:].isdigit()):
+        # 函式呼叫一律算程式碼；只有點的（a.b.c）要每段都是純英文名字才算，Kx9.mQ2zLpR、ya29.xxx 這類照查
+        if _CODE_VALUE.fullmatch(value.rstrip(".,;?")) and ("(" in value or (
+                "." in value and not any(ch.isdigit() for ch in value))):
             return False
         if m.group("sep").strip().lower() in ("is", "was"):  # 「the token was refreshed」這類敘述，沒引號就只認明顯的憑證
             return _looks_secret(value, False, k)
@@ -235,12 +237,30 @@ RULES = [
 LABELS = list(dict.fromkeys(r[0] for r in RULES))
 
 
+_IGNORABLE = frozenset([0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0]) | frozenset(range(0xFE00, 0xFE10)) \
+    | frozenset(range(0xE0100, 0xE01F0))
+
+
+def _invisible(ch: str) -> bool:
+    """看不見、夾在字中間會讓規則對不上的字元：格式字元、控制字元（保留 tab 與換行）、變體選擇符、韓文填充字。"""
+    cat = unicodedata.category(ch)
+    if cat == "Cf" or ord(ch) in _IGNORABLE:
+        return True
+    return cat == "Cc" and ch not in "\t\n\r"
+
+
+class AsPattern:
+    """讓只會用 (標籤, 正規式) 清單的舊模組（人格、教訓、技能、經歷）也能套這套規則：.search(text) 有命中就回真。"""
+    def search(self, text):
+        return bool(find(text if isinstance(text, str) else str(text or "")))
+
+
 def find(text: str) -> list:
     """回傳命中的標籤（不含值），沒命中回空清單。"""
     if not text:
         return []
     # 全形、相容字元先轉成一般字元，零寬字元等看不見的格式字元拿掉，避免夾一個字就繞過
-    text = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+    text = "".join(ch for ch in unicodedata.normalize("NFKC", text) if not _invisible(ch))
     hits = []
     positions = _quote_positions(text)
     plain_without_han = [0, 0]
@@ -260,6 +280,6 @@ def find(text: str) -> list:
 
 def check(text: str, field: str) -> None:
     """field 只能由呼叫端傳入固定欄位名稱。"""
-    hits = find(text)
+    hits = find(text if isinstance(text, str) else str(text or ""))
     if hits:
         raise ValueError(f"{field}疑似含密碼或金鑰（{'、'.join(hits)}），已停止寫入。請移除值，改寫成保管位置。")

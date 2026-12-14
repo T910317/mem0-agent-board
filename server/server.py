@@ -1213,6 +1213,19 @@ def _append_recall(m: dict, md: dict, actor: str, kind: str, reason: str, replac
     md["recall_log"] = "\n".join(lines)
 
 
+def _recall_ids(log: str) -> list:
+    """撤回紀錄每一行的事件編號（舊格式沒有編號就用整行當代號）。"""
+    out = []
+    for line in (log or "").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            out.append(str(json.loads(line).get("id") or line))
+        except (ValueError, AttributeError):
+            out.append(line)
+    return out
+
+
 def _save_closed_state(m: dict, md: dict, *, restore_on_log_loss: bool = False) -> dict:
     """呼叫端已持有寫入鎖。現況和事件同筆更新，核對完整歷史，不能只看現在是不是已撤回。"""
     mid, text = m["id"], m.get("memory") or ""
@@ -1233,7 +1246,10 @@ def _save_closed_state(m: dict, md: dict, *, restore_on_log_loss: bool = False) 
     # 首次撤回仍留在撤回中。讀取失敗、出現陌生事件或其他欄位也變動時不覆寫。
     observed = saved.get("recall_log") or ""
     expected = str(md["recall_log"])
-    truncated = isinstance(observed, str) and (expected.startswith(observed) or expected.endswith(observed))
+    # 用事件編號判斷「存下來的紀錄缺了一段、但沒有陌生事件」：撤回紀錄有上限時中間會被截掉，不能只比字串開頭結尾
+    known = set(_recall_ids(_recall_history(m))) | set(_recall_ids(expected))
+    seen = _recall_ids(observed) if isinstance(observed, str) else ["?"]
+    truncated = isinstance(observed, str) and seen != _recall_ids(expected) and set(seen) <= known
     if (restore_on_log_loss and same_message and truncated
             and {**saved, "recall_log": md["recall_log"]} == md):
         original = m["metadata"]
@@ -2512,6 +2528,7 @@ def _bulletin_text(s: str, name: str, limit: int, required: bool = True) -> str:
         return ""
     if len(s) > limit:
         raise ValueError(f"{name} 太長（上限 {limit} 字）")
+    secret_rules.check(s, name)  # 公告會掛在每個 AI 每次工具回傳的最前面，外洩範圍最大
     return s
 
 
@@ -3883,6 +3900,7 @@ def skill_review(id: str, verdict: str = "", reason: str = "") -> dict:
     hub = _skill_hub()
     if not verdict.strip():
         return hub.packet(id)
+    _guard(判定理由=reason)
     return hub.verdict(current_agent.get(), id, verdict, reason)
 
 
@@ -3894,6 +3912,7 @@ def skill_admin(action: str, id: str = "", name: str = "", to_sha: str = "", rea
     hub, me = _skill_hub(), current_agent.get()
     a = (action or "").strip().lower()
     if a in ("unpublish", "revert"):
+        _guard(理由=reason)
         return hub.request(me, a, name.strip(), to_sha, reason)
     raise ValueError("action 只能是 unpublish、revert（確認／退回投稿請使用者在公告欄按）")
 
@@ -3940,6 +3959,7 @@ def lesson_edit(id: str, action: str, base_version: str = "", when: str = "", do
     if a == "confirm":
         return book.confirm(id, base_version)
     if a == "archive":
+        _guard(封存理由=reason)
         return book.archive(id, reason, merged_into, base_version)
     raise ValueError("action 只能是 edit、confirm、archive")
 
@@ -4016,6 +4036,7 @@ SECRET_PATTERNS = [
     ("Bearer 權杖", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}")),
     ("密碼／金鑰賦值", re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)\b\s*[:=]\s*\S{6,}")),
     ("長十六進位字串", re.compile(r"\b[0-9a-fA-F]{32,}\b")),
+    ("常見憑證格式", secret_rules.AsPattern()),  # 跟記憶／留言同一套規則（全形、零寬字元還原、各家金鑰格式）
 ]
 
 
@@ -5165,9 +5186,11 @@ def _archive_msg(m: dict) -> str:
     # 依原編號查封存時會取最早副本。若上次複製後才撤回，不能讓舊副本蓋掉後來的紀錄。
     cur = _recall_history(m)
     stale = [a for a in copies if _recall_history(_unarchived(a)) != cur]
+    cur_ids = _recall_ids(cur)
     for a in stale:
-        old = _recall_history(_unarchived(a))
-        if old and not cur.startswith(old + "\n"):  # 不是「少了後來幾筆」的舊副本，不知道誰對，停下來給人看
+        old_ids = _recall_ids(_recall_history(_unarchived(a)))
+        # 舊副本＝同一個開頭、最後一筆也在現在的紀錄裡（只是少了後來幾筆；紀錄有上限時中間可能被截掉）
+        if old_ids and not (cur_ids and old_ids[0] == cur_ids[0] and old_ids[-1] in cur_ids):
             raise ShownError("封存副本的撤回紀錄與原留言不一致，原留言沒刪")
     for a in stale:  # 上次搬到一半之後才撤回：原留言還在，舊副本是過期的，刪掉重抄
         _st_delete(a["id"])
@@ -5181,6 +5204,10 @@ def _archive_msg(m: dict) -> str:
         ok = next((a for a in _archived_copies(oid) if same(a)), None)
         if ok is None:
             raise ShownError("副本讀回跟原留言對不上，原留言沒刪")
+    # 上次搬到一半之後又有簽收、結案等變動時會留下舊副本；新副本已核對，原留言也還在，先清掉舊的，免得讀到過期那份
+    for a in _archived_copies(oid):
+        if a["id"] != ok["id"] and not same(a):
+            _st_delete(a["id"])
     _st_delete(oid)
     if STORE.get(oid):
         raise ShownError("刪了原留言但還讀得到")
@@ -8923,6 +8950,10 @@ def usage_report(report: dict) -> dict:
     hook 裡的 ms（掛勾這次自己跑了幾毫秒，整數）：依機器存成 hook_ms 清單，最近 30 筆，附在 codex_machines 裡。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    if isinstance(report, dict):  # 額度報告裡人寫的文字欄位（名稱、方案、計費說明、備註）也不收憑證
+        for pv in report.get("providers") or []:
+            if isinstance(pv, dict):
+                _guard(**{f"額度報告 {k}": pv.get(k) for k in ("name", "plan", "billing", "note") if isinstance(pv.get(k), str)})
     return _usage.put(report, current_agent.get() or "")
 
 
@@ -8953,6 +8984,7 @@ def usage_crosscheck(provider: str, window: str, used: float, note: str = "") ->
     note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 個百分點會記成「對不上」，其他 AI 在警訊裡看得到。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    _guard(備註=note)
     return _usage.crosscheck(provider, window, used, current_agent.get() or "", note)
 
 
