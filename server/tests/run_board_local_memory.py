@@ -43,7 +43,7 @@ for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 REVIEWS = tempfile.mkdtemp(prefix="board-reviews-")
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "REVIEW_DIR": REVIEWS,
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "REVIEW_DIR": REVIEWS,
                    "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
 
 DB = []

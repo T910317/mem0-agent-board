@@ -186,6 +186,17 @@ class Mem0Cases(SendCases, unittest.TestCase):
         S.STORE._ledger_obj = OpLedger(self.path)
         self.addCleanup(S.STORE._ledger()._conn().close)
 
+    def test_connect_refused_can_retry_same_id(self):
+        # 連不上 Mem0 時請求沒送出：放掉認領，同號重送能成功，只寄一封。
+        import httpx
+        with patch.object(S.STORE, "add", side_effect=httpx.ConnectError("refused")):
+            with self.assertRaises(httpx.ConnectError):
+                self.send()
+        self.assertEqual(S.STORE.list(S.OPS_UID), [])
+        first = mid(self.send())
+        self.assertEqual(mid(self.send()), first)
+        self.assertEqual(S.STORE.count(S.OPS_UID), 1)
+
     def test_restart(self):
         original = mid(self.send())
         self.restart()
@@ -208,6 +219,12 @@ class Mem0Cases(SendCases, unittest.TestCase):
                 self.send()
         [row] = S.STORE.list(S.OPS_UID)
         self.assertEqual(mid(self.send()), row["id"])
+        self.assertEqual(S.STORE.count(S.OPS_UID), 1)
+
+
+    def test_recipient_order_and_case_is_same_intent(self):
+        first = mid(self.send(to="bob,carol"))
+        self.assertEqual(mid(self.send(to=" Carol , BOB")), first)
         self.assertEqual(S.STORE.count(S.OPS_UID), 1)
 
 

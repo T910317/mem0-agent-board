@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.24.20"><meta name="memory-revision" content="3"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.28.0"><meta name="memory-revision" content="10"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* X02 預設深色：rt.theme 是四頁共用的深色／淺色；記憶頁選「跟著系統」另記 rt.theme.mem=system；都沒選過就是深色 */try{var t=localStorage.getItem("rt.theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;else if(localStorage.getItem("rt.theme.mem")!=="system")document.documentElement.dataset.theme="dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <title>圓桌記憶｜預覽</title><style>
 :root{color-scheme:light dark;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c}
@@ -1257,4 +1257,98 @@ const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hid
 const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
 const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+<!-- 3.0 記憶成長報表＋自動整理還原鈕 --><style id="mg">
+#allView>#sec-growth{order:2}
+.mg{margin:0 0 16px}.mg>.vh{margin-bottom:8px}
+.mgt{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.mgt div{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+.mgt b{display:block;font-size:24px;font-variant-numeric:tabular-nums;color:var(--tx)}.mgt span{font-size:12.5px;color:var(--mut)}
+.mgc{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.mgc h3{font-size:14px;margin:0 0 6px}.mgc svg{width:100%;height:auto;display:block}
+.mgc .lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--mut)}.mgc .lg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.mgbar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--track)}.mgbar span{display:block;height:100%}
+.mgrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:13px;padding:4px 0;border-bottom:1px solid var(--bd)}.mgrow b{font-variant-numeric:tabular-nums}
+.mgrow .sp{color:#b26a00;font-size:12px;margin-left:6px}.mgrow .cold{color:var(--mut);font-size:12px;margin-left:6px}
+.mgred{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:13.5px}
+.mgcols{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}@media(min-width:1000px){.mgcols{grid-template-columns:1fr 1fr}}
+.mgnote{font-size:12.5px;color:var(--mut);margin:4px 0 0}
+.cur-restore{margin:6px 0 0}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const C={decision:'#2a78d6',note:'#e8a33d',deleted:'#9aa3b2'},L={locked:'#0f7a4b',claimed:'#2a78d6',log:'#9aa3b2',casual:'#e8a33d'};
+function mount(){const w=document.getElementById('sec-writes');if(!w||document.getElementById('sec-growth'))return null;
+const s=document.createElement('section');s.className='mg';s.id='sec-growth';s.setAttribute('aria-labelledby','mgT');
+s.innerHTML='<div class="vh"><h2 id="mgT">記憶成長</h2><span class="vsub" id="mgSub">共用記憶（決策＋筆記）每週長多少、誰在寫、有多少重複</span></div><div id="mgBody"><p class="vnone">讀取中…</p></div>';
+w.after(s);const nav=document.querySelector('a[href="#sec-writes"]');if(nav&&!document.querySelector('a[href="#sec-growth"]')){const a=nav.cloneNode(false);a.href='#sec-growth';a.textContent='記憶成長';nav.after(a)}return s}
+function chart(curve){const W=640,H=180,P=28,n=curve.length,max=Math.max(1,...curve.map(c=>Math.max(c.decision+c.note,c.deleted))),bw=(W-P*2)/n;
+let g='';curve.forEach((c,i)=>{const x=P+i*bw+bw*0.15,w=bw*0.42,h1=c.note/max*(H-P*1.5),h2=c.decision/max*(H-P*1.5),hd=c.deleted/max*(H-P*1.5),y0=H-P;
+const tip=c.week+'：新增 決策 '+c.decision+'・筆記 '+c.note+'；刪除 '+c.deleted+(c.auto_deleted?'（自動 '+c.auto_deleted+'）':'');
+g+='<g><title>'+E(tip)+'</title><rect x="'+x+'" y="'+(y0-h1)+'" width="'+w+'" height="'+h1+'" fill="'+C.note+'" rx="2"/><rect x="'+x+'" y="'+(y0-h1-h2)+'" width="'+w+'" height="'+h2+'" fill="'+C.decision+'" rx="2"/>'
++'<rect x="'+(x+w+2)+'" y="'+(y0-hd)+'" width="'+w*0.6+'" height="'+hd+'" fill="'+C.deleted+'" rx="2"/>'
++(i%2===n%2||n<=8?'<text x="'+(x+w/2)+'" y="'+(H-P+14)+'" font-size="10" text-anchor="middle" fill="currentColor" opacity=".6">'+E(c.week.slice(5))+'</text>':'')+'</g>'});
+return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="每週新增與刪除筆數"><line x1="'+P+'" x2="'+(W-P)+'" y1="'+(H-P)+'" y2="'+(H-P)+'" stroke="currentColor" opacity=".2"/><text x="'+P+'" y="12" font-size="10" fill="currentColor" opacity=".6">最高 '+max+' 筆／週</text>'+g+'</svg>'}
+function render(j){const b=document.getElementById('mgBody');if(!b)return;
+if(!j||j.enabled===false){b.innerHTML='<p class="vnone">'+E((j&&j.error)||'讀不到成長報表')+'</p>';return}
+const cur=j.curve||[],wk=cur.length?cur[cur.length-1]:{decision:0,note:0,deleted:0},mode=j.mode||{},last=j.last_run||{},cu=j.curation||{};
+let h=(j.red||[]).map(r=>'<div class="mgred">⚠ '+E(r)+'</div>').join('');
+h+='<div class="mgt"><div><b>'+(+j.total||0)+'</b><span>目前共幾筆</span></div><div><b>+'+((+wk.decision||0)+(+wk.note||0))+'</b><span>本週新增（刪 '+(+wk.deleted||0)+'）</span></div>'
++'<div><b>'+Math.round((+j.dup_ratio||0)*100)+'%</b><span>一字不差的重複（'+(+j.dup_count||0)+' 筆）</span></div><div><b>'+Math.round((+j.cold_ratio||0)*100)+'%</b><span>在 30 天沒動的冷專案裡</span></div>'
++'<div><b>'+(mode.mode==='auto'?'自動':'演練')+'</b><span>自動整理模式'+(last.run?'・上輪 '+E(last.run)+' 丟 '+(+last.auto||0)+'、給你看 '+(+last.human||0):'・還沒跑過')+'</span></div>'
++'<div><b>'+(+cu.user_restored||0)+'/'+(+cu.auto_deleted||0)+'</b><span>自動丟掉後被你救回</span></div>'+(j.quiz&&j.quiz.enabled?'<div><b>'+(+j.quiz.confirmed||0)+'/'+(+j.quiz.eligible||0)+'</b><span>關於你的記憶已確認（更正 '+(+j.quiz.corrected||0)+'）</span></div>':'')+'</div>';
+h+='<div class="mgc"><h3>每週新增與刪除</h3>'+chart(cur)+'<div class="lg"><span><i style="background:'+C.decision+'"></i>決策</span><span><i style="background:'+C.note+'"></i>筆記</span><span><i style="background:'+C.deleted+'"></i>刪除（進回收桶）</span></div></div>';
+const lb=j.labels||{},ln=j.label_names||{},lt=Object.values(lb).reduce((a,b)=>a+(+b||0),0)||1;
+h+='<div class="mgc"><h3>可信度分布</h3><div class="mgbar">'+Object.keys(lb).map(k=>'<span style="width:'+(lb[k]/lt*100)+'%;background:'+(L[k]||'#888')+'" title="'+E((ln[k]||k)+'：'+lb[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+Object.keys(lb).map(k=>'<span><i style="background:'+(L[k]||'#888')+'"></i>'+E(ln[k]||k)+' '+lb[k]+'</span>').join('')+'</div><p class="mgnote">鎖定的自動整理永遠不碰；自稱定案的只會送你看。</p></div>';
+h+='<div class="mgcols"><div class="mgc"><h3>誰在寫（累計・本週）</h3>'+(j.agents||[]).map(a=>'<div class="mgrow"><span>'+E(a.agent)+(a.spike?'<span class="sp">本週暴增</span>':'')+'</span><b>'+a.total+'・'+a.this_week+'</b></div>').join('')+'</div>'
++'<div class="mgc"><h3>前 10 大專案（共 '+(+j.project_count||0)+' 個）</h3>'+(j.projects||[]).map(p=>'<div class="mgrow"><span>'+E(p.project)+(p.cold?'<span class="cold">冷</span>':'')+'</span><b>'+p.count+'</b></div>').join('')+'</div></div>';
+const o=j.ops;if(o){const sh=o.share||{},TN={message:'訊息',note:'筆記',decision:'決策',status:'進度卡',claim:'告示牌（認領）',ticket:'審查單',bulletin:'布告欄'},st=Object.values(sh).reduce((a,b)=>a+(+b||0),0)||1,OC=['#9aa3b2','#e8a33d','#2a78d6','#0f7a4b','#c2410c','#7c5cc4','#6b6b6b'];
+const ks=Object.keys(sh),mk=(o.messages||{}).kinds||{},mn=(o.messages||{}).kind_names||{},cl=o.claims||{},sc=o.status||{};
+h+='<div class="mgc"><h3>交流層：訊息、告示牌、進度卡</h3><div class="mgbar">'+ks.map((k,i)=>'<span style="width:'+(sh[k]/st*100)+'%;background:'+OC[i%OC.length]+'" title="'+E((TN[k]||k)+'：'+sh[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+ks.map((k,i)=>'<span><i style="background:'+OC[i%OC.length]+'"></i>'+E(TN[k]||k)+' '+Math.round(sh[k]/st*100)+'%</span>').join('')+'</div>'
++'<div class="mgcols" style="margin-top:8px"><div><div class="mgrow"><span>訊息（還沒封存的）</span><b>'+(+(o.messages||{}).total||0)+'</b></div>'+Object.keys(mk).map(k=>'<div class="mgrow"><span>'+E(mn[k]||k)+'</span><b>'+mk[k]+'</b></div>').join('')+'</div>'
++'<div><div class="mgrow"><span>告示牌掛著</span><b>'+(+cl.open||0)+'</b></div><div class="mgrow"><span>24 小時內有效</span><b>'+(+cl.fresh||0)+'</b></div><div class="mgrow"><span>過期沒收（超過 7 天）</span><b>'+(+cl.stale_7d||0)+'</b></div>'
++(cl.piled||[]).slice(0,3).map(x=>'<div class="mgrow"><span>'+E(x.agent)+' 在 '+E(x.project)+' 堆了</span><b>'+x.count+'</b></div>').join('')
++'<div class="mgrow"><span>最近 7 天有動靜的專案</span><b>'+(+sc.active_projects||0)+'</b></div><div class="mgrow"><span>其中沒有新進度卡（只能翻訊息）</span><b>'+(+sc.missing_or_stale||0)+'</b></div></div></div>'
++((sc.examples||[]).length?'<p class="mgnote">缺進度卡的例子：'+(sc.examples||[]).slice(0,5).map(x=>E(x.project)+'（'+E(x.card)+'，最常寫的是 '+E(x.busiest)+'）').join('、')+'</p>':'')+'</div>'}
+const ar=j.archive||{};if(ar.cap)h+='<p class="mgnote">封存區 '+(+ar.count||0)+' / '+ar.cap+' 筆（回收桶 '+(+ar.trash||0)+'）・'+E(j.generated_at||'')+' 算的</p>';
+b.innerHTML=h}
+let busy=false;async function load(){if(busy||!mount()&&!document.getElementById('sec-growth'))return;busy=true;
+try{const r=await fetch('/board/api/memory/stats?weeks=12',{cache:'no-store',headers:{Accept:'application/json'}});
+if(r.status===404){render({enabled:false,error:'伺服器還沒更新到有成長報表的版本'});return}render(await r.json().catch(()=>null))}
+catch(e){render({enabled:false,error:'讀不到成長報表，等一下再試'})}finally{busy=false}}
+// 自動整理丟掉的卡片（審核分頁的唯讀分組）補「還原」鈕
+const tids={},tseen=new Set();let tbusy=false;
+// 需要時才載入：畫面上有還沒對到回收桶編號的卡片，就從新到舊一份一份讀自動整理清單，找齊就停（舊清單也找得到）
+async function trashIds(need){if(tbusy)return tids;tbusy=true;try{const r=await fetch('/board/api/review/list',{cache:'no-store',headers:{Accept:'application/json'}});const l=await r.json();
+for(const x of (Array.isArray(l)?l:[]).filter(x=>/^curate-/.test(x.id))){if(need.every(id=>tids[id]))break;if(tseen.has(x.id))continue;tseen.add(x.id);
+const q=await fetch('/board/api/review/'+encodeURIComponent(x.id),{cache:'no-store'});const j=await q.json().catch(()=>null);
+for(const t of ((j&&j.data&&j.data.tabs)||[]))for(const g of t.groups||[])if(g.readonly)for(const it of g.items||[])if(it.trash_id)tids[it.id]=it.trash_id}}catch(e){}finally{tbusy=false}return tids}
+async function addButtons(){const cards=[...document.querySelectorAll('#rvPanel .card[id^="card-a"]')].filter(c=>!c.querySelector('.cur-restore'));if(!cards.length)return;const need=cards.map(c=>c.id.slice(5));const m=need.every(id=>tids[id])?tids:await trashIds(need);
+for(const card of cards){const tid=m[card.id.slice(5)];if(!tid||card.querySelector('.cur-restore'))continue;
+const d=document.createElement('div');d.className='cur-restore';d.innerHTML='<button class="btn ghost" type="button">還原這筆</button>';
+d.firstChild.addEventListener('click',async ev=>{const bt=ev.currentTarget;bt.disabled=true;bt.textContent='還原中…';
+try{const r=await fetch('/board/api/memory/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trash_id:tid})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);bt.textContent='已還原 ✓'}catch(e){bt.disabled=false;bt.textContent='還原失敗：'+String(e.message||e).slice(0,60)}});card.append(d)}}
+const start=()=>{load();const p=document.getElementById('rvPanel');if(p)new MutationObserver(addButtons).observe(p,{childList:true,subtree:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})();</script>
+<!-- 3.0 本人記憶抽問：每天 1～2 題「這筆還對嗎？」 --><style id="qz">
+#rtQuiz{border:1px solid var(--bd);background:var(--card);border-radius:10px;padding:10px 14px;margin:0 0 12px}
+#rtQuiz h2{font-size:15px;margin:0 0 6px}#rtQuiz .qi{border-top:1px solid var(--bd);padding:8px 0}#rtQuiz .qi:first-of-type{border-top:0}
+#rtQuiz .qt{white-space:pre-wrap;overflow-wrap:anywhere}#rtQuiz .qm{font-size:12.5px;color:var(--mut);margin:2px 0 6px}
+#rtQuiz .qb{display:flex;flex-wrap:wrap;gap:6px}#rtQuiz textarea{width:100%;min-height:54px;margin-top:6px;font:inherit}
+#rtQuiz .qd{color:var(--ok);font-size:13.5px}#rtQuiz .qe{color:var(--bad);font-size:13px}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DONE={yes:'✓ 已確認',fix:'✓ 已記下更正',skip:'— 跳過，30 天內不再問'};
+function box(){let b=document.getElementById('rtQuiz');if(b)return b;const h=document.querySelector('.memory-heading');if(!h)return null;b=document.createElement('section');b.id='rtQuiz';b.hidden=true;b.setAttribute('aria-labelledby','qzT');h.after(b);return b}
+async function send(id,verdict,text,row){const err=row.querySelector('.qe');err.textContent='';row.querySelectorAll('button').forEach(x=>x.disabled=true);
+try{const r=await fetch('/board/api/experience/quiz/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,verdict,text})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);row.querySelector('.qb').outerHTML='<div class="qd">'+E(DONE[verdict])+'</div>';const t=row.querySelector('textarea');if(t)t.remove()}
+catch(e){err.textContent='沒存成：'+String(e.message||e).slice(0,80);row.querySelectorAll('button').forEach(x=>x.disabled=false)}}
+function render(j){const b=box();if(!b)return;const items=(j&&j.items)||[];if(!items.length){b.hidden=true;return}b.hidden=false;
+b.innerHTML='<h2 id="qzT">今天問你 '+items.length+' 題：這筆關於你的記憶還對嗎？</h2>'+items.map(it=>'<div class="qi" data-id="'+E(it.id)+'"><div class="qt">'+E(it.text)+'</div>'+((it.feet||[]).length?'<div class="qm">你之前補充過：<br>'+(it.feet||[]).map(E).join('<br>')+'</div>':'')+'<div class="qm">'+E([it.category,it.when,it.confidence].filter(Boolean).join('・'))+'</div>'
++(it.done?'<div class="qd">'+E(DONE[it.done]||'已回答')+'</div>':'<div class="qb"><button class="btn" type="button" data-v="yes">對</button><button class="btn ghost" type="button" data-v="fix">不對，改成…</button><button class="btn ghost" type="button" data-v="skip">跳過</button></div>')+'<div class="qe" role="status"></div></div>').join('');
+b.querySelectorAll('.qi').forEach(row=>row.addEventListener('click',ev=>{const bt=ev.target.closest('button[data-v]');if(!bt)return;const v=bt.dataset.v,id=row.dataset.id;
+if(v!=='fix')return send(id,v,'',row);let t=row.querySelector('textarea');if(!t){t=document.createElement('textarea');t.placeholder='哪裡不對？寫正確的版本';row.querySelector('.qb').after(t);t.focus();bt.textContent='送出更正';return}
+if(!t.value.trim()){t.focus();return}send(id,'fix',t.value,row)}))}
+async function load(){try{const r=await fetch('/board/api/experience/quiz',{cache:'no-store',headers:{Accept:'application/json'}});if(!r.ok)return;render(await r.json())}catch(e){}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',load);else load()})();</script>
 </body></html>

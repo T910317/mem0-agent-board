@@ -37,7 +37,7 @@ for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
 
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE": "t1", "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_CODEX_MINI": "t3",
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE": "t1", "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_CODEX_MINI": "t3",
                    "MCP_TOKEN_HERMES": "t4"})
 
 STORE = []

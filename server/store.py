@@ -330,8 +330,10 @@ class Mem0Store(Store):
         except Exception as exc:
             # 回應格式損壞等情形也可能已寄出。信件只在明確被拒時才釋放認領。
             if metadata.get("type") == "message":
-                rejected = (isinstance(exc, httpx.HTTPStatusError)
-                            and 400 <= exc.response.status_code < 500 and exc.response.status_code != 408)
+                # 連不上（拒絕連線、連線逾時）時請求根本沒送出，也算明確沒寄，放掉認領讓同號重送能成功
+                rejected = (isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                            or (isinstance(exc, httpx.HTTPStatusError)
+                                and 400 <= exc.response.status_code < 500 and exc.response.status_code != 408))
             else:
                 rejected = not self._ambiguous(exc)
             if rejected:

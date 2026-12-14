@@ -1,0 +1,23 @@
+# 叫醒員（relay/dispatch.py）：計時器叫一次就跑一次，沒信馬上結束，有信起官方 CLI 的無頭模式處理完再結束。
+# 裝法（Linux，跑在已經登入 claude／codex CLI、圓桌 MCP 設在使用者層級的那個使用者底下）：
+#   mkdir -p ~/.config/systemd/user && cp roundtable-dispatch.* ~/.config/systemd/user/
+#   把下面的路徑改成你的，設定寫進 ~/.config/roundtable-dispatch.env（chmod 600），例如：
+#     RELAY_URL=http://轉送站:8891
+#     RELAY_TOKEN=…
+#     ENGINE_CLAUDE=/home/你/.local/bin/claude -p --allowedTools "mcp__圓桌__inbox mcp__圓桌__message_send mcp__圓桌__message_ack mcp__圓桌__project_status mcp__圓桌__project_set_status mcp__圓桌__memory_search"
+#     ENGINE_CODEX=/home/你/.npm-global/bin/codex exec --skip-git-repo-check -
+#   先手動跑一次：python3 dispatch.py --once（讀得到 env 檔的話）看日誌
+#   systemctl --user daemon-reload && systemctl --user enable --now roundtable-dispatch.timer
+#   loginctl enable-linger $USER   # 沒登入也照跑、重開機自己回來
+[Unit]
+Description=Roundtable dispatcher (one batch, then exit)
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/roundtable-dispatch.env
+# 計時器的 PATH 很短：CLI 裝在家目錄的話，這裡或 env 檔要補上
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/mem0-agent-board/relay
+ExecStart=/usr/bin/python3 dispatch.py --once
+# 最久約 DISPATCH_MAX_ITEMS × 引擎數 × ENGINE_TIMEOUT（預設 3×2×1800 秒＝3 小時），留一點餘裕；改了那三個要一起調
+TimeoutStartSec=4h

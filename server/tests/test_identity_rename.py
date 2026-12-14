@@ -40,7 +40,7 @@ for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
 
-BASE_ENV = {"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_MAX": "t3",
+BASE_ENV = {"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_MAX": "t3",
             "MCP_TOKEN_HERMES": "t4", "MCP_TOKEN_HERMES_ALPHA": "t5"}
 DB = []
 TICK = [0]
@@ -235,7 +235,7 @@ vid = [m["id"] for m in DB if m["metadata"].get("subject") == "被投過票的"]
 check("old vote shows as mine", new._votes([m for m in DB if m["id"] == vid][0], "claude-laptop")["mine"] == 1)
 res = as_(new, "claude-laptop").message_vote(vid, 1)
 check("re-vote does not double count", res["up"] == 1 and res["mine"] == 1)
-check("persona writer permission kept", bool(new._names("claude-laptop") & new.PERSONA_WRITERS))
+check("persona writer permission kept", any("alpha" in new.PERSONA_OWNERS.get(a, ()) for a in new._names("claude-laptop")))
 
 # 7. 回復（新程式、身分改回 claude）：改名期間寫的 claude-laptop 紀錄算自己的
 b_rows = norm(as_(back, "claude").inbox(session="mem0-deploy", projects="mem0", include_read=True))

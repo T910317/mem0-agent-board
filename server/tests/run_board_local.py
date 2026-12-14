@@ -39,7 +39,7 @@ for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 _stubmod("experience_store", register=lambda *a, **k: None)
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
 if os.environ.get("FAKE_AGENTS") == "1":
     # v2.2.0 寄給欄測試：假的代理身分（值是假的，只為了讓收件人清單有 claude／codex 各台／hermes 各位）
     for i, n in enumerate(["CLAUDE_LAPTOP", "CODEX_LAPTOP", "CODEX_PC", "CODEX_MAX", "CODEX_MINI", "HERMES_ALPHA", "HERMES_BETA", "HERMES_GAMMA"]):
@@ -72,15 +72,15 @@ if os.environ.get("FAKE_STORE") == "1":
     # 整條走真的後端：專案卡（status 記憶）也放記憶體，Mem0 的 HTTP 用 MockTransport 接住，PUT 會真的改到這份資料
     import httpx
     _store = list(S._list_all())
-    for i, (p, stage, pp) in enumerate([("mem0", "implementing", "yes"), ("whiteboard-v2", "verifying", ""), ("pingpong", "implementing", "no")]):
+    for i, (p, stage) in enumerate([("mem0", "implementing"), ("whiteboard-v2", "verifying"), ("waiting", "implementing")]):
         _store.append({"id": "11111111-0000-4000-8000-%012d" % i, "agent_id": "claude", "created_at": "2026-10-18T09:00:00+08:00",
                        "updated_at": "2026-10-19T0%d:00:00+08:00" % (i + 1),
                        "memory": "名稱：%s 測試卡\n現在：本機測試\n- [x] 第一步\n- [ ] 第二步" % p,
-                       "metadata": {"type": "status", "project": p, "stage": stage, **({"pingpong": pp} if pp else {})}})
+                       "metadata": {"type": "status", "project": p, "stage": stage}})
     if os.environ.get("FAKE_STORE_WAITING") == "1":
-        # 用真的後端算 blocked_on_user：pingpong 的「現在」在等使用者（含要跳脫的 <>），whiteboard-v2 是第一個沒勾的小目標在等使用者
+        # 用真的後端算 blocked_on_user：waiting 的「現在」在等使用者（含要跳脫的 <>），whiteboard-v2 是第一個沒勾的小目標在等使用者
         _card = {m["metadata"]["project"]: m for m in _store if m["metadata"].get("type") == "status"}
-        _card["pingpong"]["memory"] = "名稱：pingpong 測試卡\n現在：等使用者決定 <乒乓> 要不要先只開 mem0\n- [x] 第一步\n- [ ] 第二步"
+        _card["waiting"]["memory"] = "名稱：waiting 測試卡\n現在：等使用者決定 <測試> 要不要先只開 mem0\n- [x] 第一步\n- [ ] 第二步"
         _card["whiteboard-v2"]["memory"] = "名稱：whiteboard-v2 測試卡\n現在：本機測試\n- [x] 第一步\n- [ ] 等使用者批准上線"
     for i in range(int(os.environ.get("FAKE_STORE_MANY") or 0)):
         # v2.3.0：卡片多到白板要捲動，才看得出更新時捲動位置有沒有跑掉
@@ -96,17 +96,17 @@ if os.environ.get("FAKE_STORE") == "1":
             for m in _store:
                 if m["id"] == mid:
                     m.update(memory=d["text"], metadata=d["metadata"])
-                    print("[假站] Mem0 PUT", mid[-4:], {k: v for k, v in d["metadata"].items() if k.startswith(("pingpong", "status_at"))}, flush=True)
+                    print("[假站] Mem0 PUT", mid[-4:], {k: v for k, v in d["metadata"].items() if k.startswith(("priority", "status_at"))}, flush=True)
         return httpx.Response(200, json={"results": []})
     S.STORE.http = lambda: httpx.Client(base_url="http://fake", transport=httpx.MockTransport(_mock))
     S._feed = _REAL_FEED
     if os.environ.get("FAKE_BLOCKED") == "1":
-        # v2.1.0：後端還沒算 blocked_on_user 時，先假裝 pingpong 卡在使用者（有那一句）、whiteboard-v2 卡住但沒那一句
+        # v2.1.0：後端還沒算 blocked_on_user 時，先假裝 waiting 卡在使用者（有那一句）、whiteboard-v2 卡住但沒那一句
         _wb = S._whiteboard
 
         def _whiteboard_blocked(items):
             st, rs = _wb(items)
-            why = {"pingpong": "等使用者決定 &lt;乒乓&gt; 要不要先只開 mem0", "whiteboard-v2": ""}
+            why = {"waiting": "等使用者決定 &lt;測試&gt; 要不要先只開 mem0", "whiteboard-v2": ""}
             for s in st:
                 s.setdefault("blocked_on_user", s["project"] in why)
                 s.setdefault("blocked_why", why.get(s["project"], ""))
@@ -184,36 +184,6 @@ if os.environ.get("FAKE_PRIO_AVATAR") == "1":
         raw = json.dumps(out, ensure_ascii=False).encode()
         await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json; charset=utf-8")]})
         await send({"type": "http.response.body", "body": raw})
-
-if os.environ.get("FAKE_PINGPONG") == "1":
-    # 假的乒乓開關（v2.0.0 網頁測試用）：statuses 帶 pingpong，POST /board/api/project/pingpong 切換，只記在記憶體
-    PING = {}
-    for s in FEED.get("statuses", []):
-        s["pingpong"] = PING.setdefault(s.get("project"), False)
-
-    async def app(scope, receive, send, _inner=S.board_app):
-        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/board/api/project/pingpong":
-            body = b""
-            while True:
-                msg = await receive()
-                body += msg.get("body", b"")
-                if not msg.get("more_body"):
-                    break
-            d = json.loads(body or b"{}")
-            p = d.get("project")
-            status, out = (404, {"error": "這個專案沒有進度卡"}) if p not in PING else (200, None)
-            if out is None:
-                PING[p] = bool(d.get("on"))
-                for s in FEED["statuses"]:
-                    if s.get("project") == p:
-                        s["pingpong"] = PING[p]
-                out = {"project": p, "pingpong": PING[p]}
-                print("[假站] 乒乓開關：", p, PING[p], flush=True)
-            raw = json.dumps(out, ensure_ascii=False).encode()
-            await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json; charset=utf-8")]})
-            await send({"type": "http.response.body", "body": raw})
-            return
-        await _inner(scope, receive, send)
 
 import uvicorn  # noqa: E402
 uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
