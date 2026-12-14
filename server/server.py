@@ -30,6 +30,7 @@ import urllib.parse
 
 import anyio
 import httpx
+import secret_rules
 import diagnostics as _diag
 import ssh_keys as _sshk
 from http_pool import ClientPool
@@ -668,7 +669,17 @@ def _clean(s: str, name: str, limit: int = 1000) -> str:
 
 def _body(s: str, name: str, limit: int = 1000) -> str:
     """內文：去掉開頭自帶的 [狀態]／[筆記] 等標籤（工具會自己加），避免重複或冒充別種記憶。"""
-    return _clean(TAG_RE.sub("", _clean(s, name, limit)), name, limit)
+    text = _clean(TAG_RE.sub("", _clean(s, name, limit)), name, limit)
+    fields = {"subject": "主旨", "body": "留言內文", "summary": "摘要", "title": "標題", "content": "記憶內文"}
+    secret_rules.check(text, fields.get(name, "內文"))
+    return text
+
+
+def _guard(**fields) -> None:
+    """其他會存下來的自由文字欄位，寫入前先擋疑似密碼／金鑰。鍵＝欄位中文名，值＝原文（先檢查再存，不會存一半）。"""
+    for name, text in fields.items():
+        if text:
+            secret_rules.check(str(text), name)
 
 
 FOOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} 使用者補充：")  # 使用者在公告欄加的註腳，一行一條接在原文最後；只有伺服器能寫
@@ -893,6 +904,7 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
     Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
     做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。"""
     p, t = _proj(project), _clean(target, "target", 80).lower()
+    _guard(目標=t)
     me = current_agent.get()
     sess = _label(session)
     text = "[進行中] " + _body(summary, "summary")
@@ -1604,6 +1616,7 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
         raise ValueError(f"一則最多寄給 {TO_MAX} 位")
     parts, rerouted = _route_guard(frm, fs, parts)  # 守門放在 TO_MAX 檢查之後，加預設收件人可多一位
     t = ",".join(parts)
+    secret_rules.check((ref or "").strip()[:200], "參考位置")
     subj = _body(subject, "subject")
     if len(subj) > 80:
         raise ValueError("subject 太長（上限 80 字），細節請放 body 或 ref 檔案")
@@ -1793,6 +1806,7 @@ def message_close(message_id: str, reason: str, session: str = "", undo: bool = 
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
     _guard_msg(message_id)
+    _guard(結案理由=reason)
     return _close(who, message_id, reason, undo=undo)
 
 
@@ -1810,6 +1824,7 @@ def message_recall(message_id: str, reason: str, session: str = "", undo: bool =
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
     _guard_msg(message_id)
+    _guard(撤回理由=reason)
     return _recall(who, message_id, reason, undo=undo)
 
 
@@ -3580,6 +3595,7 @@ def review_open(reviewers: str, title: str, target: str = "", project: str = "",
     mode 預設 goldfish（大象金魚：審查者盲審，不接圓桌、不讀檔、不帶前情），這時 packet 必填——把要審的內容、
     要它回答的問題、必要的程式片段全部寫進去（8000 字內），不要只放連結或路徑。mode=context 才是一般帶脈絡的審查。
     Claude 的對話串請帶 session=串名。"""
+    _guard(標題=title, 標的=target, 審查說明=body, 審查包=packet)
     return _review_open(current_agent.get(), reviewers, title, target, project, body, session, mode, packet)
 
 
@@ -3590,6 +3606,7 @@ def review_verdict(ticket_id: str, verdict: str, reason: str, items: str = "", c
     items＝新增的待改項（一行一項；退回時必填，有條件通過時寫條件）。checked＝複驗時已修好的項次（例如 "1,3"）。
     待改清單沒全勾不能判 pass。判定結果會自動寄給送審者；退回後送審者用 review_fixed 會自動請你複驗。
     金魚盲審的單要帶 blind=true，表示這個判定來自只看過 packet 的全新上下文（看過前情就另開乾淨的上下文重審）。"""
+    _guard(判定理由=reason, 待改項=items)
     return _review_verdict(current_agent.get(), ticket_id, verdict, reason, items, checked, session, blind)
 
 
@@ -3597,12 +3614,14 @@ def review_verdict(ticket_id: str, verdict: str, reason: str, items: str = "", c
 def review_fixed(ticket_id: str, note: str = "", session: str = "", packet: str = "") -> dict:
     """送審者改完了：把退回（或有條件通過）的審查單送回原審查者複驗，輪次加一，自動寄信給審查者。note 寫改了什麼。
     金魚盲審的單要附新的 packet（修改後的完整內容；還沒勾的待改項伺服器會自動附在後面），審查者每輪都重開上下文。"""
+    _guard(修改說明=note, 審查包=packet)
     return _review_fixed(current_agent.get(), ticket_id, note, session, packet)
 
 
 @mcp.tool()
 def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
     """送審者撤銷審查單（不用審了）。送審信會一併結案。"""
+    _guard(撤回理由=reason)
     return _review_withdraw(current_agent.get(), ticket_id, reason, session)
 
 
@@ -4453,6 +4472,7 @@ def memory_update(memory_id: str, content: str, base_version: str, reason: str =
     sess = _label(session)
     body = _body(_foot_strip(content), "content")  # 註腳行不收，下面用舊記錄的接回去
     why = (reason or "").strip()[:300]
+    secret_rules.check(why, "修改理由")
     with _write_lock:
         m = _find_memory(memory_id)
         md = dict(m.get("metadata") or {})
@@ -4488,6 +4508,7 @@ def memory_delete(memory_id: str, reason: str, base_version: str, session: str =
     me = current_agent.get()
     sess = _label(session)
     why = _clean(reason, "reason", 300)
+    _guard(刪除理由=why)
     with _write_lock:
         m = _find_memory(memory_id)
         t = (m.get("metadata") or {}).get("type")
@@ -4529,6 +4550,7 @@ def memory_restore(trash_id: str, reason: str = "") -> dict:
     """把 memory_delete 刪掉的記憶原樣還原（內容、原作者、專案、類型都照舊；Mem0 會給新的 id，舊 id 記在 orig_id）。
     trash_id 用 memory_trash 查。同一筆只能還原一次；專案已有新的 status 時不能還原舊 status（請用 project_set_status 合併）。"""
     me = current_agent.get()
+    _guard(還原理由=(reason or "").strip()[:300])
     with _write_lock:
         a = next((x for x in _archive_list() if x.get("id") == trash_id), None)
         am = dict((a or {}).get("metadata") or {})
