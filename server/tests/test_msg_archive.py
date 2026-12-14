@@ -533,8 +533,26 @@ FAULT["delete_noop"] = True
 check("先模擬搬一半", failed(lambda: S._archive_msg(DB[mid])) and mid in DB)
 FAULT["delete_noop"] = False
 S.message_recall(mid, "搬到一半才撤回")
-check("舊封存副本不能蓋掉新事件", failed(lambda: S._archive_msg(DB[mid])) and mid in DB
+check("搬一半後才撤回：過期副本換新，新事件跟著進封存", not failed(lambda: S._archive_msg(DB[mid])) and mid not in DB
       and len(zone(ARCH)) == 1 and events(mid)[0]["reason"] == "搬到一半才撤回")
+
+reset()
+msg(mid)
+for n in range(S.RECALL_LOG_MAX + 10):
+    S.message_recall(mid, "反覆撤回")
+    S.message_recall(mid, "反覆撤回", undo=True)
+ev = events(mid)
+check("撤回紀錄只留第一筆＋最近的，共 RECALL_LOG_MAX 筆", len(ev) == S.RECALL_LOG_MAX and ev[0]["kind"] == "撤回"
+      and ev[-1]["kind"] == "取消撤回")
+
+reset()
+msg(mid)
+FAULT["delete_noop"] = True
+failed(lambda: S._archive_msg(DB[mid]))
+FAULT["delete_noop"] = False
+a = next(iter(zone(ARCH).values()))
+a["metadata"]["recall_log"] = '{"id":"x","kind":"recall","reason":"不明來源"}'
+check("副本紀錄來路不明（不是少了後來幾筆）仍停下給人看", failed(lambda: S._archive_msg(DB[mid])) and mid in DB)
 
 print("\n全部通過" if not fails else "\n有 %d 項失敗：%s" % (len(fails), "、".join(fails)))
 sys.exit(1 if fails else 0)

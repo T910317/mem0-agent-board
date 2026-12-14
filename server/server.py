@@ -1141,11 +1141,17 @@ def _recall_history(m: dict) -> str:
     return _recall_line(event)
 
 
+RECALL_LOG_MAX = 100  # 撤回紀錄最多留幾筆（第一筆＋最近的）；反覆撤回／取消不會讓一封信的欄位無限長大
+
+
 def _append_recall(m: dict, md: dict, actor: str, kind: str, reason: str, replacement: str = "") -> None:
     prior = _recall_history(m)
     line = _recall_line({"id": str(uuid.uuid4()), "at": _now_tw(), "actor": actor, "kind": kind,
                          "reason": reason, "superseded_by": replacement})
-    md["recall_log"] = prior + "\n" + line if prior else line
+    lines = (prior.split("\n") if prior else []) + [line]
+    if len(lines) > RECALL_LOG_MAX:  # 留第一筆（最早的原因）和最近的
+        lines = lines[:1] + lines[-(RECALL_LOG_MAX - 1):]
+    md["recall_log"] = "\n".join(lines)
 
 
 def _save_closed_state(m: dict, md: dict, *, restore_on_log_loss: bool = False) -> dict:
@@ -4616,8 +4622,18 @@ def _archive_msg(m: dict) -> str:
 
     copies = _archived_copies(oid)
     # 依原編號查封存時會取最早副本。若上次複製後才撤回，不能讓舊副本蓋掉後來的紀錄。
-    if any(_recall_history(_unarchived(a)) != _recall_history(m) for a in copies):
-        raise ShownError("封存副本的撤回紀錄與原留言不一致，原留言沒刪")
+    cur = _recall_history(m)
+    stale = [a for a in copies if _recall_history(_unarchived(a)) != cur]
+    for a in stale:
+        old = _recall_history(_unarchived(a))
+        if old and not cur.startswith(old + "\n"):  # 不是「少了後來幾筆」的舊副本，不知道誰對，停下來給人看
+            raise ShownError("封存副本的撤回紀錄與原留言不一致，原留言沒刪")
+    for a in stale:  # 上次搬到一半之後才撤回：原留言還在，舊副本是過期的，刪掉重抄
+        _st_delete(a["id"])
+    if stale:
+        copies = _archived_copies(oid)
+        if any(_recall_history(_unarchived(a)) != cur for a in copies):
+            raise ShownError("過期的封存副本刪不掉，原留言沒刪")
     ok = next((a for a in copies if same(a)), None)  # 上次搬到一半（副本存了、原留言沒刪）就不再存一份
     if ok is None:
         _st_add(MSG_ARCHIVE_UID, m.get("agent_id") or None, m.get("memory") or "", md)  # 舊留言沒作者就不帶
