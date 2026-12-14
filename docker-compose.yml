@@ -91,6 +91,7 @@ services:
     env_file: .env
     environment:
       RT_STORE: ${RT_STORE:-pg}
+      RT_PG_HNSW: ${RT_PG_HNSW-core,ops}   # 只有 RT_STORE=pg-split 用：哪幾張表建向量索引；設成空的＝都不建、全掃
       # 圓桌自己的表放在跟 Mem0 同一個資料庫。要接外部的 Postgres，用 docker-compose.override.yml 覆寫這一行。
       DATABASE_URL: postgresql://${PG_USER:-roundtable}:${POSTGRES_PASSWORD}@postgres:5432/${PG_DB:-roundtable}
       EMB_URL: http://embed:8080

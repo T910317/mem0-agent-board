@@ -588,6 +588,88 @@ def _list_all() -> list:
     return _copy_rows(rows)
 
 
+# ── 3.5：叫資料庫先篩（RT_STORE=pg-split 才有；其他後端照舊整批撈再篩，行為不變）──
+# 收件匣、認領原本都靠 _list_all 把兩層整批搬出來再用程式篩；原則記憶層（筆記、決策、進度卡）只會一直長，
+# 搬的量跟著長。能篩的後端改成只問資料庫要「留言＋最近 ACTIVE_DAYS 天寫過的」（收件匣）或「認領」（告示牌）。
+_find_stats = {"calls": 0, "inbox_hits": 0, "inbox_fetches": 0}
+_inbox_cache = {"rows": None, "at": 0.0, "gen": -1, "store": None}
+_inbox_lock = threading.Lock()
+
+
+def _can_find() -> bool:
+    return bool(getattr(STORE, "can_find", False))
+
+
+def _find_rows(types=None, since=None) -> list:
+    """兩層裡符合種類／建立時間的列，直接問資料庫（不經快取，一定是最新的）。先原則層再交流層、照編號去重，跟 _list_all 一樣。"""
+    seen = {}
+    for uid in _list_layers():
+        _find_stats["calls"] += 1
+        for m in STORE.find(uid, types=types, since=since):
+            seen.setdefault(m.get("id"), m)
+    return list(seen.values())
+
+
+def _claim_rows() -> list:
+    """所有告示牌（claim）。能篩的後端直接查資料庫（最新，給 claim_create 的「先查後寫」用）；否則從 _list_all 篩。"""
+    if _can_find():
+        return _find_rows(("claim",))
+    return [m for m in _list_all() if _match(m, type="claim")]
+
+
+def _inbox_fetch() -> list:
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=ACTIVE_DAYS)
+    seen = {}
+    for m in _find_rows(("message",)) + _find_rows(None, since):  # 留言＋最近有動靜的（_active 判斷誰在線要用）
+        seen.setdefault(m.get("id"), m)
+    return list(seen.values())
+
+
+def _inbox_rows() -> list:
+    """收件匣要用的列。後端不能篩：照舊 _list_all。能篩：
+    - 整批快取剛好是新的就直接用（它是超集合，結果一樣，不用再問資料庫）；
+    - 否則只問資料庫要留言＋最近 ACTIVE_DAYS 天寫過的，另記一份短快取（跟 _list_all 同一個版本號，本程序一寫入就作廢；
+      同時一群等信器來也只查一次）。"""
+    if not _can_find():
+        return _list_all()
+    if LIST_CACHE_S <= 0:
+        _find_stats["inbox_fetches"] += 1
+        return _inbox_fetch()
+    rows = _list_cached_rows()
+    if rows is not None:
+        return _copy_rows(rows)
+
+    def cached():
+        with _list_meta_lock:
+            c = _inbox_cache
+            if (c["rows"] is not None and c["store"] is STORE and c["gen"] == _list_cache["gen"]
+                    and time.monotonic() - c["at"] < LIST_CACHE_S):
+                _find_stats["inbox_hits"] += 1
+                return c["rows"]
+        return None
+
+    rows = cached()
+    if rows is not None:
+        return _copy_rows(rows)
+    with _inbox_lock:
+        rows = cached()
+        if rows is not None:
+            return _copy_rows(rows)
+        with _list_meta_lock:
+            gen, t0 = _list_cache["gen"], time.monotonic()
+        _find_stats["inbox_fetches"] += 1
+        rows = _inbox_fetch()
+        with _list_meta_lock:
+            if _list_cache["gen"] == gen:  # 查的途中有人寫入就不存
+                _inbox_cache.update(rows=rows, at=t0, gen=gen, store=STORE)
+    return _copy_rows(rows)
+
+
+def _claim_guard(target: str):
+    """認領／放掉同一個目標時的跨程序鎖（pg-split 用資料庫鎖；其他後端什麼都不做，只靠本程序的 _write_lock）。"""
+    return STORE.claim_guard(_norm(target)) if _can_find() else contextlib.nullcontext()
+
+
 def _list_cache_stats() -> dict:
     """/health 用：快取命中幾次、真撈幾次、TTL；上線後看 fetches／(hits+fetches) 就知道有沒有省到。"""
     with _list_meta_lock:
@@ -598,7 +680,8 @@ def _list_cache_stats() -> dict:
     return {"hits": h, "fetches": f, "hit_rate": round(h / (h + f), 3) if h + f else None, "ttl_s": LIST_CACHE_S,
             "age_s": age, "store_list_calls": _store_list_calls["n"],
             "stale_s": LIST_STALE_S, "stale_hits": sh, "bg_refresh": bg, "bg_errors": be,
-            "patch_on": LIST_PATCH, "patches": pn, "patch_fallbacks": pf}
+            "patch_on": LIST_PATCH, "patches": pn, "patch_fallbacks": pf,
+            "find": {**_find_stats, "notes": list(getattr(STORE, "notes", []))} if _can_find() else None}
 
 
 def _st_add(uid: str, agent_id, text: str, metadata: dict) -> dict:
@@ -701,8 +784,7 @@ def _version(text: str) -> str:
 
 def _claims(t: str) -> list:
     """同一個 target 的所有 claim，不分專案（同一台機器掛在哪個專案下被認領都算）。"""
-    return [m for m in _list_all()
-            if _match(m, type="claim") and _norm((m.get("metadata") or {}).get("target")) == _norm(t)]
+    return [m for m in _claim_rows() if _norm((m.get("metadata") or {}).get("target")) == _norm(t)]
 
 
 def _clean(s: str, name: str, limit: int = 1000) -> str:
@@ -896,7 +978,7 @@ def _nudge_gate_claim(me: str, project: str, target: str, summary: str) -> None:
         return
     if RECEIPT_RE.search(summary or ""):
         raise ValueError("（直接擋模式）告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
-    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    mine = [m for m in _claim_rows() if _match(m, project=project) and m.get("agent_id") in _names(me)]
     if len(mine) >= CLAIM_PILE and not any(_norm((m.get("metadata") or {}).get("target")) == _norm(target) for m in mine):
         raise ValueError(f"（直接擋模式）你在 {project} 已掛著 {len(mine)} 張告示牌；先把做完的 claim_release 再掛新的。")
 
@@ -907,7 +989,8 @@ def _nudge_send(me: str, project: str, subject: str) -> list:
         return []
     items = _list_all()
     out = _nudge_card(project, items)
-    mine = [m for m in items if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)
+    mine = [m for m in (_claim_rows() if _can_find() else items)
+            if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)
             and _age_hours(m) <= CLAIM_TTL_HOURS]
     if not mine:
         out.append(f"你在 {project} 沒有掛著有效的告示牌；開工前請 claim_create（像電閘上鎖），收工 claim_release。")
@@ -918,7 +1001,7 @@ def _nudge_claim(me: str, project: str, summary: str) -> list:
     if not NUDGE_ON:
         return []
     out = []
-    mine = [m for m in _list_all() if _match(m, type="claim", project=project) and m.get("agent_id") in _names(me)]
+    mine = [m for m in _claim_rows() if _match(m, project=project) and m.get("agent_id") in _names(me)]
     if len(mine) >= CLAIM_PILE:
         out.append(f"你在 {project} 現在掛著 {len(mine)} 張告示牌；做完的請 claim_release，牌子堆太多大家就不看了。")
     if RECEIPT_RE.search(summary or ""):
@@ -936,7 +1019,7 @@ def claim_check(project: str = "", target: str = "") -> list:
     p = _proj(project) if project.strip() else None
     t = _norm(target) if target.strip() else None
     out = []
-    for m in _list_all():
+    for m in _claim_rows():
         if not _match(m, type="claim", project=p):
             continue
         if t and _norm((m.get("metadata") or {}).get("target")) != t:
@@ -959,7 +1042,7 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
     md = {"project": p, "type": "claim", "target": t}
     if sess:
         md["session"] = sess
-    with _write_lock:
+    with _claim_guard(t), _write_lock:  # 先拿資料庫鎖再拿本程序鎖：等別台時不擋住本程序其他寫入
         mine, stale = None, []
         for m in _claims(t):
             if m.get("agent_id") in _names(me):  # 舊名開的 claim 也算自己的
@@ -998,7 +1081,7 @@ def claim_release(project: str, target: str, session: str = "") -> dict:
     _proj(project)
     t = _clean(target, "target", 80)
     sess = _label(session)
-    with _write_lock:
+    with _claim_guard(t), _write_lock:
         mine = [m for m in _claims(t) if m.get("agent_id") in _names(current_agent.get())]
         kept = []
         if sess:
@@ -2368,7 +2451,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     scoped = (bool(label) and me in sub_ids) or bool((projects or "").strip())
     want = _proj_filter(projects) if scoped else (lambda proj: True)
     out = []
-    items = _list_all()
+    items = _inbox_rows()  # 3.5：能篩的後端只拿留言＋最近幾天寫過的，不再整批撈兩層
     by_id = {m.get("id"): m for m in items}
     old = {}
 
