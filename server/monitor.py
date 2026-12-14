@@ -1378,3 +1378,181 @@ def start(search_fn=None, snapshot_fn=None, emb_url: str = "", emb_model: str = 
 
 def series(rng: str = "24h") -> dict:
     return COLLECTOR.series(rng)
+
+
+# ───────────────────────── 警報、月報、Home Assistant（2026-12-14） ─────────────────────────
+# 警報只看監控已經算好的數字，不另外量；門檻都能用環境變數改：
+#   MONITOR_ALERT_SEARCH_P50_MS  搜尋中位數超過幾毫秒（預設 1500）
+#   MONITOR_ALERT_SEARCH_P95_MS  搜尋最慢 5% 超過幾毫秒（預設 5000）
+#   MONITOR_ALERT_TOOL_ERR       24 小時工具錯誤幾次以上（預設 20）
+#   MONITOR_ALERT_MCP_ERR        24 小時連線錯誤幾次以上（預設 20）
+#   MONITOR_ALERT_HIT1           最近一次每晚考題第 1 名命中率低於多少（預設 0.75）
+#   MONITOR_ALERT_PRIMARY        向量服務主節點接住比例低於多少（預設 0.9，24 小時至少 50 次才算）
+#   MONITOR_ALERT_EVAL_DAYS      每晚考題超過幾天沒考完（預設 2）
+
+def _envf(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return float(default)
+
+
+def _hm(iso) -> str:
+    """'2026-12-14T09:30:00Z' → 當地 '12/14 17:30'；看不懂就空字串。"""
+    try:
+        d = dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone(TZ)
+        return f"{d.month}/{d.day} {d.hour:02d}:{d.minute:02d}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def alerts(data: dict, breaker: dict = None, now: float = None) -> list:
+    """從 series() 的結果（加上重排序保險絲狀態）整理成白話警報：[{key, level: crit|warn, text}]，嚴重的排前面。"""
+    now = time.time() if now is None else now
+    sm = (data or {}).get("summary") or {}
+    out = []
+    add = lambda key, level, text: out.append({"key": key, "level": level, "text": text})
+    for n in (data or {}).get("nodes") or []:
+        label, st = n.get("label") or n.get("key"), n.get("state")
+        if st == "down":
+            since = _hm(n.get("since"))
+            add("node_down:" + str(n.get("key")), "crit", f"{label} 不通" + (f"（{since} 起）" if since else ""))
+        elif st == "unknown":
+            add("node_unknown:" + str(n.get("key")), "warn", f"{label} 超過 3 分鐘沒有探測結果")
+        elif st == "slow":
+            add("node_slow:" + str(n.get("key")), "warn", f"{label} 回應變慢（{round(n.get('ms') or 0)} ms）")
+    s = sm.get("search_ms_24h") or {}
+    p50, p95 = s.get("p50"), s.get("p95")
+    lim50, lim95 = _envf("MONITOR_ALERT_SEARCH_P50_MS", 1500), _envf("MONITOR_ALERT_SEARCH_P95_MS", 5000)
+    if p50 is not None and p50 > lim50:
+        add("search_p50", "warn", f"搜尋通常要 {p50 / 1000:.1f} 秒（門檻 {lim50 / 1000:.1f} 秒）")
+    if p95 is not None and p95 > lim95:
+        add("search_p95", "warn", f"最慢那 5% 的搜尋要 {p95 / 1000:.1f} 秒（門檻 {lim95 / 1000:.1f} 秒）")
+    if breaker and breaker.get("state") == "open":
+        add("rerank_open", "warn", f"重排序保險絲跳脫中（{breaker.get('last_code') or '失敗'}）：搜尋先不重排，"
+                                   f"約 {breaker.get('reopen_in_s') or 0} 秒後再試")
+    e = sm.get("errors_24h") or {}
+    if (e.get("tool") or 0) >= _envf("MONITOR_ALERT_TOOL_ERR", 20):
+        add("tool_err", "warn", f"24 小時工具出錯 {e.get('tool')} 次")
+    if (e.get("mcp") or 0) >= _envf("MONITOR_ALERT_MCP_ERR", 20):
+        add("mcp_err", "warn", f"24 小時連線出錯 {e.get('mcp')} 次")
+    emb = sm.get("emb_24h") or {}
+    share = emb.get("primary_share")
+    if share is not None and (emb.get("calls") or 0) >= 50 and share < _envf("MONITOR_ALERT_PRIMARY", 0.9):
+        add("emb_primary", "warn", f"向量服務主節點只接住 {share * 100:.0f}%，其餘落到備援")
+    ev = sm.get("eval") or {}
+    if ev.get("hit1") is not None and ev["hit1"] < _envf("MONITOR_ALERT_HIT1", 0.75):
+        add("eval_hit1", "warn", f"每晚考題第 1 名命中率 {ev['hit1'] * 100:.0f}%（{ev.get('date')}）")
+    if ev.get("date"):
+        try:
+            age = (dt.datetime.fromtimestamp(now, TZ).date() - dt.date.fromisoformat(ev["date"])).days
+        except ValueError:
+            age = 0
+        if age > _envf("MONITOR_ALERT_EVAL_DAYS", 2):
+            add("eval_stale", "warn", f"每晚考題 {age} 天沒考完（最後一次 {ev['date']}）")
+    out.sort(key=lambda a: a["level"] != "crit")
+    return out
+
+
+def ha_state(data: dict, breaker: dict = None, now: float = None) -> dict:
+    """給 Home Assistant 的扁平數字（RESTful 感測器一個欄位一顆）；alert_text 截在 250 字內（HA 狀態上限 255）。"""
+    sm = (data or {}).get("summary") or {}
+    nodes = (data or {}).get("nodes") or []
+    al = alerts(data, breaker, now)
+    pick = lambda d, k: (d or {}).get(k)
+    text = "；".join(a["text"] for a in al) or "正常"
+    return {
+        "generated": (data or {}).get("generated"),
+        "search_p50_ms": pick(sm.get("search_ms_24h"), "p50"), "search_p95_ms": pick(sm.get("search_ms_24h"), "p95"),
+        "tool_p50_ms": pick(sm.get("tool_ms_24h"), "p50"), "tool_p95_ms": pick(sm.get("tool_ms_24h"), "p95"),
+        "emb_p50_ms": pick(sm.get("emb_24h"), "p50_ms"), "emb_primary_share": pick(sm.get("emb_24h"), "primary_share"),
+        "calls_24h": pick(sm.get("calls_24h"), "human"), "poll_24h": pick(sm.get("calls_24h"), "poll"),
+        "errors_tool_24h": pick(sm.get("errors_24h"), "tool"), "errors_mcp_24h": pick(sm.get("errors_24h"), "mcp"),
+        "eval_hit1": pick(sm.get("eval"), "hit1"), "eval_hit5": pick(sm.get("eval"), "hit5"),
+        "nodes_total": len(nodes), "nodes_down": sum(1 for n in nodes if n.get("state") == "down"),
+        "nodes_unknown": sum(1 for n in nodes if n.get("state") == "unknown"),
+        "rerank_state": (breaker or {}).get("state", "off"), "rerank_trips": (breaker or {}).get("trips", 0),
+        "alerts_count": len(al), "alerts_crit": sum(1 for a in al if a["level"] == "crit"),
+        "alert_text": text if len(text) <= 250 else text[:249] + "…",
+        "alerts": al,
+    }
+
+
+def _month_bounds(month: str, now: float):
+    """'2026-12' → (當地月初 epoch, 下個月初 epoch, '2026-12')；空字串＝這個月。"""
+    if month:
+        if not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise ValueError("月份格式要像 2026-12")
+        y, m = int(month[:4]), int(month[5:])
+        if not 1 <= m <= 12 or y < 2000:
+            raise ValueError("月份格式要像 2026-12")
+    else:
+        d = dt.datetime.fromtimestamp(now, TZ)
+        y, m = d.year, d.month
+    a = dt.datetime(y, m, 1, tzinfo=TZ)
+    b = dt.datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=TZ)
+    return a.timestamp(), b.timestamp(), f"{y:04d}-{m:02d}"
+
+
+def _month_core(c, a: float, b: float, key: str) -> dict:
+    if c is None:
+        return {"month": key, "days_with_data": 0, "days_in_month": round((b - a) / 86400)}
+    rows = c.execute("SELECT day, data FROM agg_1d WHERE day >= ? AND day < ? ORDER BY day",
+                     (key + "-01", key + "-32")).fetchall()
+    days = []
+    for d, x in rows:  # 格式不對的舊日子跳過，不讓整個月報壞掉
+        try:
+            blob = json.loads(x)
+            blob["calls"]["human"], blob["search_ms"], blob["tool_ms"], blob["emb"]["primary"], blob["errors"]
+        except (TypeError, KeyError, ValueError):
+            continue
+        days.append((d, blob))
+    out = {"month": key, "days_with_data": len(days), "days_in_month": round((b - a) / 86400)}
+    if not days:
+        return out
+    m = _merge([x for _, x in days])
+    writes = {"add": 0, "update": 0, "delete": 0}
+    for _, x in days:
+        for k in writes:
+            writes[k] += (x.get("writes") or {}).get(k, 0)
+    out.update(calls=m["calls"], tool_ms=m["tool_ms"], search_ms=m["search_ms"], errors=m["errors"], writes=writes,
+               emb={"calls": m["emb"]["calls"], "p50_ms": m["emb"].get("p50_ms"),
+                    "primary_share": round(m["emb"]["primary"] / m["emb"]["calls"], 3) if m["emb"]["calls"] else None})
+    labels = dict(c.execute("SELECT node, label FROM node_state").fetchall())
+    out["nodes"] = [{"key": k, "label": labels.get(k, k), "uptime": round(v["up"] / v["n"], 4) if v["n"] else None,
+                     "ms_avg": round(v["ms_sum"] / v["ms_n"], 1) if v["ms_n"] else None}
+                    for k, v in sorted(m["node"].items(), key=lambda kv: (kv[1]["up"] / kv[1]["n"]) if kv[1]["n"] else 1)]
+    out["top_tools"] = sorted(m["by_tool"].items(), key=lambda kv: -kv[1])[:5]
+    busy = max(days, key=lambda dx: dx[1]["calls"]["human"])
+    out["busiest_day"] = {"day": busy[0], "calls": busy[1]["calls"]["human"]}
+    slow = [(d, x["search_ms"].get("p50")) for d, x in days if x["search_ms"].get("p50") is not None]
+    if slow:
+        d, v = max(slow, key=lambda dv: dv[1])
+        out["slowest_day"] = {"day": d, "search_p50": v}
+    ev = c.execute("SELECT hit1, hit5 FROM eval_daily WHERE day >= ? AND day < ? AND finished IS NOT NULL AND error IS NULL"
+                   " AND hit1 IS NOT NULL", (key + "-01", key + "-32")).fetchall()
+    if ev:
+        out["eval"] = {"n": len(ev), "hit1_avg": round(sum(r[0] for r in ev) / len(ev), 4),
+                       "hit1_min": min(r[0] for r in ev),
+                       "hit5_avg": (round(sum(h5) / len(h5), 4) if (h5 := [r[1] for r in ev if r[1] is not None]) else None)}
+    return out
+
+
+def monthly(month: str = "", collector: "Collector" = None, now: float = None) -> dict:
+    """月報：某個月（當地時間）每日彙總併起來，附上前一個月的同樣數字好比較。今天還沒併進每日彙總，不算。"""
+    col = collector or COLLECTOR
+    now = col.now() if now is None else now
+    a, b, key = _month_bounds(month, now)
+    pa, pb, pkey = _month_bounds("", a - 86400)
+    if not os.path.isfile(col.db_path):  # 監控還沒建資料庫：回空月報，不在讀的時候建檔
+        cur, prev = _month_core(None, a, b, key), _month_core(None, pa, pb, pkey)
+    else:  # 唯讀連線：網頁讀月報不搶背景執行緒的寫入鎖
+        c = sqlite3.connect(f"file:{urllib.parse.quote(col.db_path)}?mode=ro", uri=True, timeout=10)
+        try:
+            cur = _month_core(c, a, b, key)
+            prev = _month_core(c, pa, pb, pkey)
+        finally:
+            c.close()
+    cur["prev"] = {k: prev.get(k) for k in ("month", "days_with_data", "calls", "search_ms", "tool_ms", "errors", "writes", "eval")}
+    cur["generated"] = _utc(now)
+    return cur
