@@ -1,8 +1,10 @@
 """共享文字的寫入前檢查。只回傳分類，保留一般說明、範例與提交指紋。"""
 import re
+import unicodedata
 from bisect import bisect_left
 
-_EN_KEY = r"(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|token)"
+_EN_KEY = (r"(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|token"
+           r"|credentials?|(?<![A-Za-z])pass(?![A-Za-z]))")
 _ZH_KEY = r"(?:密碼|密码|口令|權杖|权杖|金鑰|金钥|密鑰|密钥|私鑰|私钥|通行碼|通關碼|PIN碼|PIN 碼)"
 _SEP = r"(?P<sep>[:=：＝]|->|→|\bis\b|\bwas\b)"
 _Q = r"(?P<q>\\?[\"'`「『“‘【])?"
@@ -14,8 +16,7 @@ _NONSECRET_SUFFIX = re.compile(r"(?i)[_-](?:count|counts|policy|path|paths|file|
                                r"window|budget|hash|algo|algorithm|at|name|names|env|var|type|format|rule|rules|size|max|min)$")
 # 中文鍵名和值之間出現這些，講的是檔案、指紋這類說明
 _ZH_DESC = re.compile(r"指紋|檔|路徑|名稱|名字|長度|規則|政策|雜湊|演算法|格式")
-_PIN_KEYS = re.compile(r"(?i)pin|密碼|密码|口令|通行碼|通關碼|password|passwd|pwd|passphrase")
-_PASSWORD_KEYS = re.compile(r"(?i)pass(?:word|wd|phrase)|pwd|密碼|密码|口令|通行碼|通關碼|(?<![A-Za-z])pin(?![A-Za-z])")
+_PASSWORD_KEYS = re.compile(r"(?i)pass(?:word|wd|phrase)?(?![a-z])|pwd|密碼|密码|口令|通行碼|通關碼|(?<![A-Za-z])pin(?![A-Za-z])")
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 _SYMBOL_SEP = r"(?:[:=：＝]|->|→)"
 # 空白不含鍵名或值，直接一次吃完；避免長空白截在 400 字後反而漏掉真正的值。
@@ -165,12 +166,28 @@ def _chinese_hit(m, positions=None, plain_without_han=None) -> bool:
     return any(_looks_secret(part.group(), False, k) for part in _ASCII_VALUE.finditer(value))
 
 
+# 沒加引號、長得像程式碼的值：呼叫（getToken()）或屬性存取（req.body.password），講的是程式不是值
+_CODE_VALUE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(.*|\.[A-Za-z_$][A-Za-z0-9_$]*)")
+
+
 def _en_hit(m) -> bool:
     k = m.group("k")
     if _NONSECRET_SUFFIX.search(k):
         return False
     value = _HAN.split(m.group("v"), maxsplit=1)[0]
+    if not m.group("q"):
+        if _CODE_VALUE.fullmatch(value.rstrip(".,;?")) and ("(" in value or value.count(".") >= 1 and not value[-1:].isdigit()):
+            return False
+        if m.group("sep").strip().lower() in ("is", "was"):  # 「the token was refreshed」這類敘述，沒引號就只認明顯的憑證
+            return _looks_secret(value, False, k)
     return _looks_secret(value, True, k)
+
+
+_URL_PLACEHOLDER = re.compile(r"(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\*+|x+|X+|\.{3}|…)")
+
+
+def _url_hit(m) -> bool:
+    return not _URL_PLACEHOLDER.fullmatch(m.group("v"))
 
 
 def _zh_hit(m) -> bool:
@@ -185,17 +202,26 @@ def _zh_hit(m) -> bool:
 
 # (標籤, 正規式, 值的檢查：None＝不檢查)
 RULES = [
-    ("私鑰區塊", re.compile(r"-----BEGIN [A-Z0-9 ]{0,64}PRIVATE KEY-----"), None),
+    ("私鑰區塊", re.compile(r"-----BEGIN [A-Z0-9 ]{0,64}PRIVATE KEY(?: BLOCK)?-----"), None),
     ("OpenAI／Anthropic 類金鑰", re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,400}"), None),
     ("GitHub 權杖", re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,400}|github_pat_[A-Za-z0-9_]{20,400})"), None),
     ("Google 金鑰", re.compile(r"(?<![A-Za-z0-9])AIza[A-Za-z0-9_\-]{30,400}"), None),
     ("AWS 金鑰", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"), None),
     ("Slack 權杖", re.compile(r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,400}"), None),
+    ("Slack 網址鉤子", re.compile(r"hooks\.slack\.com/services/T[A-Za-z0-9]{6,}/B[A-Za-z0-9]{6,}/[A-Za-z0-9]{12,}"), None),
+    ("Hugging Face 權杖", re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,400}"), None),
+    ("Stripe 金鑰", re.compile(r"(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,400}"), None),
+    ("npm 權杖", re.compile(r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"), None),
+    ("Telegram 機器人權杖", re.compile(r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,40}"), None),
+    ("AWS 金鑰", re.compile(r"(?i)aws[^\n]{0,40}?(?<![A-Za-z0-9/+])(?=[A-Za-z0-9/+]{0,39}[0-9/+])(?=[A-Za-z0-9/+]{0,39}[A-Z])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"), None),
+    ("命令列密碼", re.compile(r"(?i)(?:\b(?:mysql|mysqldump|mariadb)\b[^\n]{0,80}?\s-p(?P<v>[^\s'\"]{4,128})"
+                          r"|\bsshpass\s{1,8}-p\s{0,8}['\"]?(?P<w>[^\s'\"]{4,128}))"), None),
+    ("Basic 帳密", re.compile(r"(?i)authorization\s{0,8}[:=]\s{0,8}basic\s{1,8}[A-Za-z0-9+/]{8,400}={0,2}"), None),
     # JWT 區段可超過 400 字；字元邊界禁止在同一區段中重起，保留到上傳的 8MiB 上限。
     ("JWT", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,8388608}\.eyJ[A-Za-z0-9_-]{8,8388608}\.[A-Za-z0-9_-]{8,8388608}"), None),
     ("Bearer 權杖", re.compile(r"(?i)(?<![A-Za-z])bearer\s{1,8388608}+(?P<v>[A-Za-z0-9._~+/\-]{20,400})"), None),
     # scheme 只從字首或非英數後開始、長度有上限，避免長英數文字一路重掃
-    ("網址帶帳密", re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{0,15}://[^\s:/@]{1,64}:(?P<v>[^\s@/]{3,128})@[^\s]"), None),
+    ("網址帶帳密", re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{0,15}://[^\s:/@]{0,64}:(?P<v>[^\s@/]{2,128})@[^\s]"), _url_hit),
     ("PVE API 權杖", re.compile(r"@(?:pam|pve)![A-Za-z0-9_\-]{1,64}\s{0,8388608}+[=:]\s{0,8388608}+[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"), None),
     # 英文鍵名＋賦值符號，例如 password=…、"api_key": "…"、APP_TOKEN_DEMO=…、the password is …
     ("密碼／金鑰賦值", re.compile(r"(?i)(?P<k>" + _EN_KEY + r"[A-Za-z0-9_\-]{0,32})\\?[\"'`]?\s{0,8388608}+" + _SEP + r"\s{0,8388608}+" + _VAL), _en_hit),
@@ -213,6 +239,8 @@ def find(text: str) -> list:
     """回傳命中的標籤（不含值），沒命中回空清單。"""
     if not text:
         return []
+    # 全形、相容字元先轉成一般字元，零寬字元等看不見的格式字元拿掉，避免夾一個字就繞過
+    text = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
     hits = []
     positions = _quote_positions(text)
     plain_without_han = [0, 0]
