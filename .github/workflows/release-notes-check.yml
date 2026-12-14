@@ -1,0 +1,23 @@
+# PR 檢查：改了程式要記 CHANGELOG；改了公告欄網頁要升網頁版號、寫版本頁紀錄。
+# 規則寫在 tools/check_release_notes.py。PR 內文另起一行、單獨寫 [不用更新紀錄] 可略過。
+name: release-notes-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 檢查更新紀錄
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/check_release_notes.py "$BASE"

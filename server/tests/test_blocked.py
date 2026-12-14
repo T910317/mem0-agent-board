@@ -1,4 +1,4 @@
-"""離線測試：白板專案卡「卡在等使用者」（blocked_on_user／blocked_why，乒乓 DESIGN 9.2）、小目標沒勾完不准標完成，
+"""離線測試：白板專案卡「卡在等使用者」（blocked_on_user／blocked_why，原為已移除的乒乓功能設計）、小目標沒勾完不准標完成，
 以及公告欄回覆的原留言被 14 天封存搬走時，改從封存區帶原主旨（公告欄串 10/19 回報）。
 判斷規則的例子取自 10/19 線上 23 張專案卡的「現在」與第一個沒勾的小目標。
 不連任何真實服務。用法：python test_blocked.py <server.py 目錄>"""
@@ -155,7 +155,7 @@ st = {s["project"]: s for s in S._whiteboard(items)[0]}
 check("白板：卡住的專案 blocked_on_user=true", st["jia"]["blocked_on_user"] is True)
 check("白板：blocked_why 跳脫過", st["jia"]["blocked_why"] == "等使用者決定 &lt;b&gt;A&lt;/b&gt; 還是 B")
 check("白板：沒卡的專案 false、空字串", st["yi"]["blocked_on_user"] is False and st["yi"]["blocked_why"] == "")
-check("白板：原本的欄位都還在", all(k in st["jia"] for k in ("name", "now", "steps", "pingpong", "updates")))
+check("白板：原本的欄位都還在", all(k in st["jia"] for k in ("name", "now", "steps", "updates")))
 
 # 3. project_status：同樣兩個欄位，那一句是純文字（給 AI 看）
 S._list_all = lambda: list(items)
@@ -164,7 +164,7 @@ check("project_status：卡住", ps["blocked_on_user"] is True and ps["blocked_w
 check("project_status：沒卡", S.project_status("yi")["blocked_on_user"] is False)
 check("project_status：沒有卡片", S.project_status("nothing") == {**S.project_status("nothing"), "status": None,
                                                                  "blocked_on_user": False, "blocked_why": ""})
-check("project_status：原本的欄位都還在", all(k in ps for k in ("project", "status", "count", "version", "pingpong")))
+check("project_status：原本的欄位都還在", all(k in ps for k in ("project", "status", "count", "version")))
 
 # 4. 公告欄回覆：原留言被封存 → 帶原主旨和封存日；封存區也沒有 → 寫不存在
 ARC = "aaaaaaaa-0000-0000-0000-000000000001"
