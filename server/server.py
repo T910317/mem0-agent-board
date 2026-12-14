@@ -6641,7 +6641,10 @@ def _exp_error(e: Exception) -> str:
         return "這一條加起來太長了，沒辦法再補"
     if "Note mismatch" in s:
         return "找不到這一條補充，請重新整理"
-    return "經歷區出錯了，請重新整理後核對"
+    if _shown(e):
+        return s[:200]
+    print(f"[經歷區] 出錯：{e!r}", flush=True)  # 儲存層或程式的原文不給網頁看，進伺服器紀錄
+    return "經歷區出錯了，請看伺服器紀錄，再重新整理核對"
 
 
 def _exp_card(r):
@@ -6725,7 +6728,8 @@ def _exp_post(action, record_id, form):
         _review_log("footnotes", {"act": "exp-" + action, "id": record_id, "ok": False})
         if isinstance(e, ShownError):
             raise
-        raise ShownError("經歷暫時無法修改，請重新整理後核對") from None
+        print(f"[經歷區] 補充沒改成：{e!r}", flush=True)  # 原文只進伺服器紀錄，不給網頁看
+        raise ShownError("經歷暫時無法修改，請看伺服器紀錄，再重新整理核對") from None
     _review_log("footnotes", {"act": "exp-" + action, "id": card["id"], "ok": True})
     return card
 
