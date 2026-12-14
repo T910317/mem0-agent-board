@@ -49,7 +49,7 @@ Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）、`operation_id`（str，預設 ''）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -78,6 +78,9 @@ receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→
 （message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
 只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
 回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
+派工可帶 operation_id，每次有意寄信產生一個 UUID。沒收到回應時，同身分可換串，帶原號與相同參數重送，
+只寄一封，回原信 ID、原寄件串與 readback。replayed=true 表示之前已寄出，不代表對方已查收或已辦完。
+同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。
 
 ### `message_close`
 

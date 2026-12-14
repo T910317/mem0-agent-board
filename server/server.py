@@ -1585,10 +1585,10 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
     return out, notes
 
 
-def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
-           attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
-           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False,
-           default_due: bool = False) -> dict:
+def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
+                     attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
+                     due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False,
+                     default_due: bool = False) -> tuple:
     due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
@@ -1672,6 +1672,11 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
         if chain:
             md["escalate_to"] = ",".join(chain)
         text += f"｜期限 {_due_label(due_at)}（逾期沒回會標記並照升級鏈通知）"
+    return text, md, rerouted
+
+
+def _send(frm: str, *args, **kwargs) -> dict:
+    text, md, rerouted = _prepare_message(frm, *args, **kwargs)
     out = _added(_st_add(OPS_UID, frm, text, md))
     if rerouted:
         out["rerouted"] = rerouted
@@ -1697,11 +1702,45 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
                 "note": f"用「{q[:60]}」找不到負責的串或專案，改寄 {fb}"}
 
 
+def _receipt_notes(out, res, to):
+    out["receipt"] = "已要求查收；用 message_readers(ids=這封編號) 或 message_readers(mine=true) 看誰簽了"
+    try:  # 信已經寄出：這段只是加提醒，出任何錯都不能讓寄信變成失敗（不然呼叫端會重寄）
+        new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
+        final_to = ((_find_message(new_id).get("metadata") or {}).get("to") or to) if new_id else to
+        warn = _receipt_warnings(final_to)
+        if warn:
+            out["receipt_warnings"] = warn
+    except Exception as e:
+        print(f"[要求查收] 寄件提醒失敗（信已寄出）：{e}", flush=True)
+
+
+def _sent_result(me, row, key, fingerprint, replayed, auto):
+    """重送的寄件串、最終收件人、回報與期限一律取自原信，不覆寫已讀或結案狀態。"""
+    md = row.get("metadata") or {}
+    if (not row.get("id") or row.get("user_id") != OPS_UID or row.get("agent_id") != me
+            or md.get("type") != "message" or md.get("from") != me or md.get("rt_op_fp") != fingerprint
+            or md.get("rt_op_key") != STORE._op_key(OPS_UID, me, key)):
+        raise RuntimeError("無法確認寄件紀錄，請保留同一個 operation_id 核對")
+    by = me + (":" + md["from_session"] if md.get("from_session") else "")
+    # 簽收或結案可以和送出交錯，讀回只核對送信時已確定、之後不會改的欄位。
+    expected = {k: md[k] for k in ("type", "from", "to", "subject", "rt_op_fp", "rt_op_key")}
+    out = {"sent": True, "by": by, "result": _added(row), "operation_id": str(key), "replayed": replayed,
+           "readback": _write_readback(row["id"], row["memory"], expected, me)}
+    if md.get("receipt") == "yes":
+        _receipt_notes(out, out["result"], md["to"])
+    report = _report_from_metadata(md)
+    if report is not None:
+        out["report"] = report
+    if auto:
+        out["auto"] = {"to": md["to"], "note": "沿用原信收件人"}
+    return out
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
                   session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "",
-                  receipt: bool = False) -> dict:
+                  receipt: bool = False, operation_id: str = "") -> dict:
     """留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
     "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
     細節放 body（簡短）或寫成檔案後把路徑放 ref，不要貼長篇內容。needs_action=true 表示對方需要動手。
@@ -1728,8 +1767,27 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→已投遞（轉送站交到收件串手上；不算已讀）→已查收
     （message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
     只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
-    回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。"""
+    回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
+    派工可帶 operation_id，每次有意寄信產生一個 UUID。沒收到回應時，同身分可換串，帶原號與相同參數重送，
+    只寄一封，回原信 ID、原寄件串與 readback。replayed=true 表示之前已寄出，不代表對方已查收或已辦完。
+    同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。"""
     me = current_agent.get()
+    if operation_id:
+        try:
+            key = uuid.UUID(operation_id)
+        except ValueError:
+            raise ValueError("operation_id 必須是 UUID") from None
+        if (closes or "").strip():
+            raise ValueError("operation_id 不支援同時使用 closes，請寄出後另用 message_close 結案")
+        # 換串補送仍是同一件事。比對呼叫者給的收件地址與期限，不比對動態路由和換算後的到期時刻。
+        def _addr(x):  # 收件地址大小寫、空白、順序不同仍算同一件事
+            return ",".join(sorted({a.strip().lower() for a in (x or "").split(",") if a.strip()}))
+        request = [_addr(to), subject, body, needs_action, project, ref, reply_to, ask_opinion,
+                   float(due_hours), _addr(escalate_to), receipt]
+        fingerprint = hashlib.sha256(json.dumps(request).encode()).hexdigest()
+        previous = STORE.message_replay(OPS_UID, me, key, fingerprint)
+        if previous:
+            return _sent_result(me, previous, key, fingerprint, True, to.strip().lower() == "auto")
     auto = None
     if (to or "").strip().lower() == "auto":
         to, auto = _auto_to(me, session, project, subject)
@@ -1748,21 +1806,28 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         no_due = float(due_hours or 0) == -1  # 只認 -1；其他負數照舊擋下（打錯字不要默默變成沒期限）
     except (TypeError, ValueError):
         no_due = False
-    res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
-                ask_opinion=ask_opinion, from_session=session, due_hours=0 if no_due else due_hours,
-                escalate_to=escalate_to, receipt=receipt, default_due=not no_due)
+    options = dict(reply_to=reply_to, ask_opinion=ask_opinion, from_session=session,
+                   due_hours=0 if no_due else due_hours, escalate_to=escalate_to, receipt=receipt,
+                   default_due=not no_due)
+    if operation_id:
+        text, md, rerouted = _prepare_message(me, to, subject, body, needs_action, project, ref, **options)
+        try:
+            row, created = STORE.add_once(OPS_UID, me, text, md, key, fingerprint)
+        except BaseException:
+            _list_invalidate()
+            raise
+        _list_patch(row["id"], uid=OPS_UID)
+        out = _sent_result(me, row, key, fingerprint, not created, auto is not None)
+        if created and auto:
+            out["auto"] = auto
+        if created and rerouted:
+            out["result"]["rerouted"] = rerouted
+        return out
+    res = _send(me, to, subject, body, needs_action, project, ref, **options)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
     if receipt:
-        out["receipt"] = "已要求查收；用 message_readers(ids=這封編號) 或 message_readers(mine=true) 看誰簽了"
-        try:  # 信已經寄出：這段只是加提醒，出任何錯都不能讓寄信變成失敗（不然呼叫端會重寄）
-            new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
-            final_to = ((_find_message(new_id).get("metadata") or {}).get("to") or to) if new_id else to
-            warn = _receipt_warnings(final_to)
-            if warn:
-                out["receipt_warnings"] = warn
-        except Exception as e:
-            print(f"[要求查收] 寄件提醒失敗（信已寄出）：{e}", flush=True)
+        _receipt_notes(out, res, to)
     report = _parse_report(_body(body, "body") if (body or "").strip() else "", me, _label(session))
     if report is not None:
         out["report"] = report

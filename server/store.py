@@ -45,9 +45,17 @@ class Store:
         """新增一筆，回統一格式的那一列（至少有 id、memory、metadata、agent_id、user_id）。"""
         raise NotImplementedError
 
+    @staticmethod
+    def _op_key(uid, agent_id, operation_id) -> str:
+        return hashlib.sha256(f"{uid}\x1f{agent_id}\x1f{operation_id}".encode()).hexdigest()
+
     def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
         """同一身分＋同一 operation_id 只新增一次，回 (那一列, 這次是否新建)；後端不支援就拒絕、不寫入。"""
         raise ValueError("此儲存後端未支援 operation_id；這次沒有寫入")
+
+    def message_replay(self, uid, agent_id, operation_id, fingerprint):
+        """有已寄紀錄就回原信，讓重送不用再解析路由。新增仍須經過 add_once 的原子檢查。"""
+        raise ValueError("此儲存後端未支援帶 operation_id 寄信，沒有寫入")
 
     def get(self, memory_id: str):
         """讀一筆；不存在回 None。"""
@@ -181,16 +189,32 @@ class Mem0Store(Store):
     _ledger_guard = threading.Lock()
     BUSY = "同一個 operation_id 的上一次新增還沒確定結果；請稍後用同一個 operation_id 重送"
 
-    @staticmethod
-    def _op_key(uid, agent_id, operation_id) -> str:
-        return hashlib.sha256(f"{uid}\x1f{agent_id}\x1f{operation_id}".encode()).hexdigest()
-
     def _ledger(self):
         with self._ledger_guard:
             if self._ledger_obj is None:
                 from op_ledger import OpLedger
                 self._ledger_obj = OpLedger()
             return self._ledger_obj
+
+    def message_replay(self, uid, agent_id, operation_id, fingerprint):
+        key = self._op_key(uid, agent_id, operation_id)
+        ledger = self._ledger()
+        status = ledger.lookup(key, fingerprint)
+        if not status:
+            return None
+        state, mid = status
+        if state == "pending":
+            # 回應遺失且先前未查到，現在若已可見，就算自動路由變了也能回原信。
+            found = self._op_find(uid, agent_id, key)
+            if not found:
+                return None
+            reply = self._op_reply(found[0], fingerprint, uid, agent_id)
+            ledger.commit(key, reply["id"])
+            return reply
+        row = self.get(mid)
+        if not row:
+            raise ValueError(f"原留言 {mid} 已不在交流區，不會重寄")
+        return self._op_reply(row, fingerprint, uid, agent_id)
 
     def _op_find(self, uid, agent_id, key, text=None):
         """找同一作者、同一 op_key 的筆記。
@@ -294,6 +318,9 @@ class Mem0Store(Store):
                     if c2["kind"] != "pending":
                         raise RuntimeError(self.BUSY)
             else:
+                # 信件一旦可能已出站，租期結束仍不能證明沒寄出。只允許查回，不讓第二個人再寄。
+                if metadata.get("type") == "message":
+                    raise RuntimeError(self.BUSY)
                 tok = led.takeover(key, tok)
                 if tok is None:
                     raise RuntimeError(self.BUSY)
@@ -301,7 +328,15 @@ class Mem0Store(Store):
         try:
             row = self.add(uid, agent_id, text, md)
         except Exception as exc:
-            if not self._ambiguous(exc):
+            # 回應格式損壞等情形也可能已寄出。信件只在明確被拒時才釋放認領。
+            if metadata.get("type") == "message":
+                # 連不上（拒絕連線、連線逾時）時請求根本沒送出，也算明確沒寄，放掉認領讓同號重送能成功
+                rejected = (isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                            or (isinstance(exc, httpx.HTTPStatusError)
+                                and 400 <= exc.response.status_code < 500 and exc.response.status_code != 408))
+            else:
+                rejected = not self._ambiguous(exc)
+            if rejected:
                 led.release(key, tok)
                 raise
             err = exc
@@ -394,6 +429,8 @@ _SCHEMA = (
     " actor text,"
     " at timestamptz NOT NULL DEFAULT now())",
     "CREATE INDEX IF NOT EXISTS rt_history_memory_id ON rt_history (memory_id)",
+    "CREATE INDEX IF NOT EXISTS rt_history_sent ON rt_history ((new_metadata->>'rt_op_key'))"
+    " WHERE event='ADD' AND new_metadata->>'type'='message' AND new_metadata ? 'rt_op_key'",
 )
 
 
@@ -514,14 +551,40 @@ class PgStore(Store):
     # ---- 同一次新增的重送防重（operation_id）----
     OP_KEY, OP_FP = "rt_op_key", "rt_op_fp"
 
+    @staticmethod
+    def _sent(c, key, fingerprint):
+        # ADD 與原信同交易提交。即使原信已搬走，仍能阻止重寄。封存副本沿用原指紋，不能當成新信。
+        receipt = c.execute("SELECT memory_id, new_metadata->>'rt_op_fp' FROM rt_history"
+                            " WHERE event='ADD' AND new_metadata->>'type'='message' AND new_metadata ? 'rt_op_key'"
+                            " AND new_metadata->>'rt_op_key'=%s AND NOT (new_metadata ? 'orig_id')"
+                            " ORDER BY id LIMIT 1", (key,)).fetchone()
+        if not receipt:
+            return None
+        mid, saved = receipt
+        if saved != fingerprint:
+            raise ValueError("operation_id 已用於另一項新增操作")
+        row = c.execute(f"SELECT {_COLS} FROM rt_memories WHERE id=%s", (mid,)).fetchone()
+        if not row:
+            raise ValueError(f"原留言 {mid} 已不在交流區，不會重寄")
+        return _row(row)
+
+    def message_replay(self, uid, agent_id, operation_id, fingerprint):
+        key = self._op_key(uid, agent_id, operation_id)
+        with self._connect() as c:
+            return self._sent(c, key, fingerprint)
+
     def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
         """回 (那一列, 這次是否新建)。同號同內容只存一筆；同號不同內容拒絕。
         用 Postgres 交易鎖（pg_advisory_xact_lock）把「查有沒有、沒有才寫」包成一步，兩個重送同時到也只會寫一筆。"""
-        key = hashlib.sha256(f"{uid}\x1f{agent_id}\x1f{operation_id}".encode()).hexdigest()
+        key = self._op_key(uid, agent_id, operation_id)
         md = {**(metadata or {}), self.OP_KEY: key, self.OP_FP: fingerprint}
         vec = self._vec(text)  # 先算向量，不在持鎖時打 embedding
         with self._connect() as c:
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            if md.get("type") == "message":
+                sent = self._sent(c, key, fingerprint)
+                if sent:
+                    return sent, False
             old = c.execute(f"SELECT {_COLS} FROM rt_memories WHERE user_id = %s AND metadata->>%s = %s"
                             " ORDER BY created_at, id LIMIT 1", (uid, self.OP_KEY, key)).fetchone()
             if old:
