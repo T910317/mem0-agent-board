@@ -1484,7 +1484,8 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
 
 def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
            attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
-           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False) -> dict:
+           due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False,
+           default_due: bool = False) -> dict:
     due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
@@ -1550,6 +1551,12 @@ def _send(frm: str, to: str, subject: str, body: str, needs_action: bool, projec
         text += "｜要求查收：讀完請 message_ack 簽收"
     if extra:  # 伺服器內部用（例如升級信標 escalation_of），工具參數不開放
         md.update(extra)
+    if (default_due and not due_at and DEFAULT_DUE_HOURS and (needs_action or ask_opinion)
+            and not all(_sub(x)[0] == "user" for x in _tos(t)) and "all" not in _tos(t)):
+        # 球帳本：要對方動手或回意見、卻沒寫期限的信，自動給預設期限，球才不會掉了沒人知道（due_hours=-1 不要期限）
+        due_hours = DEFAULT_DUE_HOURS
+        due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
+        md["due_default"] = "yes"
     if (escalate_to or "").strip() and not due_at:
         raise ValueError("escalate_to 要搭配 due_hours（沒有期限就不會升級）")
     if due_at:
@@ -1603,7 +1610,9 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
     不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
     挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
-    due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+    due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
+    沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；只寄給 user、或收件人含 all 的不套），
+    逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
     這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
     寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
     "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -1630,9 +1639,13 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
     _nudge_gate_send(_proj(project) if (project or "").strip() else "", subject)
+    try:
+        no_due = float(due_hours or 0) == -1  # 只認 -1；其他負數照舊擋下（打錯字不要默默變成沒期限）
+    except (TypeError, ValueError):
+        no_due = False
     res = _send(me, to, subject, body, needs_action, project, ref, reply_to=reply_to,
-                ask_opinion=ask_opinion, from_session=session, due_hours=due_hours, escalate_to=escalate_to,
-                receipt=receipt)
+                ask_opinion=ask_opinion, from_session=session, due_hours=0 if no_due else due_hours,
+                escalate_to=escalate_to, receipt=receipt, default_due=not no_due)
     by = me + (f":{_label(session)}" if (session or "").strip() else "")
     out = {"sent": True, "by": by, "result": res}
     if receipt:
@@ -1720,6 +1733,13 @@ except ValueError:
     print("[逾期升級] ESCALATE_MINUTES 不是整數，改用 15", flush=True)
     ESCALATE_MINUTES = 15
 ESCALATE_ON = os.environ.get("ESCALATE", "1") != "0"
+try:  # 球帳本：要動手／徵求意見卻沒寫期限的信，自動給這個期限（小時）；0 = 不給（回到以前的行為）
+    DEFAULT_DUE_HOURS = min(float(DUE_MAX_HOURS), max(0.0, float(os.environ.get("RT_DEFAULT_DUE_HOURS") or 48)))
+except ValueError:
+    print("[逾期升級] RT_DEFAULT_DUE_HOURS 不是數字，改用 48", flush=True)
+    DEFAULT_DUE_HOURS = 48.0
+BALL_DAYS = 30  # ball_list 預設只看最近幾天寄出的球（更舊的通常早就沒人在等，用 days 放大）
+BALL_MAX = 100
 
 
 def _due_at(hours, needs_action: bool, ask_opinion: bool, receipt: bool = False) -> str:
@@ -1873,6 +1893,77 @@ def message_overdue(session: str = "", everyone: bool = False) -> list:
     return out
 
 
+@mcp.tool()
+def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, days: int = BALL_DAYS) -> dict:
+    """球帳本：全桌還沒接完的球（要動手或徵求意見、還有人沒用 reply_to 回的信）。每顆球寫：誰手上（holder）、
+    誰丟的、主旨、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒。holder 只看某位（身分或身分:串名，前綴也行），
+    project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
+    不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
+    球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
+    回傳 total（幾顆）、overdue、no_due、by_holder（每人幾顆、逾期幾顆、沒期限幾顆）、balls（逾期久的在前，最多 100 顆，
+    超過標 truncated=true）；days 會限制在 1～365。"""
+    items = _list_all()
+    active = _active(items)
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        nd = int(days if days is not None else BALL_DAYS)
+    except (TypeError, ValueError):
+        nd = BALL_DAYS
+    cut = now - dt.timedelta(days=max(1, min(nd, 365)))
+    want_h = _canon((holder or "").strip().lower())
+    want_p = _proj(project) if (project or "").strip() else ""
+    balls, by_holder = [], {}
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("type") != "message" or _is_test(m) or _closed(m):
+            continue
+        if md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes":
+            continue
+        if md.get("escalation_of"):  # 伺服器代寄的升級信不算新球，算在原信上
+            continue
+        c = _created(m)
+        if c is None or c < cut:
+            continue
+        if want_p and md.get("project") != want_p:
+            continue
+        owed = _owed(m, items, active)
+        if not owed or _chain_resolved(m, items):
+            continue
+        if want_h:
+            owed = [x for x in owed if _canon(x) == want_h or _canon(x).startswith(want_h)]
+            if not owed:
+                continue
+        od = _overdue(m, items, now, active) if md.get("due_at") else None
+        if overdue_only and not od:
+            continue
+        readers = {_canon(x) for x in _readers(m)}
+        row = {"id": m.get("id"), "holder": owed,
+               "from": str(md.get("from") or "") + (f":{md['from_session']}" if md.get("from_session") else ""),
+               "subject": md.get("subject"), "project": md.get("project"),
+               "kind": "徵求意見" if md.get("ask_opinion") == "yes" else "要動手",
+               "age_hours": round((now - c).total_seconds() / 3600, 1),
+               "due": _due_label(md["due_at"]) if md.get("due_at") else "none",
+               "read": sorted(x for x in owed if _canon(x) in readers)}
+        if md.get("due_default") == "yes":
+            row["due_default"] = True
+        if od:
+            row["late_hours"] = od["late_hours"]
+            if od.get("escalated"):
+                row["escalated_level"] = od["escalated"]["level"]
+                row["escalated_to"] = od["escalated"]["to"]
+        balls.append(row)
+        for h in owed:
+            s_ = by_holder.setdefault(h, {"holder": h, "balls": 0, "overdue": 0, "no_due": 0})
+            s_["balls"] += 1
+            s_["overdue"] += 1 if od else 0
+            s_["no_due"] += 0 if md.get("due_at") else 1
+    balls.sort(key=lambda b: ("late_hours" not in b, -b.get("late_hours", 0), -b["age_hours"]))
+    summary = sorted(by_holder.values(), key=lambda x: (-x["overdue"], -x["balls"]))
+    return {"total": len(balls), "overdue": sum(1 for b in balls if "late_hours" in b),
+            "no_due": sum(1 for b in balls if b["due"] == "none"), "by_holder": summary,
+            "balls": balls[:BALL_MAX], "truncated": len(balls) > BALL_MAX}
+
+
 def _project_chain(project: str) -> list:
     """專案卡上設定的升級鏈（負責串 → 代理裁決人 → 主控 → 使用者）。專案卡還沒有這些欄位時回空，改用 ESCALATE_TO。
     欄位由「去主控集中化」那一包定；這裡只讀 status metadata 的 escalate_chain（逗號分隔，寫法同 to）。"""
@@ -1909,6 +2000,8 @@ def _escalate_overdue(now=None) -> list:
                 _close_escalations(m, items)  # 原信解決或結案了：升級信跟著收掉，不留在別人的待辦
             continue
         chain = _chain(md)
+        if md.get("due_default") == "yes" and not md.get("escalate_to"):
+            chain = chain[:1]  # 球帳本自動給的期限：只往上通知第一層一次，不一路升到使用者（避免上線後升級信灌爆）
         level = int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0))
         if level >= len(chain):
             continue
