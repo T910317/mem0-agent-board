@@ -72,6 +72,7 @@ def run_in(dsn):
     import store
     os.environ.update({"DATABASE_URL": dsn, "EMB_DIMS": str(DIMS), "RT_SERVER_DIR": NEW_DIR})
     os.environ.pop("RT_PG_HNSW", None)
+    os.environ["PG_SPLIT_QUIET_S"] = "0"  # 測試一寫完就搬；「剛剛還有人寫」那條另外測
     rng = random.Random(7)
     queue = []
     embed = lambda ts: [queue.pop(0) if queue else rand_vec(rng) for _ in ts]  # noqa: E731
@@ -125,6 +126,15 @@ def run_in(dsn):
     rc, out = tool("to-split", "--drop-dup-claims")
     check("安全檢查：切過去寫了新資料後又跑 to-split（會刪掉新資料）被擋",
           rc == 2 and "新寫的" in out and split.get(new_id) is not None, out)
+    check("  也抓得到「切過去後刪掉的會被救回來」", "復活" in out, out)
+    with psycopg.connect(dsn) as busy:  # 模擬圓桌沒停：還有別的連線
+        busy.execute("SELECT 1")
+        rc, out = tool("to-single")
+    check("安全檢查：還有別的連線連著資料庫（圓桌沒停）被擋", rc == 2 and "別的連線" in out, out)
+    os.environ["PG_SPLIT_QUIET_S"] = "600"
+    rc, out = tool("to-single")
+    os.environ["PG_SPLIT_QUIET_S"] = "0"
+    check("安全檢查：剛剛還有人寫入（圓桌每次開新連線、光看連線抓不到）被擋", rc == 2 and "還有人寫入" in out, out)
     rc, out = tool("to-single")
     check("to-single（回滾）：搬回去、核對一致", rc == 0 and "一致" in out, out)
     check("  切過去之後的改、刪、新增都帶回舊表",
@@ -136,7 +146,7 @@ def run_in(dsn):
 
     # 每區向量索引＋帶篩選的搜尋不少給（要 pgvector 0.8）
     os.environ["RT_PG_HNSW"] = "core,ops"
-    split = store.PgSplitStore(dsn=dsn, embed=embed, dims=DIMS)
+    split = store.PgSplitStore(dsn=dsn, embed=embed, dims=DIMS, hnsw_build="sync")
     split.start()
     if not split.iterative:
         print("注意：pgvector 沒有 iterative_scan（0.8 以下），向量索引那段略過：" + "；".join(split.notes))

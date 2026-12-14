@@ -183,6 +183,8 @@ def split_checks(S):
     """pg-split 才有的：資料真的放進對的那張表、收件匣直查資料庫、認領唯一鎖與資料庫鎖。"""
     import threading
     import psycopg
+    if S.STORE.hnsw_thread is not None:  # 向量索引在背景建，不擋開機；這裡等它建完再看
+        S.STORE.hnsw_thread.join(60)
     with psycopg.connect(S.STORE.dsn) as c:
         per = dict(c.execute("SELECT tableoid::regclass::text, count(*) FROM rt_mem GROUP BY 1").fetchall())
         old = c.execute("SELECT count(*) FROM rt_memories WHERE user_id = ANY(%s)",

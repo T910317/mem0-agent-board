@@ -2,7 +2,7 @@
 """3.5 同庫拆表的搬家／搬回工具：rt_memories（3.0 的一張大表）⇄ rt_mem（按種類拆開的分區表）。
 
 像搬辦公室：舊辦公室（rt_memories）不拆、不清空，新辦公室（rt_mem）照部門分好房間。
-  check      只比對兩邊，不寫：每區筆數、內容指紋一不一樣，新辦公室有沒有重複的告示牌（擋唯一鎖的那種）。
+  check      只比對兩邊、不搬資料（表不存在時會先建好空表）：每區筆數、內容指紋一不一樣，新辦公室有沒有重複的告示牌（擋唯一鎖的那種）。
   to-split   舊 → 新：讓 rt_mem 變成跟 rt_memories 一模一樣（多的刪、少的補、改過的蓋），向量照抄不重算。
              之後 .env 設 RT_STORE=pg-split、重啟 roundtable。
   to-single  新 → 舊（回滾）：讓 rt_memories 變成跟 rt_mem 一模一樣，把切過去之後寫的也帶回來。
@@ -12,9 +12,11 @@
 **搬的時候圓桌要停著**（docker compose stop roundtable），不然搬到一半有人寫入，核對會對不上（只會失敗回滾，不會弄壞資料）。
 舊資料裡同一個身分對同一個目標有兩張以上告示牌時，to-split 預設停下來列出來；加 --drop-dup-claims 只搬最新那張
 （舊的只是過期的開工標記；暫時留在 rt_memories，之後 to-single 搬回去時會跟新表對齊而被清掉）。
-安全檢查：來源是空的、目的地有來源沒有又沒刪除紀錄的列、或目的地那份比較新，都當成「方向可能跑反」擋下（--force 才照做）。
+安全檢查：還有別的連線連著資料庫（圓桌沒停）、來源是空的、目的地有來源沒有又沒刪除紀錄的列、目的地刪掉的會被救回、
+或目的地那份比較新，都擋下（--force 才照做）。
 
-環境變數：DATABASE_URL（必要）、EMB_DIMS（預設 1024）、RT_SERVER_DIR（store.py 所在資料夾，通常不用設）。
+環境變數：DATABASE_URL（必要）、EMB_DIMS（預設 1024）、RT_SERVER_DIR（store.py 所在資料夾，通常不用設）、
+PG_SPLIT_QUIET_S（最後一次寫入要超過幾秒才肯搬，預設 15；用來抓「圓桌其實沒停」）。
 用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims] [--force]
 結束碼：0 好了／一致；1 設定或連線問題；2 對不上或被擋下（沒有寫入）。
 """
@@ -59,11 +61,13 @@ def ensure_schema(store, dsn):
     return s
 
 
-def risky(c, src, dst):
-    """搬之前的安全檢查，回 (要刪幾筆, 可疑說明清單)。方向跑反時 dst 才是新的那邊，mirror 會把新資料刪光，所以：
-    - src 是空的、dst 不是 → 幾乎一定是方向反了；
-    - dst 有 src 沒有的列、又沒有刪除紀錄（rt_history 的 DELETE）→ 那是 dst 這邊新寫的，不是「另一邊刪掉的」；
-      告示牌不算（只是開工標記，重複的舊牌本來就不搬）；
+def risky(c, src, dst, norm):
+    """搬之前的安全檢查，回 (要刪幾筆, 可疑說明清單)。方向跑反（或切過去之後又照舊方向重跑）時，dst 才是新的那邊，
+    mirror 會把新資料刪掉、把已刪的救回來，所以下面這些都當可疑：
+    - src 是空的、dst 不是；
+    - dst 有 src 沒有、又沒有刪除紀錄（rt_history 的 DELETE）的列 → 那是 dst 這邊新寫的。
+      唯一例外是 dst 自己的重複舊告示牌（to-split 本來就不搬它們），只放過這幾張，其他告示牌一樣算；
+    - src 有、dst 沒有，而且 rt_history 在 src 那份最後更新之後記了一筆 DELETE → 那是 dst 這邊刪掉的，照做會讓它復活；
     - 兩邊都有、但 dst 那份比較新（updated_at 較晚）→ 會被舊的蓋掉。"""
     n_src = c.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
     n_dst = c.execute(f"SELECT count(*) FROM {dst}").fetchone()[0]
@@ -71,15 +75,29 @@ def risky(c, src, dst):
     out = []
     if n_src == 0 and n_dst > 0:
         out.append(f"{src} 是空的、{dst} 有 {n_dst} 筆：方向可能跑反了（照做會把 {dst} 清空）")
+    losers = [i for _, _, ids in dup_claims(c, dst, norm) for i in ids[1:]]
     fresh = c.execute(f"SELECT count(*) FROM {dst} d WHERE NOT EXISTS (SELECT 1 FROM {src} s WHERE s.id = d.id)"
-                      " AND coalesce(d.metadata->>'type', '') <> 'claim'"
-                      " AND NOT EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = d.id AND h.event = 'DELETE')").fetchone()[0]
+                      " AND NOT (d.id = ANY(%s::uuid[]))"
+                      " AND NOT EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = d.id AND h.event = 'DELETE')",
+                      (losers,)).fetchone()[0]
     if fresh:
         out.append(f"{dst} 有 {fresh} 筆是 {src} 沒有、也沒有刪除紀錄的（看起來是 {dst} 這邊新寫的，照做會被刪掉）")
+    revive = c.execute(f"SELECT count(*) FROM {src} s WHERE NOT EXISTS (SELECT 1 FROM {dst} d WHERE d.id = s.id)"
+                       " AND EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = s.id AND h.event = 'DELETE' AND h.at >= s.updated_at)"
+                       ).fetchone()[0]
+    if revive:
+        out.append(f"{src} 有 {revive} 筆在 {dst} 那邊已經刪掉了（有刪除紀錄），照做會讓它們復活")
     newer = c.execute(f"SELECT count(*) FROM {dst} d JOIN {src} s ON s.id = d.id WHERE d.updated_at > s.updated_at").fetchone()[0]
     if newer:
         out.append(f"{dst} 有 {newer} 筆比 {src} 那份新（照做會被舊的蓋掉）")
     return gone, out
+
+
+def others(c):
+    """除了自己以外，還有誰連著這個資料庫（圓桌沒停的話會在這裡）。"""
+    return c.execute("SELECT count(*), string_agg(DISTINCT coalesce(nullif(application_name, ''), usename::text), ', ')"
+                     " FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                     " AND backend_type = 'client backend'").fetchone()
 
 
 def digest(c, table, skip=()):
@@ -160,7 +178,21 @@ def main(argv=None):
             c.rollback()
             say(f"{src} 或 {dst} 有人正在寫，鎖不到：先 docker compose stop roundtable 再搬。這次沒有寫入。")
             return 2
-        gone, warn = risky(c, src, dst)
+        n_other, who = others(c)
+        if n_other and not args.force:
+            c.rollback()
+            say(f"還有 {n_other} 條別的連線連著這個資料庫（{who}）：圓桌沒停的話，搬完之後它還會往舊的那邊寫。"
+                "先 docker compose stop roundtable 再搬；確定那些不是圓桌（例如你自己開的 psql）才加 --force。這次沒有寫入。")
+            return 2
+        quiet = float(os.environ.get("PG_SPLIT_QUIET_S", "15"))
+        last = c.execute("SELECT extract(epoch FROM now() - max(t)) FROM (SELECT max(updated_at) t FROM rt_memories"
+                         " UNION ALL SELECT max(updated_at) FROM rt_mem UNION ALL SELECT max(at) FROM rt_history) x").fetchone()[0]
+        if quiet > 0 and last is not None and float(last) < quiet and not args.force:
+            c.rollback()
+            say(f"{float(last):.0f} 秒前還有人寫入記憶（圓桌每次動作都開新連線，光看連線抓不到）：圓桌真的停了嗎？"
+                f"停好後等 {quiet:.0f} 秒再搬。這次沒有寫入。")
+            return 2
+        gone, warn = risky(c, src, dst, norm)
         say(f"計畫：{src} → {dst}，{dst} 會刪掉 {gone} 筆 {src} 沒有的列，其餘照 {src} 補齊或蓋過。")
         if warn and not args.force:
             c.rollback()
@@ -193,7 +225,7 @@ def main(argv=None):
     say(f"{src} → {dst}：寫入 {n} 筆、刪掉 {deleted} 筆多出來的" + (f"、略過 {len(skip)} 張重複的舊告示牌" if skip else ""))
     say("核對：各區筆數與內容指紋一致（" + "、".join(f"{u} {v[0]}" for u, v in sorted(a.items())) + "）")
     if args.cmd == "to-split":
-        s = store.PgSplitStore(dsn=dsn, embed=split.embed)  # 照使用者的 RT_PG_HNSW（設成空的就不建）
+        s = store.PgSplitStore(dsn=dsn, embed=split.embed, hnsw_build="sync")  # 照使用者的 RT_PG_HNSW（設成空的就不建）
         s.start(wait=5)  # 搬完才建唯一鎖、每區向量索引
         for note in s.notes:
             say(f"提醒：{note}")

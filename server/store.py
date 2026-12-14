@@ -481,11 +481,10 @@ class PgStore(Store):
         while True:
             try:
                 with self._connect() as c:
-                    for stmt in self._schema():
+                    for stmt in self._schema_for(c):
                         c.execute(stmt.replace("{dims}", str(self.dims)))  # 不用 str.format：SQL 裡的 '{}' 會被當成佔位
                     have = c.execute("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass AND attname = 'embedding'",
                                      (self.T,)).fetchone()
-                    self._after_schema(c)
                 break
             except Exception as e:
                 import psycopg
@@ -497,12 +496,13 @@ class PgStore(Store):
                 time.sleep(min(5, max(0.1, deadline - time.monotonic())))
         if have and have[0] > 0 and have[0] != self.dims:
             raise RuntimeError(f"{self.T} 的向量是 {have[0]} 維，EMB_DIMS 設 {self.dims}；換 embedding 模型要重建表（見 docs/operations.md）")
+        self._after_start()
 
-    def _schema(self):
+    def _schema_for(self, c):
         return _SCHEMA
 
-    def _after_schema(self, c) -> None:
-        """建完表、同一條連線還開著時的額外工作（PgSplitStore 用來建唯一鎖、每區向量索引）。"""
+    def _after_start(self) -> None:
+        """建完表、核對過維度之後的額外工作（PgSplitStore 用來建唯一索引、每區向量索引）。"""
 
     def ping(self) -> bool:
         try:
@@ -663,26 +663,29 @@ _CLAIM_NORM = "regexp_replace(lower(metadata->>'target'), '[[:space:]_-]', '', '
 
 
 def _split_schema():
-    yield "CREATE EXTENSION IF NOT EXISTS vector"
-    yield ("CREATE TABLE IF NOT EXISTS rt_mem ("
-           " id uuid NOT NULL,"
-           " user_id text NOT NULL,"
-           " agent_id text,"
-           " memory text NOT NULL,"
-           " metadata jsonb NOT NULL DEFAULT '{}'::jsonb,"
-           " embedding vector({dims}),"
-           " created_at timestamptz NOT NULL DEFAULT now(),"
-           " updated_at timestamptz NOT NULL DEFAULT now(),"
-           " PRIMARY KEY (user_id, id)"  # 分區表的主鍵必須含分區欄；編號本身是 uuid4，另有 rt_mem_id 索引給單筆讀
-           ") PARTITION BY LIST (user_id)")
+    """(物件名, SQL)；物件已經在就跳過不送（對分區表下 CREATE INDEX IF NOT EXISTS 就算已存在也會鎖住整張表，
+    正在背景建向量索引時會連帶卡住所有寫入）。物件名是 None 的每次都送。"""
+    yield None, "CREATE EXTENSION IF NOT EXISTS vector"
+    yield "rt_mem", ("CREATE TABLE IF NOT EXISTS rt_mem ("
+                     " id uuid NOT NULL,"
+                     " user_id text NOT NULL,"
+                     " agent_id text,"
+                     " memory text NOT NULL,"
+                     " metadata jsonb NOT NULL DEFAULT '{}'::jsonb,"
+                     " embedding vector({dims}),"
+                     " created_at timestamptz NOT NULL DEFAULT now(),"
+                     " updated_at timestamptz NOT NULL DEFAULT now(),"
+                     " PRIMARY KEY (user_id, id)"  # 分區表的主鍵必須含分區欄；編號本身是 uuid4，另有 rt_mem_id 索引給單筆讀
+                     ") PARTITION BY LIST (user_id)")
     for part, uid in SPLIT_PARTS:
-        yield f"CREATE TABLE IF NOT EXISTS rt_mem_{part} PARTITION OF rt_mem FOR VALUES IN ('{uid}')"
-    yield "CREATE TABLE IF NOT EXISTS rt_mem_misc PARTITION OF rt_mem DEFAULT"
-    yield "CREATE INDEX IF NOT EXISTS rt_mem_id ON rt_mem (id)"
-    yield "CREATE INDEX IF NOT EXISTS rt_mem_metadata ON rt_mem USING gin (metadata jsonb_path_ops)"
-    yield "CREATE INDEX IF NOT EXISTS rt_mem_type ON rt_mem ((metadata->>'type'), created_at)"
-    yield "CREATE INDEX IF NOT EXISTS rt_mem_created ON rt_mem (created_at)"
-    yield from _SCHEMA[-2:]  # rt_history 跟舊表共用（異動紀錄只認記憶編號，換表不用搬）
+        yield f"rt_mem_{part}", f"CREATE TABLE IF NOT EXISTS rt_mem_{part} PARTITION OF rt_mem FOR VALUES IN ('{uid}')"
+    yield "rt_mem_misc", "CREATE TABLE IF NOT EXISTS rt_mem_misc PARTITION OF rt_mem DEFAULT"
+    yield "rt_mem_id", "CREATE INDEX IF NOT EXISTS rt_mem_id ON rt_mem (id)"
+    yield "rt_mem_metadata", "CREATE INDEX IF NOT EXISTS rt_mem_metadata ON rt_mem USING gin (metadata jsonb_path_ops)"
+    yield "rt_mem_type", "CREATE INDEX IF NOT EXISTS rt_mem_type ON rt_mem ((metadata->>'type'), created_at)"
+    yield "rt_mem_created", "CREATE INDEX IF NOT EXISTS rt_mem_created ON rt_mem (created_at)"
+    yield "rt_history", _SCHEMA[-2]  # 異動紀錄跟舊表共用（只認記憶編號，換表不用搬）
+    yield "rt_history_memory_id", _SCHEMA[-1]
 
 
 class PgSplitStore(PgStore):
@@ -697,59 +700,80 @@ class PgSplitStore(PgStore):
     CLAIM_UNIQUE = "rt_mem_ops_claim_one"
     DUP_CLAIM = "同一個身分對同一個目標已經有一張告示牌（資料庫唯一鎖擋下）；請再呼叫一次 claim_create 續期那一張"
 
-    def __init__(self, *a, **kw):
+    def __init__(self, *a, hnsw_build: str = "background", **kw):
         super().__init__(*a, **kw)
         raw = os.environ.get("RT_PG_HNSW", SPLIT_HNSW_DEFAULT)
         known = {p for p, _ in SPLIT_PARTS} | {"misc"}
         self.hnsw = [p for p in (x.strip() for x in raw.split(",")) if p in known]
+        self.hnsw_build = hnsw_build  # background：伺服器用，開機不等；sync：搬家工具用，建完才回
+        self.hnsw_thread = None
         self.iterative = False   # pgvector 0.8 以上才有 hnsw.iterative_scan
         self.notes = []          # 啟動時的提醒（/health 可看）
 
-    def _schema(self):
-        return list(_split_schema())
+    def _schema_for(self, c):
+        have = {r[0] for r in c.execute("SELECT relname FROM pg_class WHERE relname LIKE 'rt\\_%'").fetchall()}
+        return [sql for name, sql in _split_schema() if name is None or name not in have]
 
-    def _after_schema(self, c) -> None:
-        ver = (c.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone() or [""])[0]
-        try:
-            self.iterative = tuple(int(x) for x in ver.split(".")[:2]) >= (0, 8)
-        except ValueError:
-            self.iterative = False
-        c.commit()  # 前面建表的先落地，下面個別失敗不會拖著一起回滾
-        try:
-            c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {self.CLAIM_UNIQUE} ON rt_mem_ops ({_CLAIM_NORM}, agent_id)"
-                      " WHERE metadata->>'type' = 'claim'")
-            c.commit()
-        except Exception as e:  # 多半是舊資料裡已經有重複的牌：照常啟動（主要靠 claim_guard），提醒用工具查
-            c.rollback()
-            self.notes.append(f"認領唯一索引沒建成（常見原因是舊資料有重複的牌，用 tools/pg_split.py check 看）：{type(e).__name__}")
+    def _note(self, msg: str) -> None:
+        self.notes.append(msg)
+        print(f"[store] {msg}", file=sys.stderr)
+
+    def _after_start(self) -> None:
+        with self._connect() as c:
+            ver = (c.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone() or [""])[0]
+            try:
+                self.iterative = tuple(int(x) for x in ver.split(".")[:2]) >= (0, 8)
+            except ValueError:
+                self.iterative = False
+            if not c.execute("SELECT to_regclass(%s)", (self.CLAIM_UNIQUE,)).fetchone()[0]:
+                try:
+                    c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {self.CLAIM_UNIQUE} ON rt_mem_ops ({_CLAIM_NORM}, agent_id)"
+                              " WHERE metadata->>'type' = 'claim' AND agent_id IS NOT NULL")
+                    c.commit()
+                except Exception as e:  # 多半是舊資料裡已經有重複的牌：照常啟動（主要靠 claim_guard），提醒用工具查
+                    c.rollback()
+                    self._note(f"認領唯一索引沒建成（常見原因是舊資料有重複的牌，用 tools/pg_split.py check 看）：{type(e).__name__}")
         if self.hnsw and not self.iterative:
             # 舊版 pgvector 沒有 iterative_scan，帶篩選的搜尋會默默少給（見 docs/operations.md），寧可不建、全掃
-            self.notes.append(f"pgvector {ver or '?'} 沒有 iterative_scan，不建向量索引（升到 0.8 以上才會建）")
+            self._note(f"pgvector {ver or '?'} 沒有 iterative_scan，不建向量索引（升到 0.8 以上才會建）")
         elif self.hnsw:
-            self._build_hnsw(c)
-        for n in self.notes:
-            print(f"[store] {n}", file=sys.stderr)
+            if self.hnsw_build == "sync":
+                self._build_hnsw()
+            else:  # 資料多時建索引要好幾分鐘：不擋開機，背景慢慢建（建好之前搜尋照樣正確，只是全掃）
+                self.hnsw_thread = threading.Thread(target=self._build_hnsw_bg, name="rt-hnsw-build", daemon=True)
+                self.hnsw_thread.start()
 
-    def _build_hnsw(self, c) -> None:
-        """缺的向量索引用 CONCURRENTLY 建（不擋別的程序寫入）、不受 30 秒語句逾時限制；資料多時第一次啟動會久一點。
-        上次建到一半失敗留下的「無效」索引先丟掉再建（不然 IF NOT EXISTS 會默默跳過它）。"""
-        c.autocommit = True
+    def _build_hnsw_bg(self) -> None:
         try:
+            self._build_hnsw()
+        except Exception as e:  # noqa: BLE001 背景執行緒不能把錯誤吞掉不講
+            self._note(f"背景建向量索引失敗，搜尋照舊全掃：{type(e).__name__}: {e}")
+
+    def _build_hnsw(self) -> None:
+        """缺的向量索引用 CONCURRENTLY 建（不擋寫入）、不受逾時限制。同一時間只有一個程序在建（advisory lock，
+        搶不到就交給正在建的那個）；上次建到一半失敗留下的「無效」索引先丟掉再建（不然 IF NOT EXISTS 會默默跳過它）。"""
+        c = self._connect()
+        try:
+            c.autocommit = True
+            if not c.execute("SELECT pg_try_advisory_lock(hashtextextended('rt-hnsw-build', 7))").fetchone()[0]:
+                return
             c.execute("SET statement_timeout = 0")
+            c.execute("SET lock_timeout = 0")
             for part in self.hnsw:
                 name = f"rt_mem_{part}_hnsw"
                 try:
-                    bad = c.execute("SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid"
-                                    " WHERE x.relname = %s AND NOT i.indisvalid", (name,)).fetchone()
-                    if bad:
+                    row = c.execute("SELECT i.indisvalid FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid"
+                                    " WHERE x.relname = %s", (name,)).fetchone()
+                    if row and row[0]:
+                        continue
+                    if row:
                         c.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
                     c.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON rt_mem_{part}"
                               " USING hnsw (embedding vector_cosine_ops)")
                 except Exception as e:  # noqa: BLE001 建不成就照舊全掃（搜尋寫法在 0.8 以上兩種都正確）
-                    self.notes.append(f"{name} 向量索引沒建成，搜尋改全掃：{type(e).__name__}: {e}")
+                    self._note(f"{name} 向量索引沒建成，搜尋改全掃：{type(e).__name__}: {e}")
         finally:
-            c.execute("SET statement_timeout = 30000")
-            c.autocommit = False
+            c.close()  # 關連線就放掉 advisory lock
 
     def add(self, uid: str, agent_id, text: str, metadata: dict) -> dict:
         import psycopg
@@ -802,7 +826,7 @@ class PgSplitStore(PgStore):
             return
         # 向量索引是「近似」：一次至少看 100 個候選；被專案、作者篩掉不夠就照順序繼續往下找（strict_order）。
         # 往下找的上限調到 100 萬筆（預設 2 萬，篩選很窄、符合的又離問句很遠時會一筆都不給）：最壞就是把這一區翻完，跟全掃一樣。
-        c.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(max(100, int(top_k))),))
+        c.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(min(1000, max(100, int(top_k)))),))  # pgvector 上限 1000
         c.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
         c.execute("SELECT set_config('hnsw.max_scan_tuples', '1000000', true)")
         c.execute("SELECT set_config('hnsw.scan_mem_multiplier', '8', true)")
