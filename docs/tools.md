@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 65 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 67 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -64,7 +64,9 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
-due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
+沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；只寄給 user、或收件人含 all 的不套），
+逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
 這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
 寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
 "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -72,8 +74,8 @@ due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion �
 沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
 不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
 有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
-receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
-→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→已投遞（轉送站交到收件串手上；不算已讀）→已查收
+（message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
 只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
 回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
 
@@ -114,6 +116,18 @@ Claude 的對話串請帶 session=串名。
 everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
 對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。
 
+### `ball_list`
+
+參數：`holder`（str，預設 ''）、`project`（str，預設 ''）、`overdue_only`（bool，預設 False）、`days`（int，預設 BALL_DAYS）
+
+球帳本：全桌還沒接完的球（要動手或徵求意見、還有人沒用 reply_to 回的信）。每顆球寫：誰手上（holder）、
+誰丟的、主旨、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒。holder 只看某位（身分或身分:串名，前綴也行），
+project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
+不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
+球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
+回傳 total（幾顆）、overdue、no_due、by_holder（每人幾顆、逾期幾顆、沒期限幾顆）、balls（逾期久的在前，最多 100 顆，
+超過標 truncated=true）；days 會限制在 1～365。
+
 ### `inbox`
 
 參數：`include_read`（bool，預設 False）、`session`（str，預設 ''）、`projects`（str，預設 ''）
@@ -127,12 +141,21 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
 已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
 
+### `message_mark_delivered`
+
+參數：`message_id`（str，必填）、`session`（str，預設 ''）
+
+轉送站專用：蓋「已投遞」章（信已交到這一串手上）。不是簽收：不算已讀、收件匣照樣列出、逾期照樣算欠查收。
+AI 讀完信請用 message_ack，不要用這個。權限跟 message_ack 一樣（要是收件人；寄給某一串的只認那一串、要帶 session）。
+特意不跟 message_ack 共用一個工具：舊伺服器會默默丟掉不認得的參數，混在一起會把投遞誤記成已讀。
+
 ### `message_readers`
 
 參數：`ids`（str，預設 ''）、`mine`（bool，預設 False）、`session`（str，預設 ''）
 
 唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
-待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+待查收 → 已投遞（轉送站交到哪一串手上、幾點；不算已讀）→ 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）
+→ 已辦完（寄件人結案）。已讀不等於辦完。
 簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
 mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
 只讀不寫：不標已讀、不結案、不改信；不回內文。

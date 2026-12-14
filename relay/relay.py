@@ -3,6 +3,8 @@
 替路由表上的每一串（以及另外給權杖的身分，例如 codex-laptop）定時看圓桌收件匣，
 把該叫醒的信排進佇列；最後一哩（收信那台電腦的 wake/inbox_wait.py --relay）長輪詢 /wait 拿走一批，
 去叫醒對應的 Claude 串或起一條 Codex。轉送站自己不 ack 圓桌的信、不回信、不做事。
+唯一例外（1.2.0）：要求查收（receipt）的信，最後一哩回報送達後，轉送站用收件人的身分替那一串蓋「已投遞」章
+（message_mark_delivered）。投遞章不算已讀，收件匣照樣列出，收件串自己讀完還是要簽收。
 
 只用標準函式庫；裝了 httpx（容器裡有）就用 httpx 連圓桌，沒裝就用 urllib。
 
@@ -24,13 +26,17 @@
   GRACE_SECONDS    路由表上 Claude 串的寬限期（秒），預設 600：信寄出後過了這麼久還留在收件匣（收件串沒處理）才排進佇列，
                    讓有自己等信器的串先醒來處理；另外給權杖的身分（Codex）不等，信一到就排。設 0 就都不等
   MAX_PINGS        路由表上 Claude 串的每封信最多叫幾次，預設 3：叫過之後信還留在收件匣（收件串沒處理）就再叫一次；
-                   叫滿還沒人處理就歸到「暫時還沒解決」（stalled.json，看 /stalled），不再叫、不寫提醒。Codex 身分只起一次線，不重叫
+                   叫滿還沒人處理就歸到「暫時還沒解決」（stalled.json，看 /stalled），不再叫，寄一封「球掉了」給寄件人（DROPPED_NOTIFY）。Codex 身分只起一次線，不重叫
   REPING_SECONDS   叫過之後隔多久再叫（秒），從最後一哩回報送達算起，預設 600，至少 60
   MAX_ATTEMPTS     同一封信（同一個 key）交給最後一哩幾次還沒回報送達就不再交，歸到「暫時還沒解決」，預設 10
                    （0.3.0，2026-11-02：之前沒上限，租約到期就每 5 分鐘重交，一封信交了 82 次、每次都叫醒值班串）
   WATCHDOG_SECONDS 看門狗（0.5.0）：佇列有信、卻超過這麼多秒沒有最後一哩來 /wait 領，就用圓桌寄一封警報，預設 900；0 = 關掉
   WATCHDOG_REPEAT_SECONDS  同一種警報隔多久才再寄一次，預設 21600（6 小時），至少 600
   WATCHDOG_TO      警報寄給誰（圓桌 message_send 的 to），預設 user
+  DELIVERY_STAMP   要求查收的信送達後蓋「已投遞」章（1.2.0），預設 1；0 = 不蓋
+  DROPPED_NOTIFY   球掉了通知（1.3.0）：信叫滿 MAX_PINGS 次或交滿 MAX_ATTEMPTS 次還沒人接、歸到「暫時還沒解決」時，
+                   寄一封通知給原寄件人（使用者寄的就寄給 WATCHDOG_TO），同一個寄件人同一輪併成一封；預設 1，0 = 不寄
+                   （以前叫滿就默默放著，寄件人以為對方在做；這正是「球掉了沒人知道」）
   ROUTES_STALE_HOURS  路由表檔案超過幾小時沒更新就算「可能過期」，/health 會標出來、看門狗也寄一封，預設 48；0 = 不查
                    （2026-12：最後一哩 12/03 停了沒人發現，轉送站堆到 434 封；伺服器的路由表停在 11/29，新開的串收不到信）
 
@@ -38,15 +44,18 @@
 收件串從路由表拿掉（找不到）時，佇列裡還沒送達的信直接拿掉，不再交。
 
 挑信規則（同 wake/inbox_wait.py 的 action 模式）：使用者寄的、要動手（needs_action）、徵求意見
-（you_owe_opinion／ask_opinion）、被撤回要停手（closed.kind=recall）。排進佇列後收件人自己已讀或信被結案，
+（you_owe_opinion／ask_opinion）、被撤回要停手（closed.kind=recall）、要求查收（receipt_requested，1.2.0；
+無頭身分只要求查收、沒要動手的不叫）。排進佇列後收件人自己已讀或信被結案，
 還沒交出去的就從佇列拿掉。
 叫過的信（seen.json 記「標籤:信編號」和上次排進或送達的時間）還留在收件匣，就從最後一哩回報送達起隔 REPING_SECONDS 再叫一次，
 最多 MAX_PINGS 次（pings.json 記叫了幾次，第 2 次起 key 後面加 #2、#3；Codex 身分只起一次線）；叫滿還沒人處理就歸到
-「暫時還沒解決」（stalled.json），不再叫、不寫提醒；收件人處理掉（不在收件匣了）就從那裡拿掉。
+「暫時還沒解決」（stalled.json），不再叫、通知寄件人一次；收件人處理掉（不在收件匣了）就從那裡拿掉。
 Claude 串的信先等 GRACE_SECONDS（pending.json 記第一次看到的時間），寬限期內被收件串處理掉（不在收件匣了）就不排。
 
 HTTP（只給內網，不要對外開；路徑前面可以多一層反向代理的前綴，只看最後一段）
   GET  /wait?max_wait=50    長輪詢：有信就回一批，最多等 max_wait 秒（上限 50）回空批
+  GET  /wait?...&limit=3   （1.3.0）最多交幾封；沒拿到的留在佇列、不算交過
+  POST /extend {"keys":[...],"seconds":N}  （1.3.0）這幾封的租約改成從現在起 N 秒（最多 6 小時）：還在做就延長，做不完就設短一點讓它晚點再交
   POST /ack  {"keys":[...]} 最後一哩回報已送達，從佇列移除
   GET  /stalled             「暫時還沒解決」的信：標籤、信編號、主旨、寄件人、叫了幾次、歸進來的時間（要權杖）
   GET  /health              不用權杖：只回 ok、版號、佇列長度、寬限期裡等著的封數、暫時還沒解決的封數、上次輪詢時間；
@@ -59,6 +68,7 @@ import datetime as dt
 import hmac
 import json
 import os
+import queue
 import re
 import signal
 import sys
@@ -71,16 +81,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_BODY = 1 << 20  # POST 內容上限 1MB
+STAMP_QUEUE_MAX = 1000  # 等著蓋「已投遞」章的信最多排幾封（圓桌卡住時不無限堆積）
 
 try:
     import httpx
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "1.1.1"
+VERSION = "1.3.0"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
+EXTEND_MAX = 6 * 3600.0  # /extend 一次最多延幾秒
 
 
 def now_str(ts: float | None = None) -> str:
@@ -117,6 +129,9 @@ class Config:
         self.watchdog = float(env.get("WATCHDOG_SECONDS") or 900) if env.get("WATCHDOG_SECONDS") != "0" else 0.0
         self.watchdog_repeat = float(env.get("WATCHDOG_REPEAT_SECONDS") or 21600)
         self.watchdog_to = (env.get("WATCHDOG_TO") or "user").strip()
+        self.stamp = (env.get("DELIVERY_STAMP") or "1").strip() != "0"
+        # 1.3.0：信叫滿還沒人接（歸到「暫時還沒解決」）時，通知寄件人「球掉了」；0 = 跟以前一樣默默放著
+        self.dropped_notify = env.get("DROPPED_NOTIFY", "1") != "0"
         self.routes_stale = float(env.get("ROUTES_STALE_HOURS") or 48) if env.get("ROUTES_STALE_HOURS") != "0" else 0.0
         # 0.6.0：名字這些字開頭的身分視為「無頭身分」（is_codex=True）：不等寬限期、只叫一次，交給金魚審查員
         self.headless = tuple(x.strip().lower() for x in (env.get("HEADLESS_PREFIXES") or "codex,gemini").split(",")
@@ -269,8 +284,11 @@ def targets(cfg: Config, skip_routes: bool = False) -> list[dict]:
 
 
 # ---------- 挑信 ----------
-def reason_of(m: dict) -> str:
-    """值得叫醒就回原因（白話），不值得回空字串。"""
+RECEIPT_REASON = "要求查收，讀完要簽收"
+
+
+def reason_of(m: dict, receipt: bool = True) -> str:
+    """值得叫醒就回原因（白話），不值得回空字串。receipt=False 不算「要求查收」（看有沒有查收以外的原因）。"""
     closed = m.get("closed") or {}
     rs = []
     if isinstance(closed, dict) and closed.get("kind") == "recall":
@@ -281,6 +299,8 @@ def reason_of(m: dict) -> str:
         rs.append("要動手")
     if m.get("from") == "user" and not rs:
         rs.append("使用者寄的")
+    if receipt and m.get("receipt_requested"):
+        rs.append(RECEIPT_REASON)
     return "、".join(rs)
 
 
@@ -340,6 +360,8 @@ def make_item(t: dict, m: dict, reason: str, now: float, ping: int = 1, pings_ma
             "project": m.get("project") or "", "ref": m.get("ref") or "", "reply_to": m.get("reply_to") or "",
             "attachments": [a.get("id") if isinstance(a, dict) else a for a in (m.get("attachments") or [])],
             "text": (m.get("text") or "")[:TEXT_LIMIT], "created": str(m.get("created") or ""),
+            "receipt": bool(m.get("receipt_requested")),  # 1.2.0：送達後要替收件串蓋「已投遞」章
+            "inbox_session": t.get("inbox_session") or "",  # 收信時帶的串名（路由表那種逐串收信才有）
             "ping": ping, "pings_max": pings_max,  # 第幾次叫、這封最多叫幾次
             "queued_at": now, "attempts": 0, "lease_until": 0.0}
 
@@ -496,8 +518,14 @@ class Relay:
             for m in msgs:
                 key = f'{label}:{m["id"]}'
                 reason = reason_of(m)
-                if not reason:
-                    continue  # 不記 seen：之後變成要動手（例如被撤回）還排得到
+                if not reason or (t["is_codex"] and not reason_of(m, receipt=False)):
+                    # 不記 seen：之後變成要動手（例如被撤回）還排得到。
+                    # 無頭身分（金魚審查員）只要求查收、沒要動手的信不叫：起一條線只為了讀一封信不划算，也不該被當成送審
+                    continue
+                od = m.get("overdue")
+                if (m.get("read") and isinstance(od, dict) and od.get("escalated") and not m.get("you_owe_opinion")
+                        and not (isinstance(m.get("closed"), dict) and m["closed"].get("kind") == "recall")):
+                    continue  # 1.3.0：讀過、逾期、伺服器已經照升級鏈通知過的，不再叫醒（燒額度）；沒升級過的照叫，叫滿寄「球掉了」
                 ping = 1
                 if key in self.stalled:
                     continue  # 已經放棄的信：seen 過期被清掉也不要當新信重叫
@@ -509,7 +537,9 @@ class Relay:
                     if done >= pings_max:
                         self.stalled[key] = {"label": label, "id": m["id"], "subject": (m.get("subject") or "")[:200],
                                              "from": who(m), "pings": done, "last_queued": self.seen[key],
-                                             "stalled_at": now, "created": str(m.get("created") or "")}
+                                             "stalled_at": now, "created": str(m.get("created") or ""),
+                                             "from_raw": m.get("from") or "", "from_session": m.get("from_session") or "",
+                                             "notified": False}
                         gave_up.append((m["id"], done))
                         continue
                     ping = done + 1
@@ -587,12 +617,13 @@ class Relay:
 
     @staticmethod
     def _public(it: dict) -> dict:
-        out = {k: v for k, v in it.items() if k != "lease_until"}
+        out = {k: v for k, v in it.items() if k not in ("lease_until", "inbox_session")}  # inbox_session 只給轉送站蓋章用
         out["queued_at"] = now_str(it["queued_at"])
         return out
 
-    def take(self, now: float | None = None, want: dict | None = None) -> list[dict]:
-        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。want 見 _wanted。"""
+    def take(self, now: float | None = None, want: dict | None = None, limit: int = 0) -> list[dict]:
+        """拿走現在能交的，記成租出去（LEASE_SECONDS 內沒 ack 會再交一次）。want 見 _wanted。
+        limit>0（1.3.0）：最多交這幾封，其他留在佇列不算交過（叫醒員一次只做幾封，沒拿的不該被算成「交了沒送達」）。"""
         now = time.time() if now is None else now
         gave_up = []
         with self.lock:
@@ -605,8 +636,12 @@ class Relay:
                 self.stalled[base] = {"label": it["label"], "id": it["id"], "subject": it.get("subject", ""),
                                       "from": it.get("from", ""), "pings": it.get("ping", 1),
                                       "attempts": it.get("attempts", 0), "last_queued": it.get("queued_at", now),
-                                      "stalled_at": now, "created": it.get("created", ""), "why": "交太多次沒送達"}
+                                      "stalled_at": now, "created": it.get("created", ""), "why": "交太多次沒送達",
+                                      "from_raw": it.get("from_raw", ""), "from_session": it.get("from_session", ""),
+                                      "notified": False}
                 gave_up.append(it)
+            if limit > 0:
+                items = items[:limit]
             for it in items:
                 it["lease_until"] = now + self.cfg.lease
                 it["attempts"] = it.get("attempts", 0) + 1
@@ -641,7 +676,7 @@ class Relay:
               if self._wanted(it, {"only": c["only"], "labels": set(c["labels"])})]
         return max(ts, default=0.0)
 
-    def wait(self, max_wait: float, want: dict | None = None) -> list[dict]:
+    def wait(self, max_wait: float, want: dict | None = None, limit: int = 0) -> list[dict]:
         """長輪詢：有能交的就立刻回，不然最多等 max_wait 秒。want 只領某些信（見 _wanted）。"""
         self.touch_consumer(want=want or {})
         deadline = time.time() + max(0.0, min(max_wait, MAX_WAIT))
@@ -654,7 +689,26 @@ class Relay:
                            if it.get("lease_until", 0) > now and self._wanted(it, want)), default=None)
                 timeout = deadline - now if nxt is None else max(0.05, min(deadline - now, nxt - now))
                 self.cond.wait(timeout)
-        return self.take(want=want)
+        return self.take(want=want, limit=limit)
+
+    def extend(self, keys, seconds: float, now: float | None = None) -> int:
+        """1.3.0：最後一哩說「這幾封我還在做」或「做不完，過一陣子再交」：把租約改成從現在起 seconds 秒（0～EXTEND_MAX）。
+        租約內不會交給別人、也不會再叫（再叫要等信離開佇列），所以叫醒員可以先拿著慢慢做、做完才 ack。"""
+        now = time.time() if now is None else now
+        keys = {str(k) for k in (keys or [])}
+        secs = max(0.0, min(float(seconds), EXTEND_MAX))
+        n = 0
+        with self.lock:
+            self.last_consumer = now
+            for it in self.queue:
+                if it["key"] in keys and it.get("lease_until", 0) > 0:
+                    it["lease_until"] = now + secs
+                    n += 1
+            if n:
+                self._save_locked()
+        with self.cond:
+            self.cond.notify_all()
+        return n
 
     def ack(self, keys, now: float | None = None) -> int:
         """最後一哩回報送達：從佇列移除；這封的「上次叫」時間改成現在，再叫的間隔從送達算起。"""
@@ -674,7 +728,53 @@ class Relay:
                 self._save_locked()
         if removed:
             log(f"最後一哩回報送達 {removed} 封")
+        stamp = [it for it in done if it.get("receipt")] if self.cfg.stamp else []
+        if stamp:  # 連圓桌可能慢，不要卡住最後一哩的 /ack 回應：丟給一條固定的蓋章執行緒
+            self._stamp_start()
+            for it in stamp:
+                try:
+                    self.stamp_q.put_nowait(it)
+                except queue.Full:
+                    log(f'{it["label"]}：信 {it["id"][:8]} 蓋章排隊已滿，這封不蓋「已投遞」章')
         return removed
+
+    def _stamp_start(self) -> None:
+        with self.lock:
+            if getattr(self, "stamp_q", None) is None:
+                self.stamp_q = queue.Queue(maxsize=STAMP_QUEUE_MAX)
+                threading.Thread(target=self._stamp_loop, daemon=True).start()
+
+    def _stamp_loop(self) -> None:
+        while True:
+            it = self.stamp_q.get()
+            try:
+                self.stamp_delivered([it])
+            except Exception as e:  # 壞資料也不能讓蓋章執行緒停掉
+                log(f"蓋「已投遞」章出錯：{err_text(e)}")
+            finally:
+                self.stamp_q.task_done()
+
+    def stamp_delivered(self, items: list) -> int:
+        """1.2.0：要求查收的信送達了，用收件人的身分替那一串蓋「已投遞」章（不算已讀）。蓋不上只記日誌，不重試、不影響佇列。"""
+        n = 0
+        for it in items:
+            if it.get("inbox_session"):  # 路由表逐串收信：用路由表那個身分、帶串名
+                tok, session = self.cfg.token, it["inbox_session"]
+            else:  # 另外給權杖的身分：整個收件匣；信指定某一串（codex-xxx:<串號>）就蓋在那一串
+                tok, session = self.cfg.extra.get(it["label"], ""), it.get("session") or ""
+            if it.get("bounce"):
+                continue  # 退信的沒交到任何一串，不蓋
+            if not tok:
+                log(f'{it["label"]}：信 {it["id"][:8]} 找不到這個身分的權杖，不蓋「已投遞」章')
+                continue
+            try:
+                rpc(self.cfg.url, tok, "message_mark_delivered", {"message_id": it["id"], "session": session})
+                n += 1
+            except Exception as e:
+                log(f'{it["label"]}：信 {it["id"][:8]} 蓋「已投遞」章失敗：{err_text(e)}')
+        if n:
+            log(f"替 {n} 封要求查收的信蓋了「已投遞」章")
+        return n
 
     # ---------- 看門狗（0.5.0） ----------
     def routes_age(self, now: float | None = None) -> float | None:
@@ -743,6 +843,70 @@ class Relay:
                 self._save_locked()
             sent.append(kind)
             log(f"看門狗寄出警報：{subject}")
+        return sent
+
+    # ---------- 球掉了通知（1.3.0） ----------
+    def dropped_target(self, v: dict) -> str:
+        """通知寄給誰：原寄件人（有串名就寄回那一串）；使用者寄的或看不出寄件人就寄 WATCHDOG_TO。"""
+        frm = str(v.get("from_raw") or "").strip()
+        if not frm or frm == "user":
+            return self.cfg.watchdog_to
+        sess = str(v.get("from_session") or "").strip()
+        return f"{frm}:{sess}" if sess and ":" not in frm else frm
+
+    def dropped_check(self, now: float | None = None) -> int:
+        """把剛歸到「暫時還沒解決」、還沒通知過的信，照寄件人分組各寄一封「球掉了」。回寄出幾封。
+        舊版留下來、沒有 notified 欄位的不寄（升級時不要一次灌爆）。寄失敗的下一輪再試；改寄 WATCHDOG_TO 也失敗就留著。
+        不用 reply_to 原信：轉送站的身分可能就是原收件人，回原信會被當成「已經回了」，球反而看起來接住了。"""
+        if not self.cfg.dropped_notify:
+            return 0
+        now = time.time() if now is None else now
+        with self.lock:
+            last = self.alert_tries.get("dropped")
+            if last is not None and now - last < 300:
+                return 0  # 上次寄失敗：5 分鐘後再試，不要每輪都打
+            todo = {}
+            for k, v in self.stalled.items():
+                if v.get("notified") is False:
+                    todo.setdefault(self.dropped_target(v), []).append((k, dict(v)))
+        sent = 0
+        for target, rows in todo.items():
+            rows.sort(key=lambda r: float(r[1].get("stalled_at") or 0))
+            head = (f"你寄出的 {len(rows)} 封信，轉送站叫了收件串幾次都沒人接，已停止再叫（收件串可能關了、封存了或額度用完）。"
+                    "可以：用 to=auto 改寄給別人、催收件人、或 message_close 放棄；有期限的信到期也會照升級鏈往上通知。"
+                    "這封由轉送站自動寄出，每封信只通知一次。完整清單看轉送站 /stalled。\n")
+            lines, used = [], len(head)
+            for _, v in rows:
+                why = v.get("why") or f'叫了 {v.get("pings", 1)} 次'
+                ln = f'- 給 {v.get("label")}：「{str(v.get("subject") or "")[:30]}」（信 {str(v.get("id"))[:8]}，{why}）'
+                if used + len(ln) + 20 > 1000:
+                    lines.append(f"…另外 {len(rows) - len(lines)} 封")
+                    break
+                lines.append(ln)
+                used += len(ln) + 1
+            body = head + "\n".join(lines)
+            subject = f"球掉了：{len(rows)} 封信叫不醒收件串，已停止再叫"
+            ok = False
+            for to in dict.fromkeys([target, self.cfg.watchdog_to]):
+                try:
+                    rpc(self.cfg.url, self.cfg.alert_token(), "message_send",
+                        {"to": to, "subject": subject[:80], "body": body[:1000], "project": "relay",
+                         "session": "relay-dropped"})
+                    ok = True
+                    break
+                except Exception as e:
+                    log(f"球掉了通知寄不出去（給 {to}）：{err_text(e)}")
+            if not ok:
+                with self.lock:
+                    self.alert_tries["dropped"] = now
+                continue
+            with self.lock:
+                for k, _ in rows:
+                    if k in self.stalled:
+                        self.stalled[k]["notified"] = now
+                self._save_locked()
+            sent += 1
+            log(f"球掉了通知：{len(rows)} 封，寄給 {target}")
         return sent
 
     def health(self) -> dict:
@@ -835,12 +999,16 @@ class Handler(BaseHTTPRequestHandler):
         if only not in ("", "headless", "codex", "claude"):
             return self._send(400, {"ok": False, "error": "only 只能是 headless（codex 同義）或 claude"})
         labels = {x.strip() for x in ",".join(q.get("labels") or []).split(",") if x.strip()}
-        items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None)
+        try:
+            limit = max(0, int((q.get("limit") or ["0"])[0]))
+        except ValueError:
+            limit = 0
+        items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None, limit)
         return self._send(200, {"ok": True, "items": items, "server_time": now_str()})
 
     def do_POST(self):
         name, q = self._route()
-        if name != "ack":
+        if name not in ("ack", "extend"):
             return self._send(404, {"ok": False, "error": "沒有這個路徑"})
         if not self._authed(q):
             return self._send(401, {"ok": False, "error": "權杖不對"})
@@ -854,6 +1022,12 @@ class Handler(BaseHTTPRequestHandler):
         keys = body.get("keys") if isinstance(body, dict) else None
         if not isinstance(keys, list):
             return self._send(400, {"ok": False, "error": "要給 keys 清單"})
+        if name == "extend":
+            try:
+                secs = float(body.get("seconds"))
+            except (TypeError, ValueError):
+                return self._send(400, {"ok": False, "error": "要給 seconds（秒）"})
+            return self._send(200, {"ok": True, "extended": self.server.relay.extend(keys, secs)})
         removed = self.server.relay.ack(keys)
         return self._send(200, {"ok": True, "removed": removed, "queued": self.server.relay.health()["queued"]})
 
@@ -903,6 +1077,10 @@ def main() -> int:
             relay.watchdog_check()
         except Exception as e:  # 看門狗自己出事也不能拖垮轉送站
             log(f"看門狗出錯：{type(e).__name__}: {str(e)[:200]}")
+        try:
+            relay.dropped_check()
+        except Exception as e:
+            log(f"球掉了通知出錯：{type(e).__name__}: {str(e)[:200]}")
         relay.stop.wait(cfg.poll)
     relay.shutdown()  # 主迴圈已跳出，這時才喚醒長輪詢
     srv.shutdown()
