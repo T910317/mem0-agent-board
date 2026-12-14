@@ -2761,8 +2761,7 @@ RECEIPT_STAGES = {"pending": "待查收", "delivered": "已投遞", "acked": "�
                   "recalled": "已撤回", "n/a": "不適用"}
 RECEIPT_MINE_MAX = 20
 DELIVERED_PER_ID = 16  # 一封信、同一個身分最多記幾個串的投遞章（擋同身分亂帶串名灌爆欄位；別的身分不受影響）
-RECEIPT_SHORT = {"pending": "待查收", "delivered": "已投遞", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
-                 "recalled": "已撤回", "n/a": "不適用"}  # 公告欄短標籤
+
 
 
 def _read_at(m: dict, field: str = "read_at") -> dict:
@@ -2952,14 +2951,17 @@ def message_mark_delivered(message_id: str, session: str = "") -> dict:
                 raise ValueError(f"這則是直接寄給 {md.get('to')} 那一串的，不要替別串蓋章")
             if not label and "" not in subs:  # 只寄給某幾串：不帶串名記不到哪一串，不寫
                 raise ValueError(f"這則是寄給 {'、'.join(x for x in subs if x)} 那一串的，要帶 session=串名")
+            out = {"delivered": message_id, "by": who, "note": "這只是投遞章，不是簽收；讀完要另外 message_ack"}
+            if md.get("receipt") != "yes" or _closed(m):  # 沒要求查收、已結案／撤回：不用蓋，不寫
+                return dict(out, skipped="這封沒要求查收或已結案，不記投遞")
             da = _read_at(m, "delivered_at")
             if who not in {_canon(k) for k in da}:
                 if sum(1 for k in da if _sub(_canon(k))[0] == me) >= DELIVERED_PER_ID:
-                    raise ValueError(f"你這個身分在這封已經蓋了 {DELIVERED_PER_ID} 個串的投遞章，不再多記")
+                    return dict(out, skipped=f"你這個身分在這封已記滿 {DELIVERED_PER_ID} 個串，不再多記")
                 da[who] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
                 md["delivered_at"] = json.dumps(da, ensure_ascii=False, separators=(",", ":"))
                 _st_update(message_id, m.get("memory") or "", md)
-            return {"delivered": message_id, "by": who, "note": "這只是投遞章，不是簽收；讀完要另外 message_ack"}
+            return out
     raise ValueError("找不到這則留言")
 
 
@@ -4007,7 +4009,7 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         rrows = _receipt_rows(m, items, times=mine_view)
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
-            # 要求查收的信才給四格；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
+            # 要求查收的信才給查收格子；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
             extra_cols = {k: rr[k] for k in (("stage", "stage_label", "before_close", "delivered", "acked", "replied") if md.get("receipt") == "yes"
                                              else ("acked",)) if k in rr}
             if _sub(to)[0] == "user":
@@ -4692,7 +4694,7 @@ def _receipt_feed(m: dict, items: list) -> list:
     /board/api/feed 只有登入公告欄的使用者本人看得到（公告欄的操作都以 user 身分記），所以給時間；AI 走 message_readers，時間只給寄件人。"""
     out = []
     for r in _receipt_rows(m, items, times=True):
-        row = {"to": r["to"], "stage": r["stage"], "label": RECEIPT_SHORT[r["stage"]]}
+        row = {"to": r["to"], "stage": r["stage"], "label": RECEIPT_STAGES[r["stage"]]}
         key = r.get("before_close") or r["stage"]
         hit = (r.get("replied") or {}) if key == "replied" else ((r.get(key) or [{}])[0] if key in ("acked", "delivered") else {})
         if hit.get("at"):
@@ -4700,7 +4702,7 @@ def _receipt_feed(m: dict, items: list) -> list:
         if hit.get("by"):
             row["by"] = hit["by"]
         if r.get("before_close"):
-            row["before"] = RECEIPT_SHORT[r["before_close"]]
+            row["before"] = RECEIPT_STAGES[r["before_close"]]
         out.append(row)
     return out
 

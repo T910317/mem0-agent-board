@@ -711,6 +711,8 @@ class Relay:
             it = self.stamp_q.get()
             try:
                 self.stamp_delivered([it])
+            except Exception as e:  # 壞資料也不能讓蓋章執行緒停掉
+                log(f"蓋「已投遞」章出錯：{err_text(e)}")
             finally:
                 self.stamp_q.task_done()
 

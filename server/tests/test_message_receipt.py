@@ -375,9 +375,11 @@ check("結案後公告欄寫已辦完、附原本在哪格", fc["claude-laptop:t
 g = sid(as_("claude-laptop").message_send("codex-laptop,hermes-gamma", "上限測試", receipt=True))
 for i in range(new.DELIVERED_PER_ID):
     as_("codex-laptop").message_mark_delivered(g, session=f"s{i}")
-check("同一身分蓋滿上限就拒絕", raises(lambda: as_("codex-laptop").message_mark_delivered(g, session="over")))
+check("同一身分蓋滿上限就不再多記", "skipped" in as_("codex-laptop").message_mark_delivered(g, session="over") and "codex-laptop:over" not in get(g)["metadata"]["delivered_at"])
 as_("hermes-gamma").message_mark_delivered(g)
 check("別的身分照樣蓋得上", stages(g)["hermes-gamma"] == "delivered")
+
+check("沒要求查收的信不記投遞", "skipped" in as_("codex-laptop").message_mark_delivered(plain) and "delivered_at" not in get(plain)["metadata"])
 
 print(f"\n{'全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)
