@@ -108,3 +108,57 @@ def test_more_formats_and_obfuscation_are_caught(text):
 ])
 def test_code_and_placeholders_are_not_blocked(text):
     assert app.secret_rules.find(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "password=Kx9.mQ2zLpR",
+    "token: ya29.a0AfH6SMBxx1234567890abcdef",
+    "gh\x01p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    "pass️word=" + "Hunter2024x",
+    "password=\x00" + "Hunter2024x",
+])
+def test_dotted_values_and_invisible_characters_are_caught(text):
+    assert app.secret_rules.find(text)
+
+
+def test_bulletin_refuses_secrets_before_storing(isolated):
+    with pytest.raises(ValueError, match="密碼"):
+        app._bulletin_text("db 掛了，密碼：" + "Hunter2024", "標題", 200)
+
+
+def test_old_pattern_lists_use_shared_rules():
+    hits = [label for label, rx in app.SECRET_PATTERNS if rx.search("postgres://a:" + "S3cretX" + "@db/x")]
+    assert hits
+    import experience_store
+    with pytest.raises(ValueError):
+        experience_store.check_text("hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+
+
+@pytest.mark.parametrize("text", [
+    "token = config.v2.token", "password = settings.db_v2.password", "secret = cfg.s3.secret",
+    "token = oauth2.credentials.token", "token = t5.tokenizer", "password: user.v2_password",
+])
+def test_attribute_paths_with_digits_are_code(text):
+    assert app.secret_rules.find(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "password=" + "Hunter2024x()", "token=" + "abc123def456()",
+    "client_secret=" + "GOCSPX.AbCdEf123456789xyz", "api_key=" + "abc123.def456ghiJKL",
+])
+def test_call_or_dotted_shape_does_not_hide_secrets(text):
+    assert app.secret_rules.find(text)
+
+
+def test_usage_report_non_string_fields_and_window_labels_are_checked(monkeypatch):
+    monkeypatch.setattr(app._usage, "put", lambda *a, **k: pytest.fail("不應寫入"))
+    tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    for pv in ({"id": "x", "note": ["token=" + tok]}, {"id": "x", "windows": [{"key": "w", "label": tok}]}):
+        with pytest.raises(ValueError):
+            app.usage_report({"source": "t", "providers": [pv]})
+
+
+def test_ssh_hosts_with_tokens_are_refused():
+    import ssh_keys
+    with pytest.raises(ValueError):
+        ssh_keys._guard_hosts(["xoxb-1234567890-" + "abcdefghijkl"])

@@ -9,6 +9,8 @@ import hashlib
 import json
 import re
 import unicodedata
+
+import secret_rules
 from collections import Counter
 
 PROFILE_UID = "profile"
@@ -116,6 +118,7 @@ FORBIDDEN = [
     ("credential_value",re.compile(r"(?i)(?:password|api[_ -]?key|token|密碼|密码)\s*[\"']?\s*(?:[:=：]|是|為|为)\s*[\"']?[A-Za-z0-9._~-]{8,}")),
     ("labelled_personal_data",re.compile(r"(?:我的全名|我的姓名|住家地址|住址|我家地址|我的本名)\s*(?:[:：]|是|為|为)")),
     ("street_address",re.compile(r"(?:新北|台北|臺北|基隆|桃園|台中|臺中|台南|臺南|高雄|新竹|宜蘭)[市縣].{0,50}(?:路|街).{0,20}\d+\s*號")),
+    ("credential_format",secret_rules.AsPattern()),
     ("father_financial",re.compile(r"(?s)\A(?=.*(?:我爸|爸爸|父親|父亲|老爸))(?=.*(?:持股|股票|房貸|房贷|貸款|贷款))")),
 ]
 def canonical(value):

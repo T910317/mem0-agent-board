@@ -170,13 +170,29 @@ def _chinese_hit(m, positions=None, plain_without_han=None) -> bool:
 _CODE_VALUE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(.*|\.[A-Za-z_$][A-Za-z0-9_$]*)")
 
 
+_PLAIN_DIGIT_SEG = re.compile(r"[a-z_$][a-z0-9_$]*|[A-Z_$][A-Z0-9_$]*")
+
+
+def _code_path(path: str) -> bool:
+    """a.b.c 每段都像程式名字：沒有數字的任何寫法（getToken），或帶數字但全小寫／全大寫（v2、sha256、S3）；
+    而且至少一段沒有數字（a1b2.c3d4 這種每段都夾數字的不算）。"""
+    segs = [x for x in path.split(".") if x]
+    if not segs:
+        return False
+    ok = all(not any(c.isdigit() for c in x) or _PLAIN_DIGIT_SEG.fullmatch(x) for x in segs)
+    return ok and any(not any(c.isdigit() for c in x) for x in segs)
+
+
 def _en_hit(m) -> bool:
     k = m.group("k")
     if _NONSECRET_SUFFIX.search(k):
         return False
     value = _HAN.split(m.group("v"), maxsplit=1)[0]
     if not m.group("q"):
-        if _CODE_VALUE.fullmatch(value.rstrip(".,;?")) and ("(" in value or value.count(".") >= 1 and not value[-1:].isdigit()):
+        # 函式呼叫（getToken()）或屬性存取（config.v2.token）算程式碼；名字要像程式裡的名字才算，
+        # Kx9.mQ2zLpR、ya29.a0AfH…、Hunter2024x() 這類照查
+        v = value.rstrip(".,;?")
+        if _CODE_VALUE.fullmatch(v) and ("(" in v or "." in v) and _code_path(v.split("(", 1)[0]):
             return False
         if m.group("sep").strip().lower() in ("is", "was"):  # 「the token was refreshed」這類敘述，沒引號就只認明顯的憑證
             return _looks_secret(value, False, k)
@@ -235,12 +251,30 @@ RULES = [
 LABELS = list(dict.fromkeys(r[0] for r in RULES))
 
 
+_IGNORABLE = frozenset([0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0]) | frozenset(range(0xFE00, 0xFE10)) \
+    | frozenset(range(0xE0100, 0xE01F0))
+
+
+def _invisible(ch: str) -> bool:
+    """看不見、夾在字中間會讓規則對不上的字元：格式字元、控制字元（保留 tab 與換行）、變體選擇符、韓文填充字。"""
+    cat = unicodedata.category(ch)
+    if cat == "Cf" or ord(ch) in _IGNORABLE:
+        return True
+    return cat == "Cc" and ch not in "\t\n\r"
+
+
+class AsPattern:
+    """讓只會用 (標籤, 正規式) 清單的舊模組（人格、教訓、技能、經歷）也能套這套規則：.search(text) 有命中就回真。"""
+    def search(self, text):
+        return bool(find(text if isinstance(text, str) else str(text or "")))
+
+
 def find(text: str) -> list:
     """回傳命中的標籤（不含值），沒命中回空清單。"""
     if not text:
         return []
     # 全形、相容字元先轉成一般字元，零寬字元等看不見的格式字元拿掉，避免夾一個字就繞過
-    text = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+    text = "".join(ch for ch in unicodedata.normalize("NFKC", text) if not _invisible(ch))
     hits = []
     positions = _quote_positions(text)
     plain_without_han = [0, 0]
@@ -260,6 +294,6 @@ def find(text: str) -> list:
 
 def check(text: str, field: str) -> None:
     """field 只能由呼叫端傳入固定欄位名稱。"""
-    hits = find(text)
+    hits = find(text if isinstance(text, str) else str(text or ""))
     if hits:
         raise ValueError(f"{field}疑似含密碼或金鑰（{'、'.join(hits)}），已停止寫入。請移除值，改寫成保管位置。")
