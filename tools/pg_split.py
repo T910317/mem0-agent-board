@@ -12,12 +12,12 @@
 **搬的時候圓桌要停著**（docker compose stop roundtable），不然搬到一半有人寫入，核對會對不上（只會失敗回滾，不會弄壞資料）。
 舊資料裡同一個身分對同一個目標有兩張以上告示牌時，to-split 預設停下來列出來；加 --drop-dup-claims 只搬最新那張
 （舊的只是過期的開工標記；暫時留在 rt_memories，之後 to-single 搬回去時會跟新表對齊而被清掉）。
-安全檢查：還有別的連線連著資料庫（圓桌沒停）、來源是空的、目的地有來源沒有又沒刪除紀錄的列、目的地刪掉的會被救回、
-或目的地那份比較新，都擋下（--force 才照做）。
+安全檢查：還有別的連線連著資料庫（--ignore-connections 跳過）、剛剛有寫入（--ignore-recent 跳過）；
+方向檢查：來源是空的、目的地有來源沒有又沒刪除紀錄的列、目的地刪掉的會被救回、或目的地那份比較新，都擋下（--force 才照做，警告照印）。
 
 環境變數：DATABASE_URL（必要）、EMB_DIMS（預設 1024）、RT_SERVER_DIR（store.py 所在資料夾，通常不用設）、
 PG_SPLIT_QUIET_S（最後一次寫入要超過幾秒才肯搬，預設 15；用來抓「圓桌其實沒停」）。
-用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims] [--force]
+用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims] [--force] [--ignore-connections] [--ignore-recent]
 結束碼：0 好了／一致；1 設定或連線問題；2 對不上或被擋下（沒有寫入）。
 """
 import argparse
@@ -78,7 +78,7 @@ def risky(c, src, dst, norm):
     losers = [i for _, _, ids in dup_claims(c, dst, norm) for i in ids[1:]]
     fresh = c.execute(f"SELECT count(*) FROM {dst} d WHERE NOT EXISTS (SELECT 1 FROM {src} s WHERE s.id = d.id)"
                       " AND NOT (d.id = ANY(%s::uuid[]))"
-                      " AND NOT EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = d.id AND h.event = 'DELETE')",
+                      " AND NOT EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = d.id AND h.event = 'DELETE' AND h.at >= d.updated_at)",
                       (losers,)).fetchone()[0]
     if fresh:
         out.append(f"{dst} 有 {fresh} 筆是 {src} 沒有、也沒有刪除紀錄的（看起來是 {dst} 這邊新寫的，照做會被刪掉）")
@@ -144,7 +144,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="3.5 同庫拆表：rt_memories ⇄ rt_mem")
     ap.add_argument("cmd", choices=("check", "to-split", "to-single"))
     ap.add_argument("--drop-dup-claims", action="store_true", help="重複的告示牌只搬最新那張（只對 to-split 有用）")
-    ap.add_argument("--force", action="store_true", help="安全檢查覺得方向可能跑反時仍照做（確定要用來源蓋掉目的地才加）")
+    ap.add_argument("--force", action="store_true", help="方向檢查覺得可能跑反時仍照做（確定要用來源蓋掉目的地才加）")
+    ap.add_argument("--ignore-connections", action="store_true", help="有別的連線也照搬（確定那些不是圓桌，例如觀察期的 Mem0）")
+    ap.add_argument("--ignore-recent", action="store_true", help="剛剛有寫入也照搬")
     args = ap.parse_args(argv)
     dsn = os.environ.get("DATABASE_URL", "")
     if not dsn:
@@ -172,31 +174,37 @@ def main(argv=None):
                 else "兩邊不一致：\n  " + "\n  ".join(bad))
             return 0 if not bad else 2
         src, dst = (OLD, NEW) if args.cmd == "to-split" else (NEW, OLD)
-        try:  # 搬的期間不准別人寫來源（圓桌該停著；萬一沒停，它的寫入會等到搬完，不會漏在核對之後）
+        try:  # 搬的期間不准別人寫這兩張表（只保證核對時沒人插隊；圓桌沒停的話搬完它還是會寫舊表，所以下面還要查連線與最近寫入）
             c.execute(f"SET lock_timeout = '10s'; LOCK TABLE {src} IN SHARE MODE; LOCK TABLE {dst} IN EXCLUSIVE MODE")
         except psycopg.errors.LockNotAvailable:
             c.rollback()
             say(f"{src} 或 {dst} 有人正在寫，鎖不到：先 docker compose stop roundtable 再搬。這次沒有寫入。")
             return 2
         n_other, who = others(c)
-        if n_other and not args.force:
+        if n_other and not args.ignore_connections:
             c.rollback()
             say(f"還有 {n_other} 條別的連線連著這個資料庫（{who}）：圓桌沒停的話，搬完之後它還會往舊的那邊寫。"
-                "先 docker compose stop roundtable 再搬；確定那些不是圓桌（例如你自己開的 psql）才加 --force。這次沒有寫入。")
+                "先 docker compose stop roundtable 再搬；確定那些不是圓桌（例如 Mem0、你自己開的 psql）才加 --ignore-connections"
+                "（只跳過這一項，方向檢查照做）。這次沒有寫入。")
             return 2
-        quiet = float(os.environ.get("PG_SPLIT_QUIET_S", "15"))
+        try:
+            quiet = float(os.environ.get("PG_SPLIT_QUIET_S") or 15)
+        except ValueError:
+            say("PG_SPLIT_QUIET_S 要是秒數")
+            return 1
         last = c.execute("SELECT extract(epoch FROM now() - max(t)) FROM (SELECT max(updated_at) t FROM rt_memories"
                          " UNION ALL SELECT max(updated_at) FROM rt_mem UNION ALL SELECT max(at) FROM rt_history) x").fetchone()[0]
-        if quiet > 0 and last is not None and float(last) < quiet and not args.force:
+        if quiet > 0 and last is not None and float(last) < quiet and not args.ignore_recent:
             c.rollback()
             say(f"{float(last):.0f} 秒前還有人寫入記憶（圓桌每次動作都開新連線，光看連線抓不到）：圓桌真的停了嗎？"
-                f"停好後等 {quiet:.0f} 秒再搬。這次沒有寫入。")
+                f"停好後等 {quiet:.0f} 秒再搬（確定沒人在寫才加 --ignore-recent）。這次沒有寫入。")
             return 2
         gone, warn = risky(c, src, dst, norm)
         say(f"計畫：{src} → {dst}，{dst} 會刪掉 {gone} 筆 {src} 沒有的列，其餘照 {src} 補齊或蓋過。")
+        if warn:
+            say("方向檢查發現（" + ("--force：照樣執行" if args.force else "擋下，這次沒有寫入") + "）：\n  " + "\n  ".join(warn))
         if warn and not args.force:
             c.rollback()
-            say("安全檢查擋下（這次沒有寫入）：\n  " + "\n  ".join(warn))
             say("要搬回 3.0 是 to-single、搬去拆表是 to-split；確定方向沒錯才加 --force。")
             return 2
         skip = []

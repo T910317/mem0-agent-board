@@ -711,7 +711,7 @@ class PgSplitStore(PgStore):
         self.notes = []          # 啟動時的提醒（/health 可看）
 
     def _schema_for(self, c):
-        have = {r[0] for r in c.execute("SELECT relname FROM pg_class WHERE relname LIKE 'rt\\_%'").fetchall()}
+        have = {r[0] for r in c.execute("SELECT relname FROM pg_class WHERE relname LIKE 'rt\\_%' AND pg_table_is_visible(oid)").fetchall()}
         return [sql for name, sql in _split_schema() if name is None or name not in have]
 
     def _note(self, msg: str) -> None:
@@ -763,7 +763,7 @@ class PgSplitStore(PgStore):
                 name = f"rt_mem_{part}_hnsw"
                 try:
                     row = c.execute("SELECT i.indisvalid FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid"
-                                    " WHERE x.relname = %s", (name,)).fetchone()
+                                    " WHERE x.relname = %s AND pg_table_is_visible(x.oid)", (name,)).fetchone()
                     if row and row[0]:
                         continue
                     if row:
