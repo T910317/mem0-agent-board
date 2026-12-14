@@ -598,21 +598,28 @@ class PgStore(Store):
     def search(self, uid: str, query: str, filters: dict, top_k: int, threshold=None) -> list:
         vec, f = self._vec(query), dict(filters or {})
         agent = f.pop("agent_id", None)
-        # 向量索引只在 ORDER BY「只有距離」時才用得上；以前多排一個 id（同分時固定順序），建了索引資料庫也不走。
-        # 現在內層只照距離取 top_k（有索引就走索引），外層再照「距離、id」排，同分照樣固定順序。沒索引時結果跟以前一樣。
-        inner = f"SELECT {_COLS}, embedding <=> %s::vector AS dist FROM {self.T} WHERE user_id = %s AND embedding IS NOT NULL"
-        args = [vec, uid]
+        where = f" FROM {self.T} WHERE user_id = %s AND embedding IS NOT NULL"
+        args = [uid]
         if agent is not None:
-            inner += " AND agent_id = %s"
+            where += " AND agent_id = %s"
             args.append(agent)
         if f:
-            inner += " AND metadata @> %s::jsonb"
+            where += " AND metadata @> %s::jsonb"
             args.append(_jd(f))
-        inner += " ORDER BY embedding <=> %s::vector LIMIT %s"
-        args += [vec, int(top_k)]
+        if self._indexed_search():
+            # 向量索引只在 ORDER BY「只有距離」時才用得上（多排一個 id，資料庫就整個不走索引）：內層只照距離取 top_k，
+            # 外層再照「距離、id」排。同分剛好卡在第 top_k 名時挑到哪幾筆不保證跟全掃一樣（同樣內文存好幾次才會遇到）。
+            sql = (f"SELECT {_COLS}, 1 - dist AS score FROM (SELECT {_COLS}, embedding <=> %s::vector AS dist{where}"
+                   " ORDER BY embedding <=> %s::vector LIMIT %s) t ORDER BY dist, id")
+            args = [vec] + args + [vec, int(top_k)]
+        else:
+            # 3.0 的寫法原封不動（RT_STORE=pg 的退路）：多排一個 id，同分時順序固定；資料庫因此不走向量索引、一律全掃（精確）
+            sql = (f"SELECT {_COLS}, 1 - (embedding <=> %s::vector) AS score{where}"
+                   " ORDER BY embedding <=> %s::vector, id LIMIT %s")
+            args = [vec] + args + [vec, int(top_k)]
         with self._connect() as c:
             self._search_prep(c, top_k)
-            rows = c.execute(f"SELECT {_COLS}, 1 - dist AS score FROM ({inner}) t ORDER BY dist, id", args).fetchall()
+            rows = c.execute(sql, args).fetchall()
         out = []
         for r in rows:
             score = max(0.0, float(r[7]))  # cosine 距離 0～2 → 分數 1～-1，負的視為 0（跟 Mem0 的 pgvector 後端一樣）
@@ -621,8 +628,12 @@ class PgStore(Store):
             out.append({**_row(r), "score": score})
         return out
 
+    def _indexed_search(self) -> bool:
+        """要不要用「走得到向量索引」的寫法。3.0 的表不用（全掃、結果跟以前一模一樣）；PgSplitStore 在 pgvector 0.8 以上才用。"""
+        return False
+
     def _search_prep(self, c, top_k: int) -> None:
-        """搜尋前在同一個交易裡調參數（PgSplitStore 用來開 iterative_scan）；3.0 的表照資料庫上的設定。"""
+        """搜尋前在同一個交易裡調參數（PgSplitStore 用來開 iterative_scan）。"""
 
     def history(self, memory_id: str) -> list:
         if not _is_uuid(memory_id):
@@ -708,23 +719,37 @@ class PgSplitStore(PgStore):
             c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {self.CLAIM_UNIQUE} ON rt_mem_ops ({_CLAIM_NORM}, agent_id)"
                       " WHERE metadata->>'type' = 'claim'")
             c.commit()
-        except Exception as e:  # 舊資料裡已經有重複的牌：照常啟動（還有 claim_guard），提醒用工具清
+        except Exception as e:  # 多半是舊資料裡已經有重複的牌：照常啟動（主要靠 claim_guard），提醒用工具查
             c.rollback()
-            self.notes.append(f"認領唯一鎖沒建成（舊資料有重複的牌，用 tools/pg_split.py check 看）：{type(e).__name__}")
+            self.notes.append(f"認領唯一索引沒建成（常見原因是舊資料有重複的牌，用 tools/pg_split.py check 看）：{type(e).__name__}")
         if self.hnsw and not self.iterative:
             # 舊版 pgvector 沒有 iterative_scan，帶篩選的搜尋會默默少給（見 docs/operations.md），寧可不建、全掃
             self.notes.append(f"pgvector {ver or '?'} 沒有 iterative_scan，不建向量索引（升到 0.8 以上才會建）")
-            return
-        for part in self.hnsw:
-            try:
-                c.execute(f"CREATE INDEX IF NOT EXISTS rt_mem_{part}_hnsw ON rt_mem_{part}"
-                          " USING hnsw (embedding vector_cosine_ops)")
-                c.commit()
-            except Exception as e:
-                c.rollback()
-                self.notes.append(f"rt_mem_{part} 向量索引沒建成，搜尋改全掃：{type(e).__name__}: {e}")
+        elif self.hnsw:
+            self._build_hnsw(c)
         for n in self.notes:
             print(f"[store] {n}", file=sys.stderr)
+
+    def _build_hnsw(self, c) -> None:
+        """缺的向量索引用 CONCURRENTLY 建（不擋別的程序寫入）、不受 30 秒語句逾時限制；資料多時第一次啟動會久一點。
+        上次建到一半失敗留下的「無效」索引先丟掉再建（不然 IF NOT EXISTS 會默默跳過它）。"""
+        c.autocommit = True
+        try:
+            c.execute("SET statement_timeout = 0")
+            for part in self.hnsw:
+                name = f"rt_mem_{part}_hnsw"
+                try:
+                    bad = c.execute("SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid"
+                                    " WHERE x.relname = %s AND NOT i.indisvalid", (name,)).fetchone()
+                    if bad:
+                        c.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+                    c.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON rt_mem_{part}"
+                              " USING hnsw (embedding vector_cosine_ops)")
+                except Exception as e:  # noqa: BLE001 建不成就照舊全掃（搜尋寫法在 0.8 以上兩種都正確）
+                    self.notes.append(f"{name} 向量索引沒建成，搜尋改全掃：{type(e).__name__}: {e}")
+        finally:
+            c.execute("SET statement_timeout = 30000")
+            c.autocommit = False
 
     def add(self, uid: str, agent_id, text: str, metadata: dict) -> dict:
         import psycopg
@@ -768,11 +793,19 @@ class PgSplitStore(PgStore):
         finally:
             c.close()
 
+    def _indexed_search(self) -> bool:
+        # 只看 pgvector 版本、不看 RT_PG_HNSW：設成空的時索引可能早就建好了（例如搬家工具建的），照樣要開 iterative_scan
+        return self.iterative
+
     def _search_prep(self, c, top_k: int) -> None:
-        if self.hnsw and self.iterative:
-            # 向量索引是「近似」：一次至少看 100 個候選，不夠（被專案、作者篩掉）就照順序繼續往下找，不會默默少給
-            c.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(max(100, int(top_k))),))
-            c.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+        if not self.iterative:
+            return
+        # 向量索引是「近似」：一次至少看 100 個候選；被專案、作者篩掉不夠就照順序繼續往下找（strict_order）。
+        # 往下找的上限調到 100 萬筆（預設 2 萬，篩選很窄、符合的又離問句很遠時會一筆都不給）：最壞就是把這一區翻完，跟全掃一樣。
+        c.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(max(100, int(top_k))),))
+        c.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+        c.execute("SELECT set_config('hnsw.max_scan_tuples', '1000000', true)")
+        c.execute("SELECT set_config('hnsw.scan_mem_multiplier', '8', true)")
 
 
 def make_store(embed=None, actor=None) -> Store:

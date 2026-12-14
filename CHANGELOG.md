@@ -8,9 +8,9 @@
 - 同一個 Postgres 裡多一張分區表 `rt_mem`，按區拆成 `rt_mem_core`／`_ops`／`_trash`／`_msgarc`／`_misc`；舊表 `rt_memories` 不動。預設仍是 `RT_STORE=pg`，沒切的人什麼都沒變。
 - 收件匣改成直接問資料庫要「留言＋最近 7 天有動靜的」，不再整批撈兩層（原則記憶層再大也不拖慢收件匣）；同時一群等信器來只查一次（短快取，本程序一寫入就作廢）。
 - 告示牌：`claim_create`／`claim_release` 先拿資料庫鎖（跨程序、跨機器），再在資料庫裡加「同一個身分對同一個目標只能一張」的唯一索引；`claim_check` 與提醒也改直查。
-- `rt_mem_core`、`rt_mem_ops` 自動建向量索引（`RT_PG_HNSW`），搜尋時自己開 `hnsw.ef_search`、`hnsw.iterative_scan`；pgvector 0.8 以下不建、照舊全掃。
-- 新工具 `tools/pg_split.py`：`to-split` 搬過去、`to-single` 搬回來（回滾）、`check` 只比對；兩個方向都在一個交易裡做完、逐區比內容指紋，對不上整個回滾。
-- 修正：向量搜尋的排序多排了編號，資料庫因此從來不走向量索引（照說明書建的每區索引白建）。兩種 Postgres 後端都改成先照距離取再排，沒索引時結果不變。
+- `rt_mem_core`、`rt_mem_ops` 自動建向量索引（`RT_PG_HNSW`，背景建、不擋寫入），搜尋時自己開 `hnsw.ef_search`、`hnsw.iterative_scan` 並調高往下找的上限，篩選很窄也不少給；pgvector 0.8 以下不建、照舊全掃。
+- 新工具 `tools/pg_split.py`：`to-split` 搬過去、`to-single` 搬回來（回滾）、`check` 只比對；兩個方向都在一個交易裡做完、鎖住兩張表、逐區比內容指紋，對不上整個回滾；方向看起來跑反（會刪掉新資料）就擋下，要 `--force` 才照做。
+- 發現：`RT_STORE=pg` 的搜尋排序多排了編號，資料庫因此從來不走向量索引（照說明書建的每區索引沒被用到，搜尋一直是精確全掃）。這條退路刻意不改；要用索引請切 `pg-split`。
 - 不做記憶壓縮（使用者決定）。
 
 **SSH 鑰匙盤點（君子協定）**

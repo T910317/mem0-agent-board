@@ -11,10 +11,11 @@
 
 **搬的時候圓桌要停著**（docker compose stop roundtable），不然搬到一半有人寫入，核對會對不上（只會失敗回滾，不會弄壞資料）。
 舊資料裡同一個身分對同一個目標有兩張以上告示牌時，to-split 預設停下來列出來；加 --drop-dup-claims 只搬最新那張
-（舊的只是過期的開工標記；它們仍留在 rt_memories，搬回去不會少）。
+（舊的只是過期的開工標記；暫時留在 rt_memories，之後 to-single 搬回去時會跟新表對齊而被清掉）。
+安全檢查：來源是空的、目的地有來源沒有又沒刪除紀錄的列、或目的地那份比較新，都當成「方向可能跑反」擋下（--force 才照做）。
 
 環境變數：DATABASE_URL（必要）、EMB_DIMS（預設 1024）、RT_SERVER_DIR（store.py 所在資料夾，通常不用設）。
-用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims]
+用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims] [--force]
 結束碼：0 好了／一致；1 設定或連線問題；2 對不上或被擋下（沒有寫入）。
 """
 import argparse
@@ -44,11 +45,41 @@ def ensure_schema(store, dsn):
     """兩邊的表都先建好（已經有就不動）。不算向量，embed 給一個不會被叫到的。"""
     def no_embed(_):
         raise RuntimeError("pg_split 不算向量")
-    os.environ.setdefault("RT_PG_HNSW", "")  # 搬家時先不建向量索引，搬完再建（一次建比邊搬邊更新快）
     store.PgStore(dsn=dsn, embed=no_embed).start(wait=5)
-    s = store.PgSplitStore(dsn=dsn, embed=no_embed)
-    s.start(wait=5)
+    keep = os.environ.get("RT_PG_HNSW")
+    os.environ["RT_PG_HNSW"] = ""  # 搬家時先不建向量索引，搬完再照使用者的設定建（一次建比邊搬邊更新快）
+    try:
+        s = store.PgSplitStore(dsn=dsn, embed=no_embed)
+        s.start(wait=5)
+    finally:
+        if keep is None:
+            os.environ.pop("RT_PG_HNSW", None)
+        else:
+            os.environ["RT_PG_HNSW"] = keep
     return s
+
+
+def risky(c, src, dst):
+    """搬之前的安全檢查，回 (要刪幾筆, 可疑說明清單)。方向跑反時 dst 才是新的那邊，mirror 會把新資料刪光，所以：
+    - src 是空的、dst 不是 → 幾乎一定是方向反了；
+    - dst 有 src 沒有的列、又沒有刪除紀錄（rt_history 的 DELETE）→ 那是 dst 這邊新寫的，不是「另一邊刪掉的」；
+      告示牌不算（只是開工標記，重複的舊牌本來就不搬）；
+    - 兩邊都有、但 dst 那份比較新（updated_at 較晚）→ 會被舊的蓋掉。"""
+    n_src = c.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
+    n_dst = c.execute(f"SELECT count(*) FROM {dst}").fetchone()[0]
+    gone = c.execute(f"SELECT count(*) FROM {dst} d WHERE NOT EXISTS (SELECT 1 FROM {src} s WHERE s.id = d.id AND s.user_id = d.user_id)").fetchone()[0]
+    out = []
+    if n_src == 0 and n_dst > 0:
+        out.append(f"{src} 是空的、{dst} 有 {n_dst} 筆：方向可能跑反了（照做會把 {dst} 清空）")
+    fresh = c.execute(f"SELECT count(*) FROM {dst} d WHERE NOT EXISTS (SELECT 1 FROM {src} s WHERE s.id = d.id)"
+                      " AND coalesce(d.metadata->>'type', '') <> 'claim'"
+                      " AND NOT EXISTS (SELECT 1 FROM rt_history h WHERE h.memory_id = d.id AND h.event = 'DELETE')").fetchone()[0]
+    if fresh:
+        out.append(f"{dst} 有 {fresh} 筆是 {src} 沒有、也沒有刪除紀錄的（看起來是 {dst} 這邊新寫的，照做會被刪掉）")
+    newer = c.execute(f"SELECT count(*) FROM {dst} d JOIN {src} s ON s.id = d.id WHERE d.updated_at > s.updated_at").fetchone()[0]
+    if newer:
+        out.append(f"{dst} 有 {newer} 筆比 {src} 那份新（照做會被舊的蓋掉）")
+    return gone, out
 
 
 def digest(c, table, skip=()):
@@ -95,6 +126,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="3.5 同庫拆表：rt_memories ⇄ rt_mem")
     ap.add_argument("cmd", choices=("check", "to-split", "to-single"))
     ap.add_argument("--drop-dup-claims", action="store_true", help="重複的告示牌只搬最新那張（只對 to-split 有用）")
+    ap.add_argument("--force", action="store_true", help="安全檢查覺得方向可能跑反時仍照做（確定要用來源蓋掉目的地才加）")
     args = ap.parse_args(argv)
     dsn = os.environ.get("DATABASE_URL", "")
     if not dsn:
@@ -111,14 +143,30 @@ def main(argv=None):
     norm = store._CLAIM_NORM
     with conn as c:
         if args.cmd == "check":
-            a, bad = compare(c, OLD, NEW)
+            skip = [i for _, _, ids in dup_claims(c, OLD, norm) for i in ids[1:]
+                    if not c.execute(f"SELECT 1 FROM {NEW} WHERE id = %s", (i,)).fetchone()]  # 搬家時故意略過的重複舊牌
+            a, bad = compare(c, OLD, NEW, skip)
             say("各區筆數（rt_memories）：" + "、".join(f"{u} {v[0]}" for u, v in sorted(a.items())) if a else "rt_memories 是空的")
             for side in (OLD, NEW):
                 for t, ag, ids in dup_claims(c, side, norm):
                     say(f"  {side} 有重複的告示牌：{ag} 對 {t} 有 {len(ids)} 張（最新 {ids[0][:8]}）")
-            say("兩邊一致" if not bad else "兩邊不一致：\n  " + "\n  ".join(bad))
+            say(("兩邊一致" + (f"（不算搬家時略過的 {len(skip)} 張重複舊牌）" if skip else "")) if not bad
+                else "兩邊不一致：\n  " + "\n  ".join(bad))
             return 0 if not bad else 2
         src, dst = (OLD, NEW) if args.cmd == "to-split" else (NEW, OLD)
+        try:  # 搬的期間不准別人寫來源（圓桌該停著；萬一沒停，它的寫入會等到搬完，不會漏在核對之後）
+            c.execute(f"SET lock_timeout = '10s'; LOCK TABLE {src} IN SHARE MODE; LOCK TABLE {dst} IN EXCLUSIVE MODE")
+        except psycopg.errors.LockNotAvailable:
+            c.rollback()
+            say(f"{src} 或 {dst} 有人正在寫，鎖不到：先 docker compose stop roundtable 再搬。這次沒有寫入。")
+            return 2
+        gone, warn = risky(c, src, dst)
+        say(f"計畫：{src} → {dst}，{dst} 會刪掉 {gone} 筆 {src} 沒有的列，其餘照 {src} 補齊或蓋過。")
+        if warn and not args.force:
+            c.rollback()
+            say("安全檢查擋下（這次沒有寫入）：\n  " + "\n  ".join(warn))
+            say("要搬回 3.0 是 to-single、搬去拆表是 to-split；確定方向沒錯才加 --force。")
+            return 2
         skip = []
         if args.cmd == "to-split":
             dups = dup_claims(c, OLD, norm)
@@ -126,11 +174,16 @@ def main(argv=None):
                 for t, ag, ids in dups:
                     say(f"重複的告示牌：{ag} 對 {t} 有 {len(ids)} 張（{', '.join(i[:8] for i in ids)}，最新在前）")
                 say("新表有「同一個身分對同一個目標只能一張」的唯一鎖，這些搬不進去。加 --drop-dup-claims 只搬最新那張"
-                    "（舊的留在 rt_memories，不會不見）。這次沒有寫入。")
+                    "（舊的暫時留在 rt_memories；之後 to-single 搬回去時會跟新表對齊而被清掉，它們只是過期的開工標記）。這次沒有寫入。")
                 return 2
             skip = [i for _, _, ids in dups for i in ids[1:]]
-        deleted, n = mirror(c, src, dst, skip)
-        a, bad = compare(c, src, dst, skip)
+        try:
+            deleted, n = mirror(c, src, dst, skip)
+            a, bad = compare(c, src, dst, skip)
+        except psycopg.Error as e:
+            c.rollback()
+            say(f"搬的途中資料庫報錯，整個回滾（沒有寫入）：{type(e).__name__}: {e}")
+            return 2
         if bad:
             c.rollback()
             say("搬完核對不一致，整個回滾（沒有寫入）：\n  " + "\n  ".join(bad))
@@ -140,8 +193,7 @@ def main(argv=None):
     say(f"{src} → {dst}：寫入 {n} 筆、刪掉 {deleted} 筆多出來的" + (f"、略過 {len(skip)} 張重複的舊告示牌" if skip else ""))
     say("核對：各區筆數與內容指紋一致（" + "、".join(f"{u} {v[0]}" for u, v in sorted(a.items())) + "）")
     if args.cmd == "to-split":
-        os.environ["RT_PG_HNSW"] = os.environ.get("RT_PG_HNSW_AFTER", store.SPLIT_HNSW_DEFAULT)
-        s = store.PgSplitStore(dsn=dsn, embed=split.embed)
+        s = store.PgSplitStore(dsn=dsn, embed=split.embed)  # 照使用者的 RT_PG_HNSW（設成空的就不建）
         s.start(wait=5)  # 搬完才建唯一鎖、每區向量索引
         for note in s.notes:
             say(f"提醒：{note}")

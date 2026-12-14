@@ -53,14 +53,25 @@ def main():
         cleanup()
 
 
-def run(dsn):
+def run(base_dsn):
+    """在同一台資料庫伺服器上另開一個拋棄式資料庫跑（會建、刪整張表，不能碰共用的那個），跑完刪掉。"""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    name = "rt_split_test_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(base_dsn, autocommit=True) as c:
+        c.execute(f'CREATE DATABASE "{name}"')
+    try:
+        return run_in(make_conninfo(**{**conninfo_to_dict(base_dsn), "dbname": name}))
+    finally:
+        with psycopg.connect(base_dsn, autocommit=True) as c:
+            c.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def run_in(dsn):
     import psycopg
     import store
     os.environ.update({"DATABASE_URL": dsn, "EMB_DIMS": str(DIMS), "RT_SERVER_DIR": NEW_DIR})
-    with psycopg.connect(dsn) as c:  # 從乾淨的開始（只動這三張表）
-        c.execute("DROP TABLE IF EXISTS rt_mem CASCADE")
-        c.execute("DROP TABLE IF EXISTS rt_memories")
-        c.execute("DROP TABLE IF EXISTS rt_history")
+    os.environ.pop("RT_PG_HNSW", None)
     rng = random.Random(7)
     queue = []
     embed = lambda ts: [queue.pop(0) if queue else rand_vec(rng) for _ in ts]  # noqa: E731
@@ -78,6 +89,9 @@ def run(dsn):
 
     rc, out = tool("check")
     check("check：還沒搬時兩邊不一致（結束碼 2）、列出重複的告示牌", rc == 2 and "重複的告示牌" in out and "codex" in out, out)
+    rc, out = tool("to-single")
+    check("安全檢查：還沒搬過就跑 to-single（方向反了）被擋、舊表一筆不少",
+          rc == 2 and "跑反" in out and len(old.list("roundtable")) == 40, out)
     rc, out = tool("to-split")
     check("to-split：有重複的告示牌預設停下來、不寫入", rc == 2 and "--drop-dup-claims" in out, out)
     with psycopg.connect(dsn) as c:
@@ -96,6 +110,8 @@ def run(dsn):
     check("  舊表一筆不少（舊的那張還在）", old.get(c1) is not None)
     rc, out = tool("to-split", "--drop-dup-claims")
     check("to-split 可以重跑（一樣的結果）", rc == 0, out)
+    rc, out = tool("check")
+    check("check：搬完（略過重複舊牌）算一致", rc == 0 and "兩邊一致" in out, out)
 
     # 切過去之後的寫入：改、刪、新增，搬回去要全部帶回
     split.update(ids["roundtable"][0], "改過的內文", {"type": "note", "project": "p0"})
@@ -106,6 +122,9 @@ def run(dsn):
         check("唯一鎖：同身分同目標（大小寫、空白不同也算同一個）第二張被擋", False)
     except ValueError as e:
         check("唯一鎖：同身分同目標（大小寫、空白不同也算同一個）第二張被擋", "唯一鎖" in str(e), str(e))
+    rc, out = tool("to-split", "--drop-dup-claims")
+    check("安全檢查：切過去寫了新資料後又跑 to-split（會刪掉新資料）被擋",
+          rc == 2 and "新寫的" in out and split.get(new_id) is not None, out)
     rc, out = tool("to-single")
     check("to-single（回滾）：搬回去、核對一致", rc == 0 and "一致" in out, out)
     check("  切過去之後的改、刪、新增都帶回舊表",
@@ -175,7 +194,34 @@ def run(dsn):
         check("  帶專案篩選要 60 筆就給 60 筆（不會默默只剩個位數）", len(hits) == 60, repr(len(hits)))
         overlap = len({h["id"] for h in hits} & {h["id"] for h in exact})
         check("  跟全掃的答案幾乎一樣（重疊 ≥ 54/60）", overlap >= 54, repr(overlap))
-    # 3.0 的表（RT_STORE=pg）照 docs/operations.md 建的部分索引，現在也真的會被用到
+        # 篩選很窄、符合的又離問句很遠：預設往下找 2 萬筆就停，會一筆都不給；圓桌把上限調高，最壞等於全掃
+        far = [-x for x in q]
+        with psycopg.connect(dsn) as c:
+            with c.cursor() as cur:
+                with cur.copy("COPY rt_mem (id, user_id, agent_id, memory, metadata, embedding) FROM STDIN") as cp:
+                    for i in range(1500):
+                        v = [x + rng.gauss(0, 0.05) for x in far]
+                        cp.write_row((str(uuid.uuid4()), "roundtable", "bulk", f"遠 {i}",
+                                      '{"type": "note", "project": "far"}', store._vlit(v)))
+            c.execute("ANALYZE rt_mem")
+            c.execute(f'ALTER DATABASE "{dbname}" SET enable_seqscan = off')
+            c.execute(f'ALTER DATABASE "{dbname}" SET enable_bitmapscan = off')
+            c.commit()
+        try:
+            queue.append(q)
+            farhits = split.search("roundtable", "問句", {"project": "far"}, 10)
+        finally:
+            with psycopg.connect(dsn, autocommit=True) as c:
+                c.execute(f'ALTER DATABASE "{dbname}" RESET enable_seqscan')
+                c.execute(f'ALTER DATABASE "{dbname}" RESET enable_bitmapscan')
+        check("  窄篩選、答案離得很遠：照樣給滿 10 筆（不會因為往下找的上限停掉）", len(farhits) == 10, repr(len(farhits)))
+        # RT_PG_HNSW 設成空的（不再建），但索引已經在：搜尋照樣要開 iterative_scan
+        os.environ["RT_PG_HNSW"] = ""
+        noidx = store.PgSplitStore(dsn=dsn, embed=embed, dims=DIMS)
+        noidx.start()
+        os.environ.pop("RT_PG_HNSW")
+        check("  RT_PG_HNSW 設空但索引還在：搜尋照樣用安全寫法", noidx._indexed_search() is True)
+    # 3.0 的表（RT_STORE=pg）原封不動：照舊說明建了索引也不走（全掃、精確），退路的行為不變
     with psycopg.connect(dsn) as c:
         c.execute("INSERT INTO rt_memories (id, user_id, agent_id, memory, metadata, embedding)"
                   " SELECT gen_random_uuid(), 'roundtable', 'bulk', '灌 ' || g, '{\"type\": \"note\"}'::jsonb,"
@@ -192,7 +238,7 @@ def run(dsn):
     _t.sleep(0.8)
     with psycopg.connect(dsn) as c:
         after = c.execute("SELECT coalesce(sum(idx_scan), 0) FROM pg_stat_user_indexes WHERE indexrelname = 'rt_memories_hnsw_main'").fetchone()[0]
-    check("RT_STORE=pg：照說明書建的每區部分索引，搜尋真的會用到", after > before and len(got) == 10, repr((before, after, len(got))))
+    check("RT_STORE=pg：搜尋寫法跟 3.0 一樣、不走索引（不會因為升級突然變近似、少給）", after == before and len(got) == 10, repr((before, after, len(got))))
     print("\n" + ("全部通過" if not FAILS else f"{len(FAILS)} 項失敗：" + "、".join(FAILS)))
     return 1 if FAILS else 0
 
