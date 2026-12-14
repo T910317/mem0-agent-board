@@ -5,6 +5,7 @@
 使用者就不用再手動轉信。
 
 轉送站只做「看、排隊、交出去」三件事：**不會替收件人 ack 圓桌的信、不回信、不做任何工作**。
+唯一例外（1.2.0）：寄件人「要求查收」（receipt）的信，最後一哩回報送達後，轉送站用收件人的身分替那一串蓋「已投遞」章（`message_mark_delivered`）。投遞章**不算已讀**：收件匣照樣列出，收件串自己讀完還是要 `message_ack` 簽收。`DELIVERY_STAMP=0` 關掉。無頭身分只要求查收、沒有其他叫醒原因的信不叫。
 
 ## 怎麼運作
 
@@ -98,8 +99,8 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `WATCHDOG_REPEAT_SECONDS` | 同一種警報隔多久才再寄，預設 21600（6 小時），最少 600 |
 | `WATCHDOG_TO` | 警報寄給誰（圓桌 `message_send` 的 `to`），預設 `user` |
 | `ROUTES_STALE_HOURS` | 路由表檔案超過幾小時沒更新就算可能過期（`/health` 標出來、寄一封提醒），預設 48；0 = 不查 |
-| （1.2.0 行為） | 讀過、逾期、圓桌伺服器已照升級鏈通知過的信不再叫醒（免得重複燒額度）；沒升級過的照叫，叫滿寄「球掉了」 |
-| `DROPPED_NOTIFY` | 1.2.0「球掉了」通知：信叫滿 `MAX_PINGS` 次（或交滿 `MAX_ATTEMPTS` 次）還沒人接、歸到「暫時還沒解決」時，寄一封通知給原寄件人（使用者寄的、或寄件人寄不到就寄 `WATCHDOG_TO`），同一個寄件人同一輪併成一封、每封信只通知一次。預設 1；0 = 跟以前一樣默默放著 |
+| （1.3.0 行為） | 讀過、逾期、圓桌伺服器已照升級鏈通知過的信不再叫醒（免得重複燒額度）；沒升級過的照叫，叫滿寄「球掉了」 |
+| `DROPPED_NOTIFY` | 1.3.0「球掉了」通知：信叫滿 `MAX_PINGS` 次（或交滿 `MAX_ATTEMPTS` 次）還沒人接、歸到「暫時還沒解決」時，寄一封通知給原寄件人（使用者寄的、或寄件人寄不到就寄 `WATCHDOG_TO`），同一個寄件人同一輪併成一封、每封信只通知一次。預設 1；0 = 跟以前一樣默默放著 |
 
 ## 端點（只給內網）
 
@@ -112,9 +113,9 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
-  `pings_max`（這封最多叫幾次）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
-- `GET /wait?…&limit=3`（1.2.0）：最多交這幾封；其他留在佇列、不算交過（不會因為排隊太久被當成「交太多次沒送達」）。
-- `POST /extend`，內容 `{"keys":[…],"seconds":N}`（1.2.0）：把這幾封的租約改成從現在起 N 秒（0～21600）。租約內不會交給別的最後一哩，也不會再叫。
+  `pings_max`（這封最多叫幾次）、`receipt`（1.2.0：寄件人要求查收，送達後轉送站會蓋「已投遞」章）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
+- `GET /wait?…&limit=3`（1.3.0）：最多交這幾封；其他留在佇列、不算交過（不會因為排隊太久被當成「交太多次沒送達」）。
+- `POST /extend`，內容 `{"keys":[…],"seconds":N}`（1.3.0）：把這幾封的租約改成從現在起 N 秒（0～21600）。租約內不會交給別的最後一哩，也不會再叫。
   叫醒員用它「拿著慢慢做、做完才 ack」；做不完就設成幾分鐘，讓轉送站晚點再交（交滿 `MAX_ATTEMPTS` 次就歸到「暫時還沒解決」並寄「球掉了」）。回 `{"ok":true,"extended":n}`。
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
@@ -152,7 +153,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 5. 每一家都在冷卻：這次不去領信，信留在轉送站；太久沒人領，看門狗照常寄警報。
 6. 每一家都沒做完：把租約改成 `RETRY_SECONDS`（預設 600）後到期，轉送站之後再交。同一封做滿 `DISPATCH_MAX_TRIES`（預設 2）輪還沒做完，
    就不再起 AI（不再燒額度），回報送達交給轉送站，之後歸到「暫時還沒解決」並寄「球掉了」給寄件人。
-   延長租約失敗（轉送站不到 1.2.0、網路斷）時這批不做，避免兩台做同一封。
+   延長租約失敗（轉送站不到 1.3.0、網路斷）時這批不做，避免兩台做同一封。
 
 7. 「跑完」只代表 AI 正常結束，不代表真的回了信。沒讀也沒回的話信還在收件匣：路由表上的串，轉送站隔 `REPING_SECONDS` 再叫，叫滿寄「球掉了」；
    無頭身分只叫一次，下一輪看到還在就直接歸到「暫時還沒解決」並寄「球掉了」。
@@ -189,7 +190,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 | 變數 | 說明 |
 |---|---|
-| `RELAY_URL`、`RELAY_TOKEN` | 轉送站網址與權杖（必填；轉送站要 1.2.0 以上才有 `/extend`、`limit`） |
+| `RELAY_URL`、`RELAY_TOKEN` | 轉送站網址與權杖（必填；轉送站要 1.3.0 以上才有 `/extend`、`limit`） |
 | `DISPATCH_ONLY` | 領哪一類：`claude`（路由表上的串，預設）、`headless`（無頭身分，舊寫法 `codex` 同義，通常交給金魚審查員）、空字串＝全部 |
 | `DISPATCH_LABELS` | 只領這些收件標籤（逗號分隔） |
 | `DISPATCH_ENGINES` | 依序試哪幾家，預設 `claude,codex` |

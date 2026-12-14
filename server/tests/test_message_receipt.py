@@ -327,5 +327,59 @@ except Exception:
 new._receipt_warnings = orig
 check("寄件提醒出錯不影響寄信結果（不會害呼叫端重寄）", ok)
 
+# ---- 已投遞（轉送站代蓋章 message_mark_delivered）：不算已讀 ----
+d = sid(as_("claude-laptop").message_send("codex-laptop,claude-laptop:t9", "投遞測試", receipt=True, session="writer", due_hours=1))
+check("一開始待查收", stages(d) == {"codex-laptop": "pending", "claude-laptop:t9": "pending"})
+todo0, waits0 = new._is_todo(get(d)), new._waits(get(d))
+rd = as_("codex-laptop").message_mark_delivered(d)
+md_d = get(d)["metadata"]
+check("message_ack 沒有 delivered 參數（不跟簽收混用）", "delivered" not in new.message_ack.__code__.co_varnames)
+check("投遞後待辦不消失、等誰不變", new._is_todo(get(d)) == todo0 and new._waits(get(d)) == waits0)
+check("回傳寫明不是簽收", "不是簽收" in rd.get("note", ""))
+check("蓋投遞章回傳 delivered、只寫 delivered_at", rd.get("delivered") == d and "codex-laptop" not in (md_d.get("read_by") or "")
+      and "codex-laptop" in json.loads(md_d["delivered_at"]) and "codex-laptop" not in json.loads(md_d.get("read_at") or "{}"))
+check("投遞後格子變已投遞", stages(d)["codex-laptop"] == "delivered")
+dl = [x for x in rr(d)["recipients"] if x["to"] == "codex-laptop"][0]
+check("寄件人看得到投遞時間", dl["delivered"][0]["by"] == "codex-laptop" and dl["delivered"][0]["at"].endswith("+00:00"))
+dl_o = [x for x in rr(d, "codex-pc")["recipients"] if x["to"] == "codex-laptop"][0]
+check("非寄件人看不到投遞時間", "at" not in dl_o["delivered"][0])
+check("投遞不算已讀：收件匣照樣列出", any(x["id"] == d and x["read"] is False for x in as_("codex-laptop").inbox()))
+first_d = json.loads(get(d)["metadata"]["delivered_at"])["codex-laptop"]
+as_("codex-laptop").message_mark_delivered(d)
+check("重複投遞不改時間", json.loads(get(d)["metadata"]["delivered_at"])["codex-laptop"] == first_d)
+age(d, 2)
+owed = [x for x in as_("claude-laptop").message_overdue(session="writer") if x.get("id") == d]
+check("投遞了沒簽收，逾期照樣算欠查收", owed and "codex-laptop" in owed[0].get("owed", []))
+check("寄給某一串：不帶串名的投遞章直接拒絕、不寫", raises(lambda: as_("claude-laptop").message_mark_delivered(d))
+      and "claude-laptop" not in json.loads(get(d)["metadata"]["delivered_at"]))
+check("別串不能替 t9 蓋投遞章", raises(lambda: as_("claude-laptop").message_mark_delivered(d, session="t8")))
+as_("claude-laptop").message_mark_delivered(d, session="t9")
+check("那一串的投遞章才算", stages(d)["claude-laptop:t9"] == "delivered")
+as_("codex-laptop").message_ack(d)
+check("投遞後再簽收：變已查收", stages(d)["codex-laptop"] == "acked")
+check("不是收件人不能蓋投遞章", raises(lambda: as_("hermes-gamma").message_mark_delivered(d)))
+check("summary 有已投遞", "已投遞 1" in rr(d)["summary"])
+mine_d = [x for x in as_("claude-laptop").message_readers(mine=True, session="writer") if x["id"] == d][0]
+check("mine 清單把已投遞的算在還在等", "claude-laptop:t9" in mine_d["waiting"])
+fd = new._receipt_feed(get(d), copy.deepcopy(STORE))
+check("公告欄每位收件人一格＋時間", {x["to"]: x["label"] for x in fd} == {"codex-laptop": "已查收", "claude-laptop:t9": "已投遞"}
+      and all(x.get("at") for x in fd))
+plain2 = sid(as_("claude-laptop").message_send("codex-laptop", "一般信沒四格"))
+check("一般信的公告欄資料沒有 receipt", "receipt" not in new._message_feed(get(plain2), copy.deepcopy(STORE)))
+check("要求查收的信公告欄資料有 receipt", len(new._message_feed(get(d), copy.deepcopy(STORE))["receipt"]) == 2)
+as_("claude-laptop").message_close(d, "好了", session="writer")
+fc = {x["to"]: x for x in new._receipt_feed(get(d), copy.deepcopy(STORE))}
+check("結案後公告欄寫已辦完、附原本在哪格", fc["claude-laptop:t9"]["label"] == "已辦完" and fc["claude-laptop:t9"]["before"] == "已投遞")
+
+# 同一身分最多記 DELIVERED_PER_ID 個串，別的身分不受影響
+g = sid(as_("claude-laptop").message_send("codex-laptop,hermes-gamma", "上限測試", receipt=True))
+for i in range(new.DELIVERED_PER_ID):
+    as_("codex-laptop").message_mark_delivered(g, session=f"s{i}")
+check("同一身分蓋滿上限就不再多記", "skipped" in as_("codex-laptop").message_mark_delivered(g, session="over") and "codex-laptop:over" not in get(g)["metadata"]["delivered_at"])
+as_("hermes-gamma").message_mark_delivered(g)
+check("別的身分照樣蓋得上", stages(g)["hermes-gamma"] == "delivered")
+
+check("沒要求查收的信不記投遞", "skipped" in as_("codex-laptop").message_mark_delivered(plain) and "delivered_at" not in get(plain)["metadata"])
+
 print(f"\n{'全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)

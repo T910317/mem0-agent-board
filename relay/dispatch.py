@@ -417,7 +417,7 @@ class Dispatcher:
         # 交滿 MAX_ATTEMPTS 次就歸到「暫時還沒解決」並寄「球掉了」，不會默默掉（無頭身分也一樣）。
         keys = [it["key"] for it in mine]
         if not self.extend(keys, min(6 * 3600, self.cfg.timeout * len(self.cfg.order) * len(mine) + 300)):
-            log("延長租約失敗（轉送站要 1.2.0 以上，或有信剛被拿掉），這批不做；租約改短讓轉送站晚點再交")
+            log("延長租約失敗（轉送站要 1.3.0 以上，或有信剛被拿掉），這批不做；租約改短讓轉送站晚點再交")
             self.extend(keys, 60)  # 延到一部分的別卡在長租約裡
             return 0
         for it in mine:
@@ -443,7 +443,7 @@ class Dispatcher:
         try:
             res = self.http("POST", f"{self.cfg.relay_url}/extend", {"keys": keys, "seconds": min(seconds, 6 * 3600)})
         except (urllib.error.URLError, OSError, ValueError) as e:
-            log(f"延長租約失敗（轉送站太舊？要 1.2.0 以上）：{e}")
+            log(f"延長租約失敗（轉送站太舊？要 1.3.0 以上）：{e}")
             return False
         return int(res.get("extended") or 0) >= len(keys)
 
