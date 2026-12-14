@@ -1,5 +1,6 @@
 """留言權限開著時，附件只給讀得到那封留言的人。"""
 import os
+import pathlib
 
 import pytest
 
@@ -66,3 +67,37 @@ def test_attachment_get_is_the_registered_tool():
     names = {t.name for t in asyncio.run(server.mcp.list_tools())}
     assert "attachment_get" in names
     assert not any(n.startswith("_") for n in names)
+
+
+def _stop_after_attachments(monkeypatch):
+    """讓 _send 過了附件檢查就停（後面要連儲存層），用來只測附件那一關。"""
+    class Passed(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Passed()
+    monkeypatch.setattr(server, "_label", stop)
+    return Passed
+
+
+def test_outsider_cannot_reattach_someone_elses_file(setup, monkeypatch):
+    """知道附件編號也不能把別人的圖附到自己的信上（再從那封信讀出來）。"""
+    _stop_after_attachments(monkeypatch)
+    with pytest.raises(ValueError, match="找不到附件"):
+        server._send("hermes", "hermes", "x", "y", False, "", "", attachments=FID)
+
+
+def test_reader_and_user_can_still_attach(setup, monkeypatch):
+    passed = _stop_after_attachments(monkeypatch)
+    with pytest.raises(passed):  # 收件人讀得到那封信，可以轉附
+        server._send("codex", "claude", "x", "y", False, "", "", attachments=FID)
+    (pathlib.Path(server.UPLOAD_DIR) / "ffffffffffffffffffffffff.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    with pytest.raises(passed):  # 使用者剛上傳、還沒掛在任何留言上的圖
+        server._send("user", "claude", "x", "y", False, "", "", attachments="ffffffffffffffffffffffff.png")
+
+
+def test_reattach_unrestricted_when_acl_off(setup, monkeypatch):
+    monkeypatch.setenv("RT_MSG_ACL", "off")
+    passed = _stop_after_attachments(monkeypatch)
+    with pytest.raises(passed):
+        server._send("hermes", "hermes", "x", "y", False, "", "", attachments=FID)

@@ -152,7 +152,7 @@ def rpc_all(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) ->
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
         "Authorization": f"Bearer {tok}", "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream"})
+        "Accept": "application/json, text/event-stream", "X-RT-Digest": "0"})
     with urllib.request.build_opener(R._NoRedirect()).open(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8", errors="replace")
     lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]

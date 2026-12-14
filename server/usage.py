@@ -41,7 +41,7 @@ PSU_DETAIL = frozenset(("in", "out", "eff", "temp", "fan", "v12", "a12", "v5", "
                         + tuple(f"{c}12_{n}" for c in "va" for n in range(1, 6)))  # 電源細節認得的欄位
 TOK15_KEEP = 24 * 3600  # 近 15 分 token 的歷史留多久（存在 meta.info 的 tok15_hist，不另開表）
 TOK15_STEP = 300        # 歷史最多每 5 分鐘一筆
-ORDER = ("claude", "codex", "agy", "lmstudio")
+ORDER = ("claude", "codex", "agy", "grok", "lmstudio")
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS quota (ts REAL, provider TEXT, wkey TEXT, used REAL, resets_at REAL, minutes INTEGER)",
@@ -51,13 +51,14 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS meta (provider TEXT PRIMARY KEY, info TEXT, ts REAL, source TEXT)",
     "CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, info TEXT, ts REAL)",
     "CREATE TABLE IF NOT EXISTS hourly (provider TEXT, hour INTEGER, total REAL, PRIMARY KEY (provider, hour))",
+    "CREATE TABLE IF NOT EXISTS receipt (day TEXT, machine TEXT, info TEXT, ts REAL, PRIMARY KEY (day, machine))",
 )
 _ID = re.compile(r"^[a-z0-9_-]{1,24}$")
 MT_ROW = "__models__"   # meta 表裡存 model_totals 的那一列（不是提供商，view 不列成卡片）
 MT_MODELS = 80          # 最多幾個模型
 MT_DAYS = 800           # 每天的資料最多留幾天（從新的往回）
 MT_MONTHS = 120
-MT_PROVS = ("claude", "codex", "agy", "local", "other")
+MT_PROVS = ("claude", "codex", "agy", "grok", "local", "other")
 RR_ROW = "_radar"       # meta 表裡存 reset_radar（各站預測的 24 小時重置機率）的那一列，view 不列成卡片
 RR_PROVS = 8            # 最多幾家
 RR_SOURCES = 6          # 每家最多幾個站
@@ -108,7 +109,7 @@ def _txt(v, n=60) -> str:
 def _num(v, lo=0.0, hi=None):
     try:
         x = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if x != x:  # NaN
         return None
@@ -492,6 +493,9 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
                 got["skipped"].append(pid or "?")
                 continue
             row = c.execute("SELECT info, ts, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+            if row and row[2] == TOKENS_SOURCE:  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
+                got["skipped"].append(pid + "（累加用的名字，請改用 usage_tokens_add）")
+                continue
             info = json.loads(row[0]) if row else {}
             # 輕量回報（只有 hook ping／近 15 分 token）：不動「多久前更新」的時間和來源
             light = ("hook" in p or "tok15" in p) and not p.get("windows") and not p.get("daily")
@@ -932,7 +936,7 @@ def _machines_out(ms):
     return out
 
 
-def view(now: float = None) -> dict:
+def view(now: float = None, extras: bool = True) -> dict:
     now = time.time() if now is None else now
     with _lock:
         c = _conn()
@@ -988,6 +992,22 @@ def view(now: float = None) -> dict:
             res["model_totals"] = dict(json.loads(mrow[1]), received=_iso(mrow[2]))
         except ValueError:
             pass
+    if res["model_totals"] and extras:
+        try:  # 2026-12-14：頁面上每個模型名稱對到的 API 牌價（server/prices.json），頁面先用這份、沒有才用自己內建的
+            mt = res["model_totals"]
+            names = set(mt.get("all_time") or {})
+            for mm in (mt.get("months") or {}).values():
+                names |= set(mm or {})
+            pr = _load_prices()
+            res["prices"] = {"p": prices_for_models(sorted(names)), "fx": pr["fx"],
+                             "date": pr["date"], "litellm_date": pr["litellm_date"]}
+        except Exception:  # noqa: BLE001  價目表壞了不影響額度頁
+            res["prices"] = None
+    if extras:
+        try:  # 2026-12-14：每日 AI 對帳單（client/collect_tokscale.py 送的），最近 14 天
+            res["receipts"] = receipts_recent(now)
+        except Exception:  # noqa: BLE001
+            res["receipts"] = []
     if rrow:
         try:
             rr = json.loads(rrow[1])
@@ -996,3 +1016,681 @@ def view(now: float = None) -> dict:
             pass
     res["claude_status"] = _claude_status(res, now)
     return res
+
+
+# ---------------------------------------------------------------- 資訊中央發布站：AI 看大家額度、對帳、警訊摘要
+# 2026-12-14 加。額度頁以前只有人看得到；這裡給 AI 一份精簡、唯讀的版本（overview），讓 AI 拿自己看到的數字回來對帳
+# （crosscheck，只記結果、不改額度資料），並整理出幾條白話警訊（alerts）給伺服器在工具回應前面夾一段摘要。
+# 名稱和窗的標籤是回報的人寫的，會進到其他 AI 的 context：一律過 _safe()（只留看得見的字、括號換半形、截短）。
+import unicodedata as _ud
+
+LOW_PCT = 15            # 剩不到這麼多 % 就警告
+STALE_RETIRED_H = 7 * 24  # 過期超過這麼多小時就當停用，不列進警訊
+TOKENS_PROVIDERS_MAX = 30  # tokens_add 近 TOKENS_ACTIVE_DAYS 天在用的名字最多幾個（打錯字、迴圈出錯不會無限長）
+TOKENS_ACTIVE_DAYS = 30
+CC_NAME = "crosscheck"  # flags 表裡對帳紀錄那一列
+CC_KEEP = 7 * 86400     # 對帳紀錄留多久
+CC_MAX = 100            # 最多留幾筆（新的在後）
+CC_ALERT_S = 24 * 3600  # 多久內的「對不上」算警訊
+CC_DIFF = 10.0          # 差超過幾個百分點算對不上
+CC_FRESH = 1800         # 看板最新讀數要在對帳時間前後這麼多秒內，才拿來比（太舊就記 board_stale，不算對不上）
+CC_GAP = 60             # 同一個身分、同一家、同一個窗，這麼多秒內再報就蓋掉上一筆（不灌紀錄）
+_KEY = re.compile(r"^[a-z0-9_-]{1,24}$")
+
+
+def _safe(v, n=24) -> str:
+    """要給 AI 看的字：只收字母、數字、標點、符號、空白；控制／格式／私用字元、框線字元丟掉；括號引號類換成半形 ( )。"""
+    out = []
+    for ch in str(v if v is not None else ""):
+        cat = _ud.category(ch)
+        if cat.startswith("Z") or ch in "\n\t\r":
+            out.append(" ")
+        elif cat[0] not in "LNPS" or 0x2500 <= ord(ch) <= 0x259F or 0x02B0 <= ord(ch) <= 0x02FF:
+            continue
+        elif cat in ("Ps", "Pi"):
+            out.append("(")
+        elif cat in ("Pe", "Pf"):
+            out.append(")")
+        else:
+            out.append(ch)
+    s = re.sub(r" {2,}", " ", "".join(out)).strip()
+    return s[:n]
+
+
+def _tz():
+    try:
+        return dt.timezone(dt.timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "8"))))
+    except (ValueError, OverflowError):  # 設錯了照台北算，不讓寫入跟著壞
+        return dt.timezone(dt.timedelta(hours=8))
+
+
+def _local(iso_or_ts) -> str:
+    """ISO 或 epoch → 「12/14 03:00」（伺服器設定的時區，預設台北）；讀不懂回空字串。"""
+    t = _ts(iso_or_ts) if not isinstance(iso_or_ts, float) else iso_or_ts
+    if t is None:
+        return ""
+    return dt.datetime.fromtimestamp(t, _tz()).strftime("%m/%d %H:%M")
+
+
+def _cc_get(c) -> list:
+    row = c.execute("SELECT info FROM flags WHERE name = ?", (CC_NAME,)).fetchone()
+    try:
+        info = json.loads(row[0]) if row else []
+    except ValueError:
+        info = []
+    return [r for r in info if isinstance(r, dict)] if isinstance(info, list) else []
+
+
+def _guarded(fn, *a, **k):
+    """跟 put() 一樣：寫到一半出錯就 rollback，不讓半套寫入被下一次別的操作一起 commit。"""
+    try:
+        return fn(*a, **k)
+    except BaseException:
+        with _lock:
+            try:
+                _conn().rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+
+
+def crosscheck(*a, **k) -> dict:
+    return _guarded(_crosscheck, *a, **k)
+
+
+def _crosscheck(provider, window, used, agent: str = "", note="", now: float = None) -> dict:
+    """AI 報「我自己介面上看到某家某窗用了幾 %」，跟看板最新讀數比。只記對帳結果，不動額度資料。
+    回 {"status": "match"|"mismatch"|"board_stale"|"no_data", "mine", "board", "board_as_of", "diff", ...}；格式不對回 {"error": ...}。"""
+    now = time.time() if now is None else now
+    pid = _txt(provider, 24).lower()
+    key = _txt(window, 24).lower()
+    mine = _num(used, -1) if not isinstance(used, bool) else None
+    mine = mine if mine is not None and 0 <= mine <= 100 else None
+    if not _ID.match(pid) or pid in (MT_ROW, RR_ROW):
+        return {"error": "provider 格式不對（小寫英數、_、-，最多 24 字，例如 claude、codex、grok）"}
+    if not _KEY.match(key):
+        return {"error": "window 格式不對（用 usage_overview 列出的 key，例如 weekly、five_hour）"}
+    if mine is None:
+        return {"error": "used 要是 0～100 的數字（已用百分比）"}
+    with _lock:
+        c = _conn()
+        row = c.execute("SELECT ts, used FROM quota WHERE provider = ? AND wkey = ? ORDER BY ts DESC LIMIT 1",
+                        (pid, key)).fetchone()
+        rec = {"ts": now, "agent": _safe(agent, 40), "provider": pid, "key": key, "mine": round(mine, 1),
+               "note": _safe(note, 80)}
+        if not row:
+            rec.update(status="no_data", board=None, board_as_of=None, diff=None)
+        else:
+            diff = round(mine - row[1], 1)
+            rec.update(board=round(row[1], 1), board_as_of=row[0], diff=diff,
+                       status="board_stale" if abs(now - row[0]) > CC_FRESH
+                       else ("mismatch" if abs(diff) > CC_DIFF else "match"))
+        recs = [r for r in _cc_get(c) if isinstance(r.get("ts"), (int, float)) and r["ts"] >= now - CC_KEEP]
+        recs = [r for r in recs if not (r.get("agent") == rec["agent"] and r.get("provider") == pid
+                                        and r.get("key") == key and now - r["ts"] < CC_GAP)]
+        recs = (recs + [rec])[-CC_MAX:]
+        c.execute("INSERT OR REPLACE INTO flags VALUES (?, ?, ?)", (CC_NAME, json.dumps(recs, ensure_ascii=False), now))
+        c.commit()
+    out = dict(rec, at=_iso(now), board_as_of=_iso(rec["board_as_of"]))
+    out.pop("ts", None)
+    out["meaning"] = {"match": f"對得上（差 {CC_DIFF:g} 個百分點以內）",
+                      "mismatch": f"對不上（差超過 {CC_DIFF:g} 個百分點），已記下，其他 AI 會在警訊裡看到",
+                      "board_stale": "看板上這一窗的讀數太舊（超過 30 分鐘），沒拿來比；不算對不上",
+                      "no_data": "看板上還沒有這一家這一窗的資料"}[rec["status"]]
+    return out
+
+
+def _cc_view(c, now: float) -> list:
+    return [{"at": _iso(r["ts"]), "agent": r.get("agent", ""), "provider": r.get("provider", ""), "key": r.get("key", ""),
+             "mine": r.get("mine"), "board": r.get("board"), "diff": r.get("diff"), "status": r.get("status", "")}
+            for r in _cc_get(c) if isinstance(r.get("ts"), (int, float)) and r["ts"] >= now - CC_ALERT_S]
+
+
+def _alerts(provs: list, checks: list) -> list:
+    """白話警訊：[{"key": 穩定代號（用來判斷是不是新警訊）, "text": 給 AI 看的一句話}]。數字都是伺服器算的。"""
+    out = []
+    for p in provs:
+        name = p["name"]
+        for w in p["windows"]:
+            tag = f"{p['id']}/{w['key']}"
+            lab = f"{name} {w['label']}".strip()
+            if w["stale"]:
+                if (w["age_hours"] or 0) > STALE_RETIRED_H:
+                    continue  # 一週以上沒更新：多半是停用的，不再吵（usage_overview 裡照樣看得到 stale）
+                out.append({"key": "stale:" + tag, "text": f"{lab}：資料 {w['age_hours']:g} 小時沒更新，數字可能不準"})
+                continue
+            if w["remaining"] is not None and w["remaining"] < LOW_PCT:
+                out.append({"key": "low:" + tag, "text": f"{lab}：只剩 {w['remaining']:g}%"
+                            + (f"，{w['resets_local']} 重置" if w["resets_local"] else "")})
+            if w["runs_out_before_reset"]:
+                out.append({"key": "early:" + tag, "text": f"{lab}：照最近速度 {w['full_local']} 會用完，比重置（{w['resets_local']}）早"})
+        bal = p.get("credits_balance")
+        if p.get("prepaid") and not p.get("unlimited") and isinstance(bal, (int, float)) and bal <= 0:
+            out.append({"key": f"credits:{p['id']}", "text": f"{name}：預付餘額用完了（{bal:g}）"})
+    seen = set()
+    for r in reversed(checks):
+        pair = (r["provider"], r["key"])
+        if pair in seen:
+            continue
+        seen.add(pair)  # 同一家同一窗只看最新一筆：後來對上了就不再警告
+        if r["status"] != "mismatch":
+            continue
+        out.append({"key": f"cc:{r['provider']}/{r['key']}",
+                    "text": f"對帳對不上：{r['agent'] or '某個 AI'} 看到 {r['provider']} {r['key']} 用了 {r['mine']:g}%，看板是 {r['board']:g}%"})
+    return out
+
+
+def overview(now: float = None) -> dict:
+    """給 AI 的精簡額度看板：每家每窗用了幾 %、剩幾 %、幾點重置、照速度會不會提早用完、資料多舊；最上面是白話警訊。
+    時間用伺服器時區（TZ_OFFSET_HOURS，預設台北）的「月/日 時:分」。名稱、標籤都過 _safe()。"""
+    now = time.time() if now is None else now
+    v = view(now, extras=False)  # 價目、對帳單用不到，省掉（發布站每分鐘會算一次）
+    provs = []
+    for p in v["providers"]:
+        wins = []
+        for w in p["windows"]:
+            as_of = _ts(w.get("as_of"))
+            wins.append({"key": w["key"], "label": _safe(w.get("label"), 24), "used": w["used"], "remaining": w["remaining"],
+                         "resets_local": _local(w.get("resets_at")), "full_local": _local(w.get("full_at")),
+                         "runs_out_before_reset": w.get("runs_out_before_reset"), "stale": w["stale"],
+                         "age_hours": round((now - as_of) / 3600, 1) if as_of else None})
+        today = next((d for d in p.get("daily") or [] if d.get("day") == v["days"][-1]), None)
+        as_of = _ts(p.get("updated"))
+        mine = str(p.get("source") or "") == TOKENS_SOURCE and as_of and now - as_of <= TOKENS_ACTIVE_DAYS * 86400
+        if mine and not today:  # usage_tokens_add 開、近 30 天用過的名字：今天還沒用也照列（0）；更久沒用的就不列
+            today = {"input": 0, "output": 0, "cache_read": 0, "total": 0, "requests": 0}
+        if not wins and p.get("credits") is None and not today:
+            continue  # 只有連線健康、沒有額度也沒有今天 token 的不列
+        item = {"id": p["id"], "name": _safe(p.get("name") or p["id"], 24), "plan": _safe(p.get("plan"), 24),
+                "updated_local": _local(p.get("updated")), "windows": wins}
+        if today:
+            item["today_tokens"] = {k: today.get(k) for k in ("input", "output", "cache_read", "total", "requests")}
+        cr = p.get("credits")
+        if isinstance(cr, dict) and cr.get("balance") is not None:
+            item["credits_balance"] = cr.get("balance")
+            # 只有「預付」的才會用完；月費方案的 credits 餘額平常就是 0，不能當警訊
+            item["prepaid"] = p["id"] == "grok" or "預付" in str(p.get("billing") or "")
+            item["unlimited"] = cr.get("unlimited") is True
+        provs.append(item)
+    with _lock:
+        checks = _cc_view(_conn(), now)
+    alerts = _alerts(provs, checks)  # 警訊看完整 24 小時（最多 CC_MAX 筆），顯示只列最近 20 筆
+    checks = checks[-20:]
+    return {"generated_local": _local(float(now)), "timezone": f"UTC{float(os.environ.get('TZ_OFFSET_HOURS', '8')):+g}",
+            "alerts": [a["text"] for a in alerts], "alert_keys": [a["key"] for a in alerts],
+            "providers": provs, "crosschecks_24h": checks,
+            "how_to_crosscheck": "看到自己介面上的額度 % 跟這裡差很多時，用 usage_crosscheck 報上來（只記對帳，不改數字）"}
+
+
+def digest_text(ov: dict, limit: int = 6) -> str:
+    """工具回應前面夾的那段摘要（純文字）。沒有警訊回空字串。"""
+    alerts = ov.get("alerts") or []
+    if not alerts:
+        return ""
+    lines = [f"📊【圓桌發布站｜額度警訊 {len(alerts)} 條｜{ov.get('generated_local', '')}】"
+             "給你排工作參考，不用回覆；完整看板用 usage_overview。"]
+    lines += ["　・" + a for a in alerts[:limit]]
+    if len(alerts) > limit:
+        lines.append(f"　……另有 {len(alerts) - limit} 條，用 usage_overview 看。")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 本地框架 token 累加（像家裡的 NAS：誰產生 token 誰丟進來）
+# 2026-12-14 加。usage_report 是「整包快照」（同一天重送就覆蓋），適合會自己算總數的收集程式；
+# LM Studio、Mac mini、Max 上的實驗框架通常只知道「這一次用了多少」，所以另開 tokens_add：每次把這一次的量「加」進今天和這個小時。
+# 同一個 provider 名字只能用一種方式回報：收集程式整包送的那幾家（meta.source 不是 TOKENS_SOURCE）不能再累加，免得被下一包快照蓋掉。
+TOKENS_SOURCE = "tokens-add"
+TOKENS_MAX = 10 ** 9        # 單次每一欄最多（再大多半是單位寫錯）
+TOKENS_REQ_MAX = 10 ** 6
+
+
+def _tok_int(v, hi):
+    if isinstance(v, bool) or v is None or v == "":
+        return 0 if v in (None, "") else None
+    x = _num(v, -1, None)
+    if x is None or x < 0 or x > hi or x != int(x):
+        return None
+    return int(x)
+
+
+def tokens_add(*a, **k) -> dict:
+    return _guarded(_tokens_add, *a, **k)
+
+
+def tokens_forget(*a, **k) -> dict:
+    return _guarded(_tokens_forget, *a, **k)
+
+
+def _tokens_forget(provider, agent: str = "") -> dict:
+    """放掉一個累加用的名字（連同它的每日、每小時 token）：只有當初開這個名字的身分或使用者可以。"""
+    pid = _txt(provider, 24).lower()
+    with _lock:
+        c = _conn()
+        row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+        if not row or row[1] != TOKENS_SOURCE:
+            return {"error": "這不是 usage_tokens_add 開的名字（收集程式回報的不能刪）"}
+        owner = (json.loads(row[0]) or {}).get("created_by") or ""
+        if agent not in ("user", owner):
+            return {"error": f"只有開這個名字的身分（{owner or '不明'}）或使用者可以放掉"}
+        for t in ("meta", "daily", "hourly"):
+            c.execute(f"DELETE FROM {t} WHERE provider = ?", (pid,))
+        c.commit()
+    return {"ok": True, "forgot": pid}
+
+
+def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, requests=1, name="", model="",
+               agent: str = "", now: float = None) -> dict:
+    """把「這一次」用掉的 token 加進今天（伺服器時區）和這個小時。回今天累計。格式不對回 {"error": ...}。"""
+    now = time.time() if now is None else now
+    pid = _txt(provider, 24).lower()
+    if not _ID.match(pid) or pid in (MT_ROW, RR_ROW):
+        return {"error": "provider 格式不對（小寫英數、_、-，最多 24 字，例如 lmstudio-mini、mlx-max）"}
+    vals = [_tok_int(input_tokens, TOKENS_MAX), _tok_int(output_tokens, TOKENS_MAX), _tok_int(cache_read, TOKENS_MAX),
+            _tok_int(requests, TOKENS_REQ_MAX)]
+    if any(v is None for v in vals):
+        return {"error": f"token 數要是 0～{TOKENS_MAX} 的整數，requests 要是 0～{TOKENS_REQ_MAX} 的整數"}
+    inp, out, cache, req = vals
+    total = inp + out + cache
+    if total == 0 and req == 0:
+        return {"error": "全部都是 0，沒有東西可以記"}
+    day = dt.datetime.fromtimestamp(now, _tz()).strftime("%Y-%m-%d")
+    hour = int(now // 3600 * 3600)
+    with _lock:
+        c = _conn()
+        row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
+        if not row and pid in set(ORDER) | set(MT_PROVS):
+            return {"error": f"{pid} 是保留給收集程式的名字；請換一個（例如 {pid[:18]}-exp）"}
+        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
+                                 (TOKENS_SOURCE, now - TOKENS_ACTIVE_DAYS * 86400)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
+            return {"error": f"近 {TOKENS_ACTIVE_DAYS} 天在用的累加名字已經有 {TOKENS_PROVIDERS_MAX} 個了，"
+                             "請沿用既有的名字，或用 usage_tokens_forget 放掉不用的"}
+        if row and row[1] != TOKENS_SOURCE:
+            return {"error": f"{pid} 是收集程式整包回報的，不能再累加；請換一個名字（例如 {pid[:18]}-exp）"}
+        info = json.loads(row[0]) if row else {"labels": {}, "created_by": _txt(agent, 64)}
+        nm = _safe(name, 40)
+        if nm or not row:
+            info["name"] = nm or pid
+        md = _safe(model, 60)
+        if md:
+            info["last_model"] = md
+        info["last_agent"] = _safe(agent, 40)
+        c.execute("INSERT OR REPLACE INTO meta VALUES (?, ?, ?, ?)", (pid, json.dumps(info, ensure_ascii=False), now, TOKENS_SOURCE))
+        c.execute("INSERT INTO daily VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day, provider) DO UPDATE SET "
+                  "input = input + excluded.input, output = output + excluded.output, cache_read = cache_read + excluded.cache_read, "
+                  "total = total + excluded.total, requests = requests + excluded.requests",
+                  (day, pid, inp, out, cache, total, req))
+        c.execute("INSERT INTO hourly VALUES (?, ?, ?) ON CONFLICT(provider, hour) DO UPDATE SET total = total + excluded.total",
+                  (pid, hour, total))
+        c.commit()
+        d = c.execute("SELECT input, output, cache_read, total, requests FROM daily WHERE day = ? AND provider = ?", (day, pid)).fetchone()
+    return {"ok": True, "provider": pid, "day": day,
+            "today": dict(zip(("input", "output", "cache_read", "total", "requests"), d))}
+
+
+# ---------------------------------------------------------------- 發票：各模型用量折算成 API 牌價
+# 2026-12-14 加。價目表在 server/prices.json（official 段人工照官方填、優先；litellm 段由 tools/update_prices.py 補），
+# MONITOR_DIR/prices.json 有的話整份蓋在上面（自己的價格、本地模型想算電費之類）。
+# 模型名稱對不到時依序試：去掉供應商前綴（xxx/）、[1m] 這類括號尾巴、日期尾巴、-latest，再從後面一段一段拿掉。
+PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prices.json")
+_prices = {"key": None, "data": None}
+# 注意（金魚 12/14）：不收 fast-mode（Claude 快速模式是另一個價）、不收 4 碼尾巴（Mistral 的 -2505 是版本、各版價不同）
+_MODE_TAIL = re.compile(r"-(thinking|reasoning|non-reasoning|high|low|medium|xhigh|minimal)$")  # 預覽／實驗版跟正式版常不同價，不拿掉（金魚 12/14 第 3 輪）
+_DATE_TAIL = re.compile(r"-(20\d{6}|20\d{2}-\d{2}-\d{2}|v\d+(:\d+)?)$")
+
+
+def _price_files():
+    return [PRICES_FILE, os.path.join(DIR, "prices.json")]
+
+
+def _load_prices() -> dict:
+    key = []
+    for f in _price_files():
+        try:
+            key.append(os.path.getmtime(f))
+        except OSError:
+            key.append(None)
+    if _prices["key"] == key and _prices["data"] is not None:
+        return _prices["data"]
+    merged = {"fx": {"rate": 32.6, "date": None}, "official": {}, "litellm": {}, "date": None, "litellm_date": None}
+    for i, f in enumerate(_price_files()):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        if isinstance(d.get("fx"), dict) and _num(d["fx"].get("rate"), 0.0001, 1e6):
+            merged["fx"] = {"rate": _num(d["fx"]["rate"], 0.0001, 1e6), "date": _txt(d["fx"].get("date"), 10) or None}
+        for sec in ("official", "litellm"):
+            s = d.get(sec)
+            if isinstance(s, dict) and isinstance(s.get("p"), dict):
+                for m, p in s["p"].items():
+                    q = _price_row(p)
+                    if q and isinstance(m, str):
+                        merged[sec][m.lower()[:80]] = dict(q, src=sec if i == 0 else "custom")
+                if s.get("date"):
+                    merged["date" if sec == "official" else "litellm_date"] = _txt(s.get("date"), 10)
+    _prices.update(key=key, data=merged)
+    return merged
+
+
+def _price_row(p):
+    if not isinstance(p, dict):
+        return None
+    pin, pout = _num(p.get("in"), 0, 1e5), _num(p.get("out"), 0, 1e5)
+    if pin is None or pout is None:
+        return None
+    out = {"in": pin, "out": pout, "cr": _num(p.get("cr"), 0, 1e5), "cw": _num(p.get("cw"), 0, 1e5)}
+    via = _txt(p.get("via"), 60)
+    if via:
+        out["via"] = via
+    if out["cr"] is None:
+        out["cr"] = pin  # 沒列快取價就照一般輸入價算（寧可算貴，不要算便宜），並標出來
+        out["cr_assumed"] = True
+    return out
+
+
+def _price_candidates(model: str):
+    """回 [(候選名, 是否算「同一個模型」)]：只去前綴、[1m] 尾巴的算同一個；拿掉日期、-latest（快照常不同價，例如 gpt-4o-2024-05-13）
+    或模式尾巴（思考強度）的都算近似，頁面會標「照 xxx 的價」。"""
+    m = (model or "").strip().lower()
+    m = re.sub(r"\[[^\]]*\]$", "", m)
+    seen, approx = [], []
+
+    def add(x, close=True):
+        if x and x not in seen:
+            seen.append(x)
+            approx.append(not close)
+    add(m)
+    if "/" in m:
+        m = m.rsplit("/", 1)[1]
+        add(m)
+    for _ in range(3):
+        m2 = _DATE_TAIL.sub("", m)
+        m2 = m2[:-7] if m2.endswith("-latest") else m2
+        if m2 == m:
+            break
+        m = m2
+        add(m, close=False)
+    # 只拿掉「模式」尾巴（思考強度、預覽版…），不碰 mini／pro／版本號這種會換價錢的段（金魚 12/14：截斷會套到別的模型的價）
+    for _ in range(3):
+        m2 = _MODE_TAIL.sub("", m)
+        if m2 == m:
+            break
+        m = m2
+        add(m, close=False)
+    return list(zip(seen, approx))
+
+
+def price_for(model: str):
+    """回 (對到的價目名稱, {in, out, cr, cw, src}) 或 (None, None)。official 先、litellm 後；同一層裡越接近原名越優先。"""
+    pr = _load_prices()
+    long_ctx = bool(re.search(r"\[1m\]$", (model or "").strip().lower()))
+    for c, near in _price_candidates(model):
+        for sec in ("official", "litellm"):
+            if c in pr[sec]:
+                return c, dict(pr[sec][c], exact=not near, long_context=long_ctx)
+    return None, None
+
+
+def _model_cost(v: dict, price: dict) -> float:
+    return ((v.get("in") or 0) * price["in"] + (v.get("out") or 0) * price["out"]
+            + (v.get("cache") or 0) * price["cr"] + (v.get("cw") or 0) * (price["in"] if price["cw"] is None else price["cw"])) / 1e6
+
+
+def _mt_row(c):
+    row = c.execute("SELECT info, ts FROM meta WHERE provider = ?", (MT_ROW,)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+def prices_for_models(models) -> dict:
+    """給額度頁：只回頁面上出現的模型名稱各自對到的價格（名稱原樣當鍵），頁面不用自己猜名字。"""
+    out = {}
+    for m in list(models)[:MT_MODELS * 4]:
+        k, p = price_for(m)
+        if p:
+            out[m] = {"in": p["in"], "out": p["out"], "cr": p["cr"], "cw": p["in"] if p["cw"] is None else p["cw"],
+                      "as": k, "src": p["src"], "exact": p["exact"], "cr_assumed": bool(p.get("cr_assumed"))}
+            if p.get("via"):
+                out[m]["via"] = p["via"]
+    return out
+
+
+def invoice(month: str = "", now: float = None) -> dict:
+    """發票：某個月（YYYY-MM，預設這個月；all＝全部）各模型用量折算成 API 牌價，由貴到便宜。
+    本地模型（收集程式標 local 的）不算錢；查不到價目的列在 unpriced。"""
+    now = time.time() if now is None else now
+    pr = _load_prices()
+    month = _txt(month, 7).lower()
+    if month not in ("", "all") and not _MONTH.match(month):
+        return {"error": "month 要是 YYYY-MM（例如 2026-12），或 all＝全部"}
+    if not month:
+        month = dt.datetime.fromtimestamp(now, _tz()).strftime("%Y-%m")
+    with _lock:
+        mt = _mt_row(_conn())
+    if not mt:
+        return {"month": month, "error": "還沒有各模型用量（要電腦上的收集程式送 model_totals）"}
+    models = mt.get("all_time") if month == "all" else (mt.get("months") or {}).get(month)
+    provs = mt.get("providers") or {}
+    lines, unpriced, local = [], [], []
+    for m, v in (models or {}).items():
+        if not isinstance(v, dict) or not (v.get("total") or 0):
+            continue
+        name = _safe(m, 60)
+        base = {"model": name, "provider": provs.get(m, "other"), "input": v.get("in", 0), "output": v.get("out", 0),
+                "cache_read": v.get("cache", 0), "requests": v.get("requests", 0)}
+        if provs.get(m) == "local":
+            local.append(base)
+            continue
+        k, p = price_for(m)
+        if not p:
+            unpriced.append(base)
+            continue
+        usd = _model_cost(v, p)
+        lines.append(dict(base, priced_as=k, price_source=p["src"], price_exact=p["exact"], via=p.get("via"),
+                          cache_price_assumed=bool(p.get("cr_assumed")), long_context=p["long_context"],
+                          unit_usd_per_m={"in": p["in"], "out": p["out"], "cache_read": p["cr"]}, usd=round(usd, 4)))
+    lines.sort(key=lambda r: -r["usd"])
+    total = sum(r["usd"] for r in lines)
+    for r in lines:
+        r["share"] = round(r["usd"] / total * 100, 1) if total else 0
+    rate = pr["fx"]["rate"]
+    top = "、".join(f"{r['model']} US${r['usd']:,.2f}（{r['share']:g}%）" for r in lines[:3])
+    return {"month": month, "total_usd": round(total, 2), "total_ntd": round(total * rate),
+            "summary": (f"{'全部' if month == 'all' else month} 照 API 牌價約 US${total:,.2f}（NT${total * rate:,.0f}）；最貴：{top}"
+                        if lines else "這段時間沒有能算價的用量"),
+            "lines": lines[:MT_MODELS], "unpriced": unpriced[:MT_MODELS], "local": local[:MT_MODELS],
+            "note": "照 API 牌價換算，不是實際帳單（訂閱是月費）；快取寫入沒有分開記，算在輸入裡。",
+            "prices": {"official_date": pr["date"], "litellm_date": pr["litellm_date"], "fx": pr["fx"]},
+            "data_as_of": mt.get("as_of")}
+
+
+# ---------------------------------------------------------------- 每日 AI 對帳單（小票）
+# 2026-12-14 加。資料來自各台電腦跑的 client/collect_tokscale.py：用開源的 tokscale（tokens.ci 背後那支）讀本機各家 AI 的紀錄，
+# 每天每台送一份「用戶端 × 模型」的用量和費用（tokscale 照 API 牌價算的）。存 receipt 表（day, machine），同一天同一台重送就覆蓋，
+# 所以多台電腦（995、Mini、Max…）各送各的，看的時候加總。費用缺的照 server/prices.json 補算。
+RC_KEEP_DAYS = 400
+RC_MAX_ENTRIES = 300
+RC_MAX_MACHINES = 20
+_RC_MACHINE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def receipt_put(receipt: dict, agent: str = "", now: float = None) -> dict:
+    return _guarded(_receipt_put, receipt, agent, now)
+
+
+def _receipt_put(receipt, agent="", now=None):
+    now = time.time() if now is None else now
+    if not isinstance(receipt, dict):
+        return {"error": "receipt 要是物件"}
+    day = _txt(receipt.get("day"), 10)
+    machine = _txt(receipt.get("machine"), 32).lower() or "default"
+    try:
+        dday = dt.date.fromisoformat(day) if _DAY.match(day) else None
+    except ValueError:
+        dday = None
+    today = dt.datetime.fromtimestamp(now, _tz()).date()
+    if dday is None:
+        return {"error": "day 要是 YYYY-MM-DD（真的日期）"}
+    if dday > today + dt.timedelta(days=1) or dday < today - dt.timedelta(days=RC_KEEP_DAYS):
+        return {"error": f"day 只收最近 {RC_KEEP_DAYS} 天到明天（時區差一天以內）"}
+    if not _RC_MACHINE.match(machine):
+        return {"error": "machine 只能用小寫英數、_、-（最多 32 字）"}
+    ents = receipt.get("entries")
+    if not isinstance(ents, list):
+        return {"error": "entries 要是陣列（tokscale models --json --group-by client,model 的 entries）"}
+    rows = []
+    for e in ents[:RC_MAX_ENTRIES]:
+        if not isinstance(e, dict):
+            continue
+        model = _mname(e.get("model"))
+        if not model:
+            continue
+        vals = {k: int(_num(e.get(src), 0.0, 1e15) or 0) for k, src in
+                (("input", "input"), ("output", "output"), ("cache_read", "cacheRead"), ("cache_write", "cacheWrite"),
+                 ("messages", "messageCount"))}
+        cost = _num(e.get("cost"), 0.0, 1e9)
+        rows.append(dict(vals, client=_txt(e.get("client"), 40).lower() or "other", model=model,
+                         cost=round(cost, 6) if cost is not None else None))
+    info = {"entries": rows, "agent": _txt(agent, 64), "source": _txt(receipt.get("source"), 40) or "tokscale"}
+    with _lock:
+        c = _conn()
+        others = [r[0] for r in c.execute("SELECT machine FROM receipt WHERE day = ?", (day,))]
+        if machine not in others and len(others) >= RC_MAX_MACHINES:
+            return {"error": f"同一天最多 {RC_MAX_MACHINES} 台電腦"}
+        c.execute("INSERT OR REPLACE INTO receipt VALUES (?, ?, ?, ?)", (day, machine, json.dumps(info, ensure_ascii=False), now))
+        cut = (dt.datetime.fromtimestamp(now, _tz()) - dt.timedelta(days=RC_KEEP_DAYS)).strftime("%Y-%m-%d")
+        c.execute("DELETE FROM receipt WHERE day < ?", (cut,))
+        c.commit()
+    return {"ok": True, "day": day, "machine": machine, "entries": len(rows)}
+
+
+def _rc_cost(r: dict):
+    if r.get("cost") is not None:
+        return r["cost"], "tokscale"
+    k, p = price_for(r["model"])
+    if not p:
+        return None, None
+    return _model_cost({"in": r["input"], "out": r["output"], "cache": r["cache_read"], "cw": r["cache_write"]}, p), "prices"
+
+
+def _rc_day(c, day: str) -> dict:
+    """某一天所有電腦加總：clients → models。"""
+    agg, machines, last = {}, [], None
+    for machine, info, ts in c.execute("SELECT machine, info, ts FROM receipt WHERE day = ?", (day,)):
+        try:
+            ents = (json.loads(info) or {}).get("entries") or []
+        except ValueError:
+            continue
+        machines.append(machine)
+        last = max(last or 0, ts or 0)
+        for r in ents:
+            if not isinstance(r, dict) or not r.get("model"):
+                continue
+            key = (r.get("client") or "other", r["model"])
+            a = agg.setdefault(key, {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "messages": 0, "cost": 0.0,
+                                     "unpriced": False})
+            for k in ("input", "output", "cache_read", "cache_write", "messages"):
+                a[k] += int(r.get(k) or 0)
+            cost, _src = _rc_cost(r)
+            if cost is None:
+                a["unpriced"] = True
+            else:
+                a["cost"] += cost
+    return {"agg": agg, "machines": sorted(machines), "received": last}
+
+
+def _rc_total(agg: dict) -> float:
+    return sum(a["cost"] for a in agg.values())
+
+
+def receipt(day: str = "", now: float = None, _memo: dict = None) -> dict:
+    """每日 AI 對帳單：API 等值總費用、連續活躍天數、訊息數、跟近 30 天日均比，依用戶端／模型分列費用，總 token、輸入、輸出、快取命中率。"""
+    now = time.time() if now is None else now
+    today = dt.datetime.fromtimestamp(now, _tz()).date()
+    day = _txt(day, 10) or today.isoformat()
+    try:
+        ok = bool(_DAY.match(day)) and bool(dt.date.fromisoformat(day))
+    except ValueError:
+        ok = False
+    if not ok:
+        return {"error": "day 要是 YYYY-MM-DD"}
+    memo = {} if _memo is None else _memo  # 同一次產生多天時共用，不重算
+    with _lock:
+        c = _conn()
+
+        def get(d):
+            if d not in memo:
+                memo[d] = _rc_day(c, d)
+            return memo[d]
+        cur = get(day)
+        days = [r[0] for r in c.execute("SELECT DISTINCT day FROM receipt WHERE day <= ? ORDER BY day DESC LIMIT 400", (day,))]
+        d0 = dt.date.fromisoformat(day)
+        lo = (d0 - dt.timedelta(days=30)).isoformat()
+        totals = {d: _rc_total(get(d)["agg"]) for d in days if d >= lo}  # 只算前 30 個日曆天（Codex 審查：有空檔不能往更早撈）
+
+        def active(d):  # 有花費或有 token 才算活躍；收集器報了空的一天不算（Codex 審查）
+            a = get(d)["agg"]
+            return _rc_total(a) > 0 or any(v["input"] + v["output"] + v["cache_read"] + v["cache_write"] > 0 for v in a.values())
+        streak, d, have = 0, d0, set(days)
+        while d.isoformat() in have and active(d.isoformat()):
+            streak += 1
+            d -= dt.timedelta(days=1)
+    agg = cur["agg"]
+    if not agg:
+        return {"day": day, "error": "這一天還沒有對帳資料（要在電腦上跑 client/collect_tokscale.py）", "days_available": days[:30]}
+    prev = [v for k, v in totals.items() if k < day]
+    avg = sum(prev) / len(prev) if prev else None
+    total = _rc_total(agg)
+    clients = {}
+    for (cl, m), a in agg.items():
+        g = clients.setdefault(cl, {"client": _safe(cl, 40), "cost": 0.0, "models": []})
+        g["cost"] += a["cost"]
+        g["models"].append({"model": _safe(m, 60), "cost": round(a["cost"], 4), "unpriced": a["unpriced"],
+                            "tokens": a["input"] + a["output"] + a["cache_read"] + a["cache_write"],
+                            "input": a["input"], "output": a["output"], "cache_read": a["cache_read"],
+                            "messages": a["messages"]})
+    groups = sorted(clients.values(), key=lambda g: -g["cost"])
+    for g in groups:
+        g["cost"] = round(g["cost"], 4)
+        g["tokens"] = sum(m["tokens"] for m in g["models"])
+        g["models"].sort(key=lambda m: (-m["cost"], -m["tokens"]))
+    inp = sum(a["input"] for a in agg.values())
+    out = sum(a["output"] for a in agg.values())
+    cr = sum(a["cache_read"] for a in agg.values())
+    cw = sum(a["cache_write"] for a in agg.values())
+    msgs = sum(a["messages"] for a in agg.values())
+    rate = _load_prices()["fx"]["rate"]
+    return {"day": day, "total_usd": round(total, 2), "total_ntd": round(total * rate),
+            "streak_days": streak, "messages": msgs,
+            "vs_daily_avg": round(total / avg, 2) if avg else None, "avg_days": len(prev),
+            "clients": groups, "tokens": {"total": inp + out + cr + cw, "input": inp, "output": out, "cache_read": cr,
+                                          "cache_write": cw, "cache_hit_rate": round(cr / (inp + cr) * 100, 1) if inp + cr else None},
+            "machines": cur["machines"], "received": _iso(cur["received"]),
+            "days_available": days[:30],
+            "summary": f"{day} 照 API 牌價約 US${total:,.2f}"
+                       + (f"，是近 {len(prev)} 天日均的 {total / avg:.1f} 倍" if avg else "")
+                       + (f"；最貴的是 {groups[0]['client']}（US${groups[0]['cost']:,.2f}）" if groups else ""),
+            "note": "API 等值估算，不是實際帳單（訂閱是月費）。費用來自 tokscale，缺的照 server/prices.json 補。"}
+
+
+def receipts_recent(now: float = None, n: int = 14) -> list:
+    """給額度頁：最近 n 天有資料的日子各一張對帳單（頁面左右切換）。"""
+    now = time.time() if now is None else now
+    top = (dt.datetime.fromtimestamp(now, _tz()).date() + dt.timedelta(days=1)).isoformat()
+    with _lock:
+        days = [r[0] for r in _conn().execute(
+            "SELECT DISTINCT day FROM receipt WHERE day <= ? ORDER BY day DESC LIMIT ?", (top, n))]
+    out, memo = [], {}
+    for d in days:
+        try:  # 一天壞掉不拖垮整區
+            r = receipt(d, now=now, _memo=memo)
+        except Exception:
+            continue
+        if "error" not in r:
+            out.append(r)
+    return out
