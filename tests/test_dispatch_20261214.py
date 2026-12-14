@@ -335,6 +335,13 @@ seen_prompt.unlink(missing_ok=True)
 FakeRelay.items, FakeRelay.acks = [item(31)], []
 check("延長租約失敗：不做、不回報", disp("e9", ["claude"]).once() == 0 and not seen_prompt.exists() and FakeRelay.acks == [])
 FakeRelay.old = False
+check("延不了也把租約改短（不卡在長租約）", FakeRelay.extends[-1]["seconds"] == 60)
+
+# 處理到一半出錯：不崩潰、那封租約改短
+d = disp("e10", ["claude"])
+d.handle = lambda it, st, now: (_ for _ in ()).throw(ValueError("embedded null byte"))
+FakeRelay.items, FakeRelay.acks = [item(34)], []
+check("一封出錯：不崩潰、不回報、租約改短", d.once() == 1 and FakeRelay.acks == [] and FakeRelay.extends[-1] == {"keys": ["board-ui:id34"], "seconds": 600.0})
 
 # 2h5 不用動手的信：交辦單叫它只簽收、不要回
 t = D.handoff(item(32, needs_action=False, reason="使用者寄的"), [], "claude")
@@ -352,6 +359,11 @@ D.shutil.which = lambda x: "/usr/bin/" + x
 base = {"RELAY_URL": "x", "RELAY_TOKEN": "y", "DISPATCH_ENGINES": "claude"}
 check("claude -p 沒給工具權限：拒絕啟動", any("--allowedTools" in p for p in D.Config(base).problems()))
 check("給了 --allowedTools mcp__… 就可以", not D.Config({**base, "ENGINE_CLAUDE": "claude -p --allowedTools mcp__rt"}).problems())
+check("--disallowedTools mcp__x 不算給權限", any("--allowedTools" in p for p in D.Config({**base, "ENGINE_CLAUDE": "claude -p --disallowedTools mcp__x"}).problems()))
+check("--allowedTools=mcp__rt__inbox 寫法也認", not D.Config({**base, "ENGINE_CLAUDE": "claude -p --allowedTools=mcp__rt__inbox"}).problems())
+check("數字是 nan/inf：說出來、用預設", any("DISPATCH_MAX_TRIES" in p for p in D.Config({**base, "DISPATCH_MAX_TRIES": "inf", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems())
+      and D.Config({"COOLDOWN_MINUTES": "nan"}).cooldown == 3600)
+check("整批（封數×引擎×逾時）超過 6 小時：擋下", any("6 小時" in p for p in D.Config({**base, "DISPATCH_MAX_ITEMS": "13", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
 check("只給 --permission-mode default 不算", any("--allowedTools" in p for p in D.Config({**base, "ENGINE_CLAUDE": "claude -p --permission-mode default"}).problems()))
 check("數字設錯：說出來、不崩潰", any("COOLDOWN_MINUTES" in p for p in D.Config({**base, "COOLDOWN_MINUTES": "1h", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
 check("ENGINE_TIMEOUT×引擎數超過 6 小時：擋下", any("6 小時" in p for p in D.Config({**base, "ENGINE_TIMEOUT": "30000", "DISPATCH_ALLOW_BARE_CLAUDE": "1"}).problems()))
@@ -370,8 +382,8 @@ check("輸出中間提到 quota、最後是別的錯：不算", cl.classify(1, "
 check("逾時、起不來：不看字眼", cl.classify(124, "usage limit reached") == "fail" and cl.classify(127, "rate limit") == "fail")
 check("單獨一個 429 數字不算", cl.classify(1, "error on line 429") == "fail")
 check("「Rate limit reached」是限流不是額度", cl.classify(1, "Rate limit reached for gpt in organization") == "rate")
-check("結束碼 0 但只印一行額度訊息：算額度用完", cl.classify(0, "Claude AI usage limit reached|1765000000") == "quota")
-check("結束碼 0 的正常長輸出提到 usage limit：還是跑完", cl.classify(0, "我修好了 usage limit 頁" + "。" * 500) == "ok")
+check("結束碼 0 但只印 CLI 固定格式的額度訊息：算額度用完", cl.classify(0, "Claude AI usage limit reached|1765000000") == "quota")
+check("結束碼 0、短回覆剛好談到 usage limit / quota exceeded：還是跑完", cl.classify(0, "已回信：usage limit 頁的 quota exceeded 顯示修好了") == "ok")
 import time as _t
 nowt = _t.time()
 check("Claude 給的重置時間合理就照它", cl.cool_until("quota", f"usage limit reached|{int(nowt + 7200)}", nowt) == int(nowt + 7200))
@@ -386,6 +398,8 @@ check("狀態檔欄位壞掉：重設、照常可用", stb["history"] == [] and 
       and D.ready_engines(D.Config({"DISPATCH_ENGINES": "claude,codex"}), stb, 0) == ["claude", "codex"])
 bad.write_text("[1,2]", encoding="utf-8")
 check("狀態檔整個壞掉：重設", D.load_state(bad) == {"cooldown": {}, "history": [], "tries": {}})
+bad.write_text('{"tries": {"a": "abc", "b": 2, "c": true}}', encoding="utf-8")
+check("tries 怪值丟掉", D.load_state(bad)["tries"] == {"b": 2})
 bad.write_text('{"history": [{"tries": "x", "at": 1}], "cooldown": {"claude": {"until": 9e12, "why": 5}}}', encoding="utf-8")
 check("--status 遇到怪欄位不崩潰", "claude：冷卻到" in D.status(D.Config({"DISPATCH_STATE": str(bad)})))
 
@@ -393,11 +407,14 @@ check("--status 遇到怪欄位不崩潰", "claude：冷卻到" in D.status(D.Co
 rp = relay_for("d10")
 R.call_inbox = lambda url, tok, session, projects: [
     {"id": "44444444-0000", "from": "codex-pc", "subject": "逾期", "text": "x", "needs_action": True, "project": "mcp",
-     "read": True, "overdue": {"late_hours": 3}},
+     "read": True, "overdue": {"late_hours": 3, "escalated": {"level": 1}}},
+    {"id": "66666666-0000", "from": "codex-pc", "subject": "讀過逾期但沒人升級", "text": "x", "needs_action": True,
+     "project": "mcp", "read": True, "overdue": {"late_hours": 3}},
     {"id": "55555555-0000", "from": "codex-pc", "subject": "沒讀過也逾期", "text": "x", "needs_action": True, "project": "mcp",
      "read": False, "overdue": {"late_hours": 3}}]
 rp.poll_once(now=1000.0)
-check("讀過只因逾期冒回來的不叫；沒讀過的照叫", [it["id"] for it in rp.queue] == ["55555555-0000"])
+check("讀過、逾期、已升級過的不叫；沒讀過的、沒人升級過的照叫（不會默默掉）",
+      sorted(it["id"] for it in rp.queue) == ["55555555-0000", "66666666-0000"])
 srv.shutdown()
 
 

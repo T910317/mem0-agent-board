@@ -4,14 +4,13 @@
 #   把下面的路徑改成你的，設定寫進 ~/.config/roundtable-dispatch.env（chmod 600），例如：
 #     RELAY_URL=http://轉送站:8891
 #     RELAY_TOKEN=…
-#     ENGINE_CLAUDE=/home/你/.local/bin/claude -p --allowedTools mcp__圓桌伺服器名
+#     ENGINE_CLAUDE=/home/你/.local/bin/claude -p --allowedTools "mcp__圓桌__inbox mcp__圓桌__message_send mcp__圓桌__message_ack mcp__圓桌__project_status mcp__圓桌__project_set_status mcp__圓桌__memory_search"
 #     ENGINE_CODEX=/home/你/.npm-global/bin/codex exec --skip-git-repo-check -
 #   先手動跑一次：python3 dispatch.py --once（讀得到 env 檔的話）看日誌
 #   systemctl --user daemon-reload && systemctl --user enable --now roundtable-dispatch.timer
 #   loginctl enable-linger $USER   # 沒登入也照跑、重開機自己回來
 [Unit]
 Description=Roundtable dispatcher (one batch, then exit)
-After=network-online.target
 
 [Service]
 Type=oneshot

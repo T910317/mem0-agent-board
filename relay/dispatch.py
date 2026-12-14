@@ -40,6 +40,7 @@ docker 的 restart）每隔幾分鐘叫它一次，它去轉送站看有沒有�
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
@@ -106,10 +107,13 @@ class Config:
 
     def _num(self, env, key, default: float) -> float:
         try:
-            return float(env.get(key) or default)
+            v = float(env.get(key) or default)
+            if math.isfinite(v) and v >= 0:
+                return v
         except ValueError:
-            self.pattern_errors.append(f"{key} 要是數字，改用預設 {default:g}")
-            return float(default)
+            pass
+        self.pattern_errors.append(f"{key} 要是 0 以上的數字，改用預設 {default:g}")
+        return float(default)
 
     def _re(self, env, key, default):
         try:
@@ -144,14 +148,18 @@ class Config:
                 continue
             if not shutil.which(argv[0]):
                 out.append(f"找不到 {argv[0]}（{e}）：計時器的 PATH 通常很短，請把 ENGINE_{e.upper()} 寫成完整路徑，或在設定檔設 PATH")
-            joined = " ".join(argv)
+            allowed = []
+            for i, a in enumerate(argv):
+                if a in ("--allowedTools", "--allowed-tools"):
+                    allowed += argv[i + 1:i + 2]
+                elif a.startswith(("--allowedTools=", "--allowed-tools=")):
+                    allowed.append(a.split("=", 1)[1])
             if (os.path.basename(argv[0]).lower() in ("claude", "claude.exe", "claude.cmd") and not self.allow_bare
-                    and "mcp__" not in joined and "--dangerously-skip-permissions" not in joined
-                    and "bypassPermissions" not in joined):
+                    and not any("mcp__" in a for a in allowed)):
                 out.append("claude -p 沒給工具權限，無頭模式叫不了圓桌（會看起來跑完、其實沒回信）："
                            "ENGINE_CLAUDE 加 --allowedTools mcp__<你的圓桌伺服器名>；確定不用就設 DISPATCH_ALLOW_BARE_CLAUDE=1")
-        if self.timeout * max(1, len(self.order)) + 300 > 6 * 3600:
-            out.append("ENGINE_TIMEOUT × 引擎數 超過 6 小時（轉送站租約上限），做到一半會被別台領走")
+        if self.timeout * max(1, len(self.order)) * self.max_items + 300 > 6 * 3600:
+            out.append("DISPATCH_MAX_ITEMS × 引擎數 × ENGINE_TIMEOUT 超過 6 小時（轉送站租約上限），排後面的信做到之前會被別台領走")
         return out
 
 
@@ -167,7 +175,8 @@ def load_state(path: Path) -> dict:
     cd = st.get("cooldown")
     st["cooldown"] = {k: v for k, v in cd.items() if isinstance(v, dict)} if isinstance(cd, dict) else {}
     st["history"] = [h for h in st.get("history") if isinstance(h, dict)] if isinstance(st.get("history"), list) else []
-    st["tries"] = st.get("tries") if isinstance(st.get("tries"), dict) else {}
+    tr = st.get("tries") if isinstance(st.get("tries"), dict) else {}
+    st["tries"] = {k: v for k, v in tr.items() if isinstance(v, int) and not isinstance(v, bool)}
     return st
 
 
@@ -318,8 +327,9 @@ class Dispatcher:
         只看輸出最後 1500 字：CLI 的錯誤訊息在最後，前面是 AI 自己的工作內容。"""
         tail = out[-1500:]
         if code == 0:
-            # 有些 CLI 額度用完也回 0：輸出很短、只有額度訊息才算額度用完，正常做完的長輸出不看字眼
-            if len(out.strip()) < 400 and self.cfg.quota.search(tail) and not self.cfg.rate.search(tail):
+            # 有些 CLI 額度用完也回 0：只認 CLI 固定格式的額度訊息（Claude Code 的「…limit reached|<重置時間>」），
+            # 不做模糊比對：AI 正常做完、回覆裡剛好談到 usage limit 的不能被當成額度用完
+            if RESET_EPOCH.search(tail) and len(out.strip()) < 200:
                 return "quota"
             return "ok"
         if code in (124, 127):
@@ -347,7 +357,7 @@ class Dispatcher:
                "label": it.get("label", ""), "subject": str(it.get("subject", ""))[:60], "tries": [], "result": "沒人接"}
         tries = st.setdefault("tries", {})
         mid = str(it.get("id", ""))
-        if int(tries.get(mid, 0) or 0) >= self.cfg.max_tries:
+        if tries.get(mid, 0) >= self.cfg.max_tries:
             rec["result"] = f"做了 {self.cfg.max_tries} 輪都沒做完，不再起 AI，交給轉送站放棄並通知寄件人"
             rec["ok"] = True  # 回報送達：信還在收件匣，轉送站之後會歸到「暫時還沒解決」並寄「球掉了」
             log(f"{it.get('label')}：信 {rec['id']} {rec['result']}")
@@ -373,7 +383,7 @@ class Dispatcher:
             log(f"{it.get('label')}：信 {rec['id']} {engine} {why}，換下一家")
             tried.append({"engine": engine, "why": why, "tail": out[-TAIL:].strip()})
         if rec["tries"]:
-            tries[mid] = int(tries.get(mid, 0) or 0) + 1
+            tries[mid] = tries.get(mid, 0) + 1
             if len(tries) > 200:
                 for k in list(tries)[:-200]:
                     del tries[k]
@@ -407,10 +417,16 @@ class Dispatcher:
         # 交滿 MAX_ATTEMPTS 次就歸到「暫時還沒解決」並寄「球掉了」，不會默默掉（無頭身分也一樣）。
         keys = [it["key"] for it in mine]
         if not self.extend(keys, min(6 * 3600, self.cfg.timeout * len(self.cfg.order) * len(mine) + 300)):
-            log("延長租約失敗（轉送站要 1.2.0 以上），這批不做；租約到期轉送站會再交")
+            log("延長租約失敗（轉送站要 1.2.0 以上，或有信剛被拿掉），這批不做；租約改短讓轉送站晚點再交")
+            self.extend(keys, 60)  # 延到一部分的別卡在長租約裡
             return 0
         for it in mine:
-            rec = self.handle(it, st, now)
+            try:
+                rec = self.handle(it, st, now)
+            except Exception as e:  # noqa: BLE001  一封怪信不能把整批鎖在長租約裡
+                log(f"{it.get('label')}：信 {str(it.get('id'))[:8]} 處理出錯：{type(e).__name__}: {str(e)[:200]}")
+                rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "id": str(it.get("id", ""))[:8], "label": it.get("label", ""),
+                       "subject": str(it.get("subject", ""))[:60], "tries": [], "result": f"出錯：{type(e).__name__}"}
             st.setdefault("history", []).append(rec)
             save_state(self.cfg.state, st)
             try:

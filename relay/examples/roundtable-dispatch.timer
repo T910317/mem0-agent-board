@@ -1,10 +1,10 @@
-# 開機 1 分鐘後叫一次，之後每次跑完隔 3 分鐘再叫。enable＋loginctl enable-linger 之後重開機自己回來，不用人去掛。
+# 開機 2 分鐘後（等網路起來）叫一次，之後每次跑完隔 3 分鐘再叫。enable＋loginctl enable-linger 之後重開機自己回來，不用人去掛。
 # 上一次還沒跑完時 systemd 不會再起一個；dispatch.py 自己也有檔案鎖，cron 疊到也只會跑一個。
 [Unit]
 Description=Wake the roundtable dispatcher every 3 minutes
 
 [Timer]
-OnBootSec=1min
+OnBootSec=2min
 OnUnitInactiveSec=3min
 
 [Install]

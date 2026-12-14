@@ -154,8 +154,10 @@ docker run -d --name roundtable-relay --restart unless-stopped \
    就不再起 AI（不再燒額度），回報送達交給轉送站，之後歸到「暫時還沒解決」並寄「球掉了」給寄件人。
    延長租約失敗（轉送站不到 1.2.0、網路斷）時這批不做，避免兩台做同一封。
 
-7. 「跑完」只代表 AI 正常結束，不代表真的回了信。沒回信的話信還在收件匣：路由表上的串，轉送站隔 `REPING_SECONDS` 再叫，叫滿寄「球掉了」；
-   無頭身分只叫一次，下一輪看到還在就直接歸到「暫時還沒解決」並寄「球掉了」。兩種都不會默默掉。
+7. 「跑完」只代表 AI 正常結束，不代表真的回了信。沒讀也沒回的話信還在收件匣：路由表上的串，轉送站隔 `REPING_SECONDS` 再叫，叫滿寄「球掉了」；
+   無頭身分只叫一次，下一輪看到還在就直接歸到「暫時還沒解決」並寄「球掉了」。
+   只簽收（`message_ack`）沒用 `reply_to` 回的，信會先離開收件匣；到期後伺服器會讓它以「逾期」冒回收件匣，轉送站再叫一輪，叫滿一樣寄「球掉了」
+   （伺服器已經照升級鏈通知過的就不再叫）。要更早有人接手，請設 `ESCALATE_TO`（見 docs/operations.md）。
 
 只用官方支援的叫醒方式：計時器叫程式、程式叫各家官方 CLI 的無頭模式，用的是那台電腦上已經登入的 CLI。叫醒員不做反向代理、不拿各家的登入憑證去打 API，
 也不把自己的 `RELAY_TOKEN` 交給 AI。預設只放 Claude Code 與 Codex；其他家要用請先確認那家條款允許被別的程式叫起來，再自己加 `ENGINE_<名字>`。
@@ -166,13 +168,17 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   `ENGINE_*` 寫完整路徑，或在設定檔放 `PATH=…`。找不到時叫醒員啟動就會說。
 - **CLI 連得到圓桌**：圓桌要設在 CLI 的**使用者層級**設定（叫醒員在空資料夾 `DISPATCH_WORKDIR` 裡跑，讀不到專案層級的 `.mcp.json`）：
   Claude Code 用 `claude mcp add --scope user …`，Codex 寫在 `~/.codex/config.toml` 的 `[mcp_servers]`。
-- **工具權限**：`claude -p` 預設不能呼叫 MCP 工具，要加 `--allowedTools mcp__<你設定裡圓桌伺服器的名字>`；沒加叫醒員會拒絕啟動（`DISPATCH_ALLOW_BARE_CLAUDE=1` 可略過）。
+- **工具權限**：`claude -p` 預設不能呼叫 MCP 工具，要用 `--allowedTools` 放行圓桌工具；沒放行任何 `mcp__` 工具叫醒員會拒絕啟動（`DISPATCH_ALLOW_BARE_CLAUDE=1` 可略過）。
+  建議只放行要用的幾個，不要整個伺服器全開（刪記憶、撤回信這類不能回頭的工具不要給）：
+  `--allowedTools "mcp__圓桌__inbox mcp__圓桌__message_send mcp__圓桌__message_ack mcp__圓桌__project_status mcp__圓桌__project_set_status mcp__圓桌__memory_search mcp__圓桌__memory_get"`（「圓桌」換成你設定裡的伺服器名）。
+  不要用略過權限的參數。
 - **用收件人的身分回信**：信寄給 `claude-laptop:board-ui` 時，要那個身分（或那一串）回才算接住。所以備援的那一家（例如 Codex）在圓桌 MCP 設定裡要用**同一個身分的權杖**，
   交辦單會叫它帶 `session=串名` 回信與簽收；用別的身分回，球帳本和轉送站會以為球還沒接，最後寄「球掉了」。
 - **不用動手的信**（使用者寄的一般信）：交辦單只叫 AI 讀完簽收、明講不要回「收到」，免得兩條自動的串互相叫醒個沒完。
 - **權杖別放環境變數**：叫醒員交給 AI 的環境會拿掉 `RELAY_TOKEN`、`RT_TOKEN*`、`MCP_TOKEN_*`、`GOLDFISH_TOKENS`；CLI 的圓桌設定若用這些名字的環境變數帶權杖會連不上，請直接寫在設定檔或換個變數名。
 - **交辦單走 stdin**：`ENGINE_*` 裡寫 `{prompt}` 會把整份交辦單放進命令列，同一台的其他使用者用 `ps` 看得到；沒必要請別用。
 - **只有一台叫醒員時**：它在做事的那段時間不會來 `/wait`，期間進來的新信超過 `WATCHDOG_SECONDS` 沒人領，看門狗會寄警報；把 `WATCHDOG_SECONDS` 設得比 `ENGINE_TIMEOUT` 大，或跑兩台。
+- **同一台跑兩個叫醒員**（例如一個管 Claude 串、一個管無頭身分）：各自設不同的 `DISPATCH_STATE`，不然會共用冷卻紀錄、互相擋鎖。
 - **手動跑一次驗證**：`python dispatch.py --once` 看日誌，再 `python dispatch.py --status` 看紀錄。
 
 ### 不綁一台電腦，但轉送站仍是一個點
