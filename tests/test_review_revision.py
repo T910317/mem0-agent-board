@@ -87,6 +87,19 @@ def test_only_changed_items_lose_decisions(web):
     assert read(web)["state"] == {}
 
 
+def test_done_item_is_not_reopened_by_reupload(web, monkeypatch):
+    upload()
+    rev = read(web)["rev"]
+    assert web.post(API + "demo/act", json={"item": "one", "choice": "do", "rev": rev}).json()["status"] == "done"
+    upload("改了標題")
+    state = read(web)["state"]
+    assert state["one"]["status"] == "done" and state["one"].get("changed_after")
+    with monkeypatch.context() as m:
+        m.setattr(server, "_review_decide", lambda *args: pytest.fail("已照做的項目不能再執行一次"))
+        r = web.post(API + "demo/act", json={"item": "one", "choice": "do", "rev": read(web)["rev"]})
+    assert r.status_code != 200
+
+
 def test_reference_only_change_and_identical_reupload(web, monkeypatch):
     upload(refs={"refs": {"aaaabbbb": {"text": "原參考資料"}}})
     rev = read(web)["rev"]
