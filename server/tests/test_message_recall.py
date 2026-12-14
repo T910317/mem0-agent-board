@@ -162,6 +162,8 @@ for s, p in SESS:
 fo, fn = old._feed(500), new._feed(500)
 if "avatars" in fn and "avatars" not in fo:  # 10/19 起 feed 多帶 avatars（AI 頭像；multi_to 要頁面帶參數才給），其餘照舊
     check("feed avatars / no multi_to", (fn.pop("avatars", None), "multi_to" in fn) == ({}, False))
+if "claims_hidden" in fn and "claims_hidden" not in fo:  # 12/14 起 feed 多帶 claims_hidden（太舊沒顯示的 claim 數，#49）；這裡的 claim 都是新的
+    check("feed claims_hidden is 0", fn.pop("claims_hidden", None) == 0)
 # 3.0 起「已讀不是結案」：已讀但寄件人沒結案的交辦仍算待辦（_is_todo）。只有「已讀過的交辦」這一則的 todo 跟著變，
 # 待辦數和 codex 的待辦數各多 1；把這個預期差異還原後，其餘輸出要跟改版前一模一樣。
 chg = [(a.get("subject"), {k for k in set(a) | set(b) if a.get(k) != b.get(k)}) for a, b in zip(fo["messages"], fn["messages"]) if a != b]
