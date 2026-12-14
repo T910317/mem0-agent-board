@@ -71,8 +71,8 @@ due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion �
 沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
 不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
 有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
-receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
-→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→已投遞（轉送站交到收件串手上；不算已讀）→已查收
+（message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
 只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
 回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
 
@@ -117,17 +117,19 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 
 ### `message_ack`
 
-參數：`message_id`（str，必填）、`session`（str，預設 ''）
+參數：`message_id`（str，必填）、`session`（str，預設 ''）、`delivered`（bool，預設 False）
 
 把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
 已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
+delivered=true 是轉送站用的「已投遞」章：只記信交到這一串手上的時間，不算已讀、收件匣照樣列出；AI 自己讀完請不要帶。
 
 ### `message_readers`
 
 參數：`ids`（str，預設 ''）、`mine`（bool，預設 False）、`session`（str，預設 ''）
 
 唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
-待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+待查收 → 已投遞（轉送站交到哪一串手上、幾點；不算已讀）→ 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）
+→ 已辦完（寄件人結案）。已讀不等於辦完。
 簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
 mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
 只讀不寫：不標已讀、不結案、不改信；不回內文。

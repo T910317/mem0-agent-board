@@ -327,5 +327,46 @@ except Exception:
 new._receipt_warnings = orig
 check("寄件提醒出錯不影響寄信結果（不會害呼叫端重寄）", ok)
 
+# ---- 已投遞（轉送站代蓋章，1.2.0）：不算已讀 ----
+d = sid(as_("claude-laptop").message_send("codex-laptop,claude-laptop:t9", "投遞測試", receipt=True, session="writer", due_hours=1))
+check("一開始待查收", stages(d) == {"codex-laptop": "pending", "claude-laptop:t9": "pending"})
+rd = as_("codex-laptop").message_ack(d, delivered=True)
+md_d = get(d)["metadata"]
+check("蓋投遞章回傳 delivered、只寫 delivered_at", rd.get("delivered") == d and "codex-laptop" not in (md_d.get("read_by") or "")
+      and "codex-laptop" in json.loads(md_d["delivered_at"]) and "codex-laptop" not in json.loads(md_d.get("read_at") or "{}"))
+check("投遞後格子變已投遞", stages(d)["codex-laptop"] == "delivered")
+dl = [x for x in rr(d)["recipients"] if x["to"] == "codex-laptop"][0]
+check("寄件人看得到投遞時間", dl["delivered"][0]["by"] == "codex-laptop" and dl["delivered"][0]["at"].endswith("+00:00"))
+dl_o = [x for x in rr(d, "codex-pc")["recipients"] if x["to"] == "codex-laptop"][0]
+check("非寄件人看不到投遞時間", "at" not in dl_o["delivered"][0])
+check("投遞不算已讀：收件匣照樣列出", any(x["id"] == d and x["read"] is False for x in as_("codex-laptop").inbox()))
+first_d = json.loads(get(d)["metadata"]["delivered_at"])["codex-laptop"]
+as_("codex-laptop").message_ack(d, delivered=True)
+check("重複投遞不改時間", json.loads(get(d)["metadata"]["delivered_at"])["codex-laptop"] == first_d)
+age(d, 2)
+od = as_("claude-laptop").message_overdue() if hasattr(new, "message_overdue") else None
+owed = [x for x in (od or []) if x.get("id") == d]
+check("投遞了沒簽收，逾期照樣算欠查收", owed and "codex-laptop" in owed[0].get("owed", []))
+w9 = as_("claude-laptop").message_ack(d, delivered=True)
+check("寄給某一串：不帶串名的投遞章不算、有提醒", stages(d)["claude-laptop:t9"] == "pending" and "t9" in w9.get("warning", ""))
+check("別串不能替 t9 蓋投遞章", raises(lambda: as_("claude-laptop").message_ack(d, session="t8", delivered=True)))
+as_("claude-laptop").message_ack(d, session="t9", delivered=True)
+check("那一串的投遞章才算", stages(d)["claude-laptop:t9"] == "delivered")
+as_("codex-laptop").message_ack(d)
+check("投遞後再簽收：變已查收", stages(d)["codex-laptop"] == "acked")
+check("不是收件人不能蓋投遞章", raises(lambda: as_("hermes-gamma").message_ack(d, delivered=True)))
+check("summary 有已投遞", "已投遞 1" in rr(d)["summary"])
+mine_d = [x for x in as_("claude-laptop").message_readers(mine=True, session="writer") if x["id"] == d][0]
+check("mine 清單把已投遞的算在還在等", "claude-laptop:t9" in mine_d["waiting"])
+fd = new._receipt_feed(get(d), copy.deepcopy(STORE))
+check("公告欄每位收件人一格＋時間", {x["to"]: x["label"] for x in fd} == {"codex-laptop": "已查收", "claude-laptop:t9": "已投遞"}
+      and all(x.get("at") for x in fd))
+plain2 = sid(as_("claude-laptop").message_send("codex-laptop", "一般信沒四格"))
+check("一般信的公告欄資料沒有 receipt", "receipt" not in new._message_feed(get(plain2), copy.deepcopy(STORE)))
+check("要求查收的信公告欄資料有 receipt", len(new._message_feed(get(d), copy.deepcopy(STORE))["receipt"]) == 2)
+as_("claude-laptop").message_close(d, "好了", session="writer")
+fc = {x["to"]: x for x in new._receipt_feed(get(d), copy.deepcopy(STORE))}
+check("結案後公告欄寫已辦完、附原本在哪格", fc["claude-laptop:t9"]["label"] == "已辦完" and fc["claude-laptop:t9"]["before"] == "已投遞")
+
 print(f"\n{'全部通過' if not fails else f'失敗 {len(fails)} 項：' + '、'.join(fails)}")
 sys.exit(1 if fails else 0)

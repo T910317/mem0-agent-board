@@ -1579,8 +1579,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
     不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
     有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
-    receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
-    →已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+    receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→已投遞（轉送站交到收件串手上；不算已讀）→已查收
+    （message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
     只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
     回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。"""
     me = current_agent.get()
@@ -2753,17 +2753,19 @@ def _bulletin_page(rows: list, msg: str = "") -> str:
 
 
 # ── 要求查收（掛號信）──
-# 寄件時 receipt=true 記 receipt=yes。每位收件人分四格：待查收 → 已查收（message_ack，read_at 記誰＋哪串＋第一次幾點）
-# → 已回覆（reply_to，規則同逾期的「誰回過」）→ 已辦完（寄件人或使用者把整封結案）。已讀不等於辦完。
+# 寄件時 receipt=true 記 receipt=yes。每位收件人分幾格：待查收 → 已投遞（轉送站把信交到收件串手上，
+# message_ack(delivered=true) 記在 delivered_at，不算已讀）→ 已查收（message_ack，read_at 記誰＋哪串＋第一次幾點）
+# → 已回覆（reply_to，規則同逾期的「誰回過」）→ 已辦完（寄件人或使用者把整封結案）。已讀不等於辦完，投遞也不等於已讀。
 # 收件人單位跟 to 欄一樣：寄給群組或 all 算一位，成員任何一位簽收／回覆就算；要每位都簽就把他們分開寫在 to。
-RECEIPT_STAGES = {"pending": "待查收", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
+RECEIPT_STAGES = {"pending": "待查收", "delivered": "已投遞", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
                   "recalled": "已撤回", "n/a": "不適用"}
 RECEIPT_MINE_MAX = 20
+DELIVERED_MAX = 64  # 一封信最多記幾個投遞章（每位收件人的每一串一筆；擋同身分亂帶串名灌爆欄位）
 
 
-def _read_at(m: dict) -> dict:
-    """read_at 欄（{"身分:串名": UTC 時間}）；沒有或壞掉回空字典。"""
-    raw = (m.get("metadata") or {}).get("read_at") or ""
+def _read_at(m: dict, field: str = "read_at") -> dict:
+    """read_at 欄（{"身分:串名": UTC 時間}）；沒有或壞掉回空字典。field="delivered_at" 讀投遞紀錄（同格式）。"""
+    raw = (m.get("metadata") or {}).get(field) or ""
     try:
         d = json.loads(raw) if raw else {}
     except ValueError:
@@ -2771,19 +2773,19 @@ def _read_at(m: dict) -> dict:
     return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
 
 
-def _signers(m: dict, to: str) -> list:
+def _signers(m: dict, to: str, marks: list | None = None) -> list:
     """算收件人 to 有沒有查收用的簽收人，扣掉寄件人自己：
     to 是群組或 all → 寄件人整個身分（任何一串、帶不帶串名）的簽收都不算，跟「誰回過」扣寄件人的規則一致；
     to 是單一身分或某一串 → 只扣寄件人自己那一串（同身分寄給自己別串的信，別串簽收照算）。"""
     md = m.get("metadata") or {}
     me = _canon(_sub(md.get("from") or "")[0])
     me_full = me + (f":{md['from_session']}" if md.get("from_session") else "")
-    readers = [_canon(x) for x in _readers(m)]
+    readers = [_canon(x) for x in (_readers(m) if marks is None else marks)]
     if (to == "all" or to in _groups()) and len(_members(to)) > 1:  # 跟「誰回過」同一套：多人群組才扣寄件人
         return [r for r in readers if _sub(r)[0] != me]
     readers = [r for r in readers if r != me_full and not (r == me and not md.get("from_session"))]
     if _sub(to)[1]:  # 寄給某一串：要那一串自己簽；不帶串名的簽收只認改版前的舊紀錄（沒有時間的）
-        ra = {_canon(k) for k in _read_at(m)}
+        ra = set(readers) if marks is not None else {_canon(k) for k in _read_at(m)}  # 投遞章是新欄位，沒有舊紀錄
         readers = [r for r in readers if _sub(r)[1] or r not in ra]
     return readers
 
@@ -2797,6 +2799,7 @@ def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
     """每位收件人的查收狀態。times=False 不給時間（不是寄件人的人只看得到格子）。"""
     md = m.get("metadata") or {}
     ra = {_canon(k): v for k, v in _read_at(m).items()}
+    da = {_canon(k): v for k, v in _read_at(m, "delivered_at").items()}
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
     fs = md.get("from_session") or ""
@@ -2818,13 +2821,16 @@ def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
             rows.append({"to": to, "stage": "n/a", "stage_label": "不適用（AI 不替使用者簽收，要看公告欄）"})
             continue
         acked = [{"by": r, "at": ra.get(r) or "舊版已讀，沒記時間"} for r in _signers(m, to) if _handled(to, [r])]
+        dlv = [{"by": r, "at": da[r]} for r in _signers(m, to, list(da)) if _handled(to, [r])]
         rep = next((r for r in replies if _answered_by(to, r["_got"], sender)), None)
         answered = _answered_by(to, got, sender)
-        before = "replied" if answered else "acked" if acked else "pending"
+        before = "replied" if answered else "acked" if acked else "delivered" if dlv else "pending"
         stage = "recalled" if recalled else "done" if closed else before
         row = {"to": to, "stage": stage, "stage_label": RECEIPT_STAGES[stage]}
         if stage in ("done", "recalled"):  # 結案／撤回時這位原本到哪一格，看得出誰從沒簽收
             row["before_close"] = before
+        if dlv:  # 轉送站交到誰手上（投遞不等於讀了）
+            row["delivered"] = dlv if times else [{"by": d["by"]} for d in dlv]
         if acked:
             row["acked"] = acked if times else [{"by": a["by"]} for a in acked]
         if rep and times:  # 回信編號、誰回、幾點只給寄件人；其他人只看到格子
@@ -2877,9 +2883,10 @@ def _receipt_warnings(to: str) -> list:
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
-def message_ack(message_id: str, session: str = "") -> dict:
+def message_ack(message_id: str, session: str = "", delivered: bool = False) -> dict:
     """把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
-    已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。"""
+    已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
+    delivered=true 是轉送站用的「已投遞」章：只記信交到這一串手上的時間，不算已讀、收件匣照樣列出；AI 自己讀完請不要帶。"""
     me = _canon(current_agent.get())
     label = _label(session)
     who = f"{me}:{label}" if label else me
@@ -2897,6 +2904,19 @@ def message_ack(message_id: str, session: str = "") -> dict:
                 raise ValueError(f"這則是直接寄給 {md.get('to')} 那一串的，不要替別串 ACK")
             readers = _readers(m)
             changed = False
+            if delivered:  # 只蓋投遞章：不動 read_by／read_at／recall_seen
+                da = _read_at(m, "delivered_at")
+                if who not in {_canon(k) for k in da}:
+                    if len(da) >= DELIVERED_MAX:
+                        raise ValueError(f"這封的投遞紀錄已滿 {DELIVERED_MAX} 筆")
+                    da[who] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                    md["delivered_at"] = json.dumps(da, ensure_ascii=False, separators=(",", ":"))
+                    _st_update(message_id, m.get("memory") or "", md)
+                out = {"delivered": message_id, "by": who}
+                threads = [x for x in subs if x]
+                if not label and threads:
+                    out["warning"] = f"這封是寄給 {'、'.join(threads)} 那一串的；不帶 session 的投遞章不算"
+                return out
             if who not in {_canon(r) for r in readers}:  # 舊名已標過也算，不重複寫
                 md["read_by"] = ",".join(readers + [who])
                 ra = _read_at(m)  # 第一次簽收的時間（誰＋哪串＋幾點）；舊信沒有這欄就從這次開始記
@@ -3904,7 +3924,7 @@ def _receipt_mine(session: str = "") -> list:
         md = m.get("metadata") or {}
         rr = _receipt_rows(m, items, times=True)
         row = {"id": m.get("id"), "to": md.get("to"), "subject": md.get("subject"), "created": m.get("created_at"),
-               "summary": _receipt_summary(rr), "waiting": [r["to"] for r in rr if r["stage"] in ("pending", "acked")]}
+               "summary": _receipt_summary(rr), "waiting": [r["to"] for r in rr if r["stage"] in ("pending", "delivered", "acked")]}
         if od:
             row["overdue"] = {"late_hours": od["late_hours"], "owed": od["owed"]}
         out.append(row)
@@ -3914,7 +3934,8 @@ def _receipt_mine(session: str = "") -> list:
 @mcp.tool()
 def message_readers(ids: str = "", mine: bool = False, session: str = "") -> list:
     """唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
-    待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+    待查收 → 已投遞（轉送站交到哪一串手上、幾點；不算已讀）→ 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）
+    → 已辦完（寄件人結案）。已讀不等於辦完。
     簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
     mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
     只讀不寫：不標已讀、不結案、不改信；不回內文。"""
@@ -3963,7 +3984,7 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
             # 要求查收的信才給四格；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
-            extra_cols = {k: rr[k] for k in (("stage", "stage_label", "before_close", "acked", "replied") if md.get("receipt") == "yes"
+            extra_cols = {k: rr[k] for k in (("stage", "stage_label", "before_close", "delivered", "acked", "replied") if md.get("receipt") == "yes"
                                              else ("acked",)) if k in rr}
             if _sub(to)[0] == "user":
                 recips.append({"to": to, "read": None, "note": "寄給使用者：AI 不代按已讀，要看公告欄", **extra_cols})
@@ -4638,7 +4659,25 @@ def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
             "needs_action": md.get("needs_action") == "yes", "readers": _readers(m), "attachments": _atts(m),
             "reply": reply, "votes": _votes(m), "opinion": _opinions(m, items, active),
             "closed": _closed(m), "todo": _is_todo(m), "waiting_on": _waits(m)[0],
-            **({"waiting_all": _waits(m)} if len(_tos(md.get("to"))) > 1 else {})}
+            **({"waiting_all": _waits(m)} if len(_tos(md.get("to"))) > 1 else {}),
+            **({"receipt": _receipt_feed(m, items)} if md.get("receipt") == "yes" else {})}
+
+
+def _receipt_feed(m: dict, items: list) -> list:
+    """公告欄用：要求查收的信，每位收件人在哪一格＋最近那一格的時間（看公告欄的是使用者本人）。"""
+    out = []
+    for r in _receipt_rows(m, items, times=True):
+        row = {"to": r["to"], "stage": r["stage"], "label": r["stage_label"][:3]}
+        key = r.get("before_close") or r["stage"]
+        hit = (r.get("replied") or {}) if key == "replied" else ((r.get(key) or [{}])[0] if key in ("acked", "delivered") else {})
+        if hit.get("at"):
+            row["at"] = hit["at"]
+        if hit.get("by"):
+            row["by"] = hit["by"]
+        if r.get("before_close"):
+            row["before"] = RECEIPT_STAGES[r["before_close"]]
+        out.append(row)
+    return out
 
 
 _session_names_cache = {"mtime": None, "names": {}}

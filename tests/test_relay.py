@@ -725,6 +725,65 @@ box[("tok-codex", "")] = [m9]
 check("已放棄（stalled）的信：seen 沒了也不當新信重排", rs.poll_once(now=100.0) == 0 and rs.queue == [])
 box.clear()
 
+# 30. 1.2.0 要求查收：會叫醒、送達後替收件串蓋「已投遞」章（不算已讀）
+stamped = []
+real_rpc30 = R.rpc
+
+
+def fake_rpc30(url, tok, name, args, timeout=20.0):
+    if box.get("rpc-fail"):
+        raise RuntimeError("圓桌連不上")
+    stamped.append((tok, name, dict(args)))
+    return []
+
+
+R.rpc = fake_rpc30
+check("只要求查收的信也是叫醒原因", R.reason_of({"receipt_requested": True}) == R.RECEIPT_REASON
+      and "要動手" in R.reason_of({"receipt_requested": True, "needs_action": True}))
+r30 = R.Relay(cfg_for("c30"))
+m30 = msg(3001, receipt_requested=True)
+m30b = msg(3002, act=True)
+box.clear()
+box[("tok-claude", "board-ui")] = [m30, m30b]
+box[("tok-codex", "")] = [msg(3003, receipt_requested=True),
+                          msg(3004, receipt_requested=True, act=True, to=["codex-laptop:" + "a" * 8 + "-1111-2222-3333-444455556666"])]
+r30.poll_once(now=1000.0)
+ids30 = {(it["label"], it["id"][:8]) for it in r30.queue}
+check("路由表的串：要求查收的信排進佇列", ("board-ui", m30["id"][:8]) in ids30)
+check("無頭身分：只要求查收、沒要動手的不叫；有要動手的照叫", ("codex-laptop", "00003003") not in ids30
+      and ("codex-laptop", "00003004") in ids30)
+got30 = r30.take(now=1001.0)
+check("交出去的信帶 receipt 旗標", {it["id"][:8]: it["receipt"] for it in got30 if it["label"] == "board-ui"}
+      == {"00003001": True, "00003002": False})
+r30.stamp_delivered([it for it in r30.queue if it["receipt"]])  # 直接呼叫（ack 是背景執行緒）
+by30 = {a["message_id"][:8]: (tok, a["session"], a["delivered"], n) for tok, n, a in stamped}
+check("路由表的串：用路由表身分、帶串名蓋章", by30.get("00003001") == ("tok-claude", "board-ui", True, "message_ack"))
+check("另外身分指定串號：用那個身分的權杖、蓋在那一串", by30.get("00003004") == ("tok-codex", "a" * 8 + "-1111-2222-3333-444455556666",
+                                                                                True, "message_ack"))
+check("沒要求查收的信不蓋章", "00003002" not in by30)
+stamped.clear()
+keys30 = [it["key"] for it in got30]
+r30.ack(keys30)
+for _ in range(50):
+    if len(stamped) >= 2:
+        break
+    time.sleep(0.02)
+check("最後一哩回報送達後自動蓋章（只蓋要求查收的）", sorted(a["message_id"][:8] for _, _, a in stamped) == ["00003001", "00003004"]
+      and r30.queue == [])
+stamped.clear()
+box["rpc-fail"] = True
+check("蓋章失敗不丟例外、回 0", R.Relay(cfg_for("c30b")).stamp_delivered([dict(got30[0], receipt=True)]) == 0)
+box.pop("rpc-fail")
+r30c = R.Relay(cfg_for("c30c", DELIVERY_STAMP="0"))
+r30c.queue = [dict(got30[0], receipt=True, lease_until=0)]
+r30c.ack([got30[0]["key"]])
+time.sleep(0.1)
+check("DELIVERY_STAMP=0：不蓋章", stamped == [])
+check("退信的不蓋章", R.Relay(cfg_for("c30d")).stamp_delivered([dict(got30[0], receipt=True, bounce="壞串號")]) == 0
+      and stamped == [])
+R.rpc = real_rpc30
+box.clear()
+
 fail = [n for n, ok in results if not ok]
 for n, ok in results:
     print(("通過 " if ok else "失敗 ") + n)
