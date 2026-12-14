@@ -4,6 +4,12 @@
 
 ## 下一版（未發布）
 
+**搜尋重排序加保險絲、監控警報與月報、接 Home Assistant**
+- 重排序那台掛掉或卡住時，以前每次 `memory_search` 都要白等 `MEM0_RERANK_TIMEOUT`（4 秒）才退回混合排序，搜尋中位數會被拖成好幾秒。現在連續 3 次失敗、或成功但超過 1.5 秒，就跳脫 60 秒（這段時間直接用混合排序），到期試探一次，通了就恢復。可用 `MEM0_RERANK_TRIP`、`MEM0_RERANK_COOLDOWN`、`MEM0_RERANK_SLOW_MS` 調。
+- `/board/api/monitor/series` 多 `alerts`（白話警報，固定看 24 小時）與 `rerank`（保險絲狀態）兩欄；新增 `/board/api/monitor/monthly?month=YYYY-MM` 月報（跟上個月比）。監控頁加「警報」「月報」兩段（網頁 2.27.0）。
+- 新增 `GET /ha/state`：設了 `RT_HA_TOKEN` 才有，只認這把鑰匙（MCP 權杖不算），回一份扁平數字給 Home Assistant 的 RESTful 感測器；通知交給 HA。設定範例見 [docs/home-assistant.md](docs/home-assistant.md)。
+- 警報門檻：`MONITOR_ALERT_*`（見同一份文件）。
+
 **SSH 鑰匙盤點（君子協定）**
 - 新工具 `ssh_key_report`、`ssh_key_remove`、`ssh_key_list`：每個 AI 上圓桌後，自己把手上持有的 SSH 鑰匙報上來，寫這把通哪幾台主機（`hosts`）、屬於哪個 cluster（`cluster`），想修某台或想說「我沒權限」之前先用 `ssh_key_list(host=…)` 查，不用再去問使用者。
 - 只收公開的部分：指紋（`ssh-keygen -lf` 印出的 `SHA256:…`）或公鑰那一行（`.pub`）；公鑰當場算成 SHA256 指紋，公鑰本體與註解都不存。看起來像私鑰的（PEM 標頭、OpenSSH／PuTTY／openssl／JWK 格式、一長串或拆成一段段的 base64／hex）整筆拒收、什麼都不存，錯誤訊息也不引用原文。
