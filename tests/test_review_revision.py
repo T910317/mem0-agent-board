@@ -205,7 +205,7 @@ def test_review_page_reread_and_interrupted_batch(web, monkeypatch):
                              headers=dict(response.headers))
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel=os.environ["RT_REVIEW_BROWSER"], headless=True)
+        browser = p.chromium.launch(**({"executable_path": os.environ["RT_REVIEW_BROWSER"]} if os.path.sep in os.environ["RT_REVIEW_BROWSER"] else {"channel": os.environ["RT_REVIEW_BROWSER"]}), headless=True)
         page = browser.new_page(service_workers="block")
         page.set_default_timeout(5000)
         page.on("pageerror", lambda error: errors.append(str(error)))

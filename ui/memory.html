@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.29.0"><meta name="memory-revision" content="11"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.30.0"><meta name="memory-revision" content="12"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* X02 預設深色：rt.theme 是四頁共用的深色／淺色；記憶頁選「跟著系統」另記 rt.theme.mem=system；都沒選過就是深色 */try{var t=localStorage.getItem("rt.theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;else if(localStorage.getItem("rt.theme.mem")!=="system")document.documentElement.dataset.theme="dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <title>圓桌記憶｜預覽</title><style>
 :root{color-scheme:light dark;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c}
@@ -153,6 +153,8 @@ max-width:calc(100vw - 32px);padding:10px 12px 10px 16px;border-radius:10px;back
 .foot{font-size:13.5px;line-height:1.6;color:var(--tx);padding:3px 0 3px 10px;border-left:3px solid var(--warn);white-space:pre-wrap;overflow-wrap:anywhere}
 .foot+.foot{margin-top:4px}
 .foot .fd{color:var(--warn);font-weight:700;font-size:12.5px;margin-right:8px;white-space:nowrap}
+.foot .fremove{min-height:32px;margin-left:8px;padding:3px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);font:inherit;cursor:pointer}
+.foot .fremove:hover,.foot .fremove:focus-visible{color:var(--ac);border-color:currentColor}
 .foot.new{animation:footflash 2.4s ease}
 @keyframes footflash{0%,40%{background:var(--hover);box-shadow:inset 0 0 0 999px rgba(194,65,12,.10)}100%{background:transparent;box-shadow:none}}
 .fadd{display:inline-flex;align-items:center;min-height:32px;margin-top:2px;padding:4px 2px;border:0;background:none;color:var(--mut);font:inherit;font-size:13px;cursor:pointer}
@@ -860,7 +862,7 @@ const rev=t=>{const m=/<meta name="board-revision" content="(\d+)"/.exec(t||'');
 const [s,p]=await Promise.all([get('/board'),get('/board/preview')]),sr=rev(s),pr=rev(p);
 const pending=Boolean(pr&&sr&&pr!==sr);
 document.querySelectorAll('a').forEach(a=>{const h=a.getAttribute('href')||'';if(h.indexOf('/board/preview')===0&&!/\/(login|logout|password)$/.test(h)&&!a.closest('#list,main section,#releaseHistory'))a.hidden=!pending});
-const bar=document.querySelector('.preview');if(bar)bar.hidden=true/* 正式網址一律不出紫色預覽條 */})();</script><script>(()=>{'use strict';// 記憶審核分頁：按「照做／不要／改成…」伺服器當場改記憶，5 秒內可復原
+const bar=document.querySelector('.preview');if(bar)bar.hidden=true/* 正式網址一律不出紫色預覽條 */})();</script><script src="/board/api/experience-notes.js"></script><script>(()=>{'use strict';// 記憶審核分頁：按「照做／不要／改成…」伺服器當場改記憶，5 秒內可復原
 const Q=s=>document.querySelector(s),API='/board/api/review/',UNDO_SEC=5;
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const md=s=>esc(s).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
@@ -1147,7 +1149,7 @@ const hashView=()=>location.hash==='#review'?'review':location.hash==='#experien
 document.querySelectorAll('.views button').forEach(b=>b.onclick=()=>view(b.dataset.view));
 window.addEventListener('hashchange',()=>view(hashView()));
 // ---- 註腳：在決策／筆記底下加一行「使用者補充」，原文不動、AI 搜尋讀得到；5 秒內可以復原----
-const FOOT_MAX=500,FOOT_PARTS=/^(\d{4})-(\d{2})-(\d{2}) 使用者補充：(.*)$/,FOOT_LINE=/^\d{4}-\d{2}-\d{2} 使用者補充：/;
+const FOOT_PARTS=/^(\d{4})-(\d{2})-(\d{2}) 使用者補充：(.*)$/,FOOT_LINE=/^\d{4}-\d{2}-\d{2} 使用者補充：/;
 function footSplit(text){const ls=String(text||'').replace(/\s+$/,'').split('\n');let i=ls.length;while(i>1&&FOOT_LINE.test(ls[i-1].trim()))i--;
 return [ls.slice(0,i).join('\n').replace(/\s+$/,''),ls.slice(i).map(x=>x.trim())]}
 function footHtml(line,fresh){const p=FOOT_PARTS.exec(line);if(!p)return '';
@@ -1157,80 +1159,10 @@ function canFoot(o){return !dry&&!o.missing&&(o.type==='note'||o.type==='decisio
 function fidAttr(o){return canFoot(o)?' data-fid="'+esc(o.id)+'"':''}
 function origBody(o){const sp=footSplit(o.text),lines=feetNow[o.id]||sp[1];
 return '<pre>'+esc(sp[0])+'</pre>'+(lines.length||canFoot(o)?'<div class="ofeet">'+feetHtml(lines)+(canFoot(o)?'<button class="fadd" type="button">＋ 追加補充</button>':'')+'</div>':'')}
-function openFoot(btn){if(!btn.closest('[data-fid]'))return;btn.hidden=true;const box=document.createElement('div');box.className='fbox';
-box.innerHTML='<textarea maxlength="'+FOOT_MAX+'" aria-label="補充內容" placeholder="補充後來的變化或現在的想法"></textarea>'+
-'<div class="frow"><span class="fcount">0／'+FOOT_MAX+'</span><button type="button" class="fno">取消</button><button type="button" class="go">加上去</button></div><div class="ferr" role="alert" hidden></div>';
-btn.after(box);box.querySelector('textarea').focus()}
-function closeFoot(box){const btn=box.previousElementSibling;box.remove();if(btn&&btn.classList.contains('fadd')){btn.hidden=false;btn.focus()}}
-const fbase=el=>el&&el.dataset.fkind==='exp'?'/board/api/experience/':'/board/api/memory/';
-async function fpost(base,path,body){const r=await fetch(base+path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)});
-const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok||j.error)throw new Error(j.error||r.status);return j}
-function paintFeet(fid,lines,fresh){feetNow[fid]=lines;
-document.querySelectorAll('[data-fid="'+CSS.escape(fid)+'"]').forEach(h=>{const f=h.querySelector('.feet');if(f)f.outerHTML=feetHtml(lines,fresh);
-const it=exItems.find(x=>x.id===fid);if(it)it.feet=lines;
-if(h.matches('article.mem:not(.ex)')){if(h.dataset.base===undefined)h.dataset.base=h.dataset.text;h.dataset.text=h.dataset.base+' '+lines.join(' ').toLowerCase()}})}
-let footBusy=false;
-async function sendFoot(box){if(footBusy)return;const host=box.closest('[data-fid]'),base=fbase(host),fid=host.dataset.fid,tx=box.querySelector('textarea').value.trim(),err=box.querySelector('.ferr');
-if(!tx){err.textContent='先寫一點內容再加';err.hidden=false;return}
-footBusy=true;box.querySelectorAll('button').forEach(b=>b.disabled=true);
-try{const j=await fpost(base,encodeURIComponent(fid)+'/footnote',{text:tx});closeFoot(box);paintFeet(fid,j.feet,true);exStats();toast('已追加補充',()=>undoFoot(base,fid,j.undo_token))}
-catch(e){err.textContent='沒補上：'+e.message;err.hidden=false;box.querySelectorAll('button').forEach(b=>b.disabled=false)}
-footBusy=false}
-async function undoFoot(base,fid,token){hideToast();try{const j=await fpost(base,'footnote/undo',{token});paintFeet(fid,j.feet,false);exStats();toast('已拿掉剛補的那條',null)}
-catch(e){toast('沒有拿掉：'+e.message,null)}}
-document.addEventListener('click',e=>{const b=e.target.closest('.fadd,.fbox button');if(!b||b.disabled)return;
-if(b.classList.contains('fadd'))openFoot(b);else if(b.classList.contains('go'))sendFoot(b.closest('.fbox'));else closeFoot(b.closest('.fbox'))});
-document.addEventListener('input',e=>{const t=e.target;if(t.matches('.fbox textarea'))t.closest('.fbox').querySelector('.fcount').textContent=t.value.trim().length+'／'+FOOT_MAX});
-document.addEventListener('keydown',e=>{const t=e.target;if(!t.matches||!t.matches('.fbox textarea'))return;
-if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendFoot(t.closest('.fbox'))}else if(e.key==='Escape')closeFoot(t.closest('.fbox'))});
-const KIND={event:'事件',state:'狀態',plan:'計畫',preference:'偏好'},SENS={'一般':'s-normal','敏感':'s-sens','高度敏感':'s-high'},EX_PER=50;
-let exItems=[],exCat='',exPg=1,exOpen={},exState='';const PREF='偏好與習慣';
-function profItems(){return [...document.querySelectorAll('#list article[data-id][data-project="user-profile"]')].map(a=>{const f=a.querySelector('.feet'),ts=+a.dataset.ts||0,
-d=ts?new Date(ts*1000+8*3600e3).toISOString().slice(0,10):'';return {id:a.dataset.id,src:'mem',type:a.dataset.type,text:((a.querySelector('.mt .bd')||{}).textContent||'').trim(),
-feet:null,feetH:f?f.outerHTML:'<div class="feet"></div>',nf:f?f.querySelectorAll('.foot').length:0,ft:f?f.textContent:'',category:PREF,sensitivity:'一般',
-when:d?d.replace(/^(\d+)-0?(\d+)-0?(\d+)$/,'$1/$2/$3')+' 更新':'',sort_date:d}})}
-const nFeet=x=>x.feet?x.feet.length:(x.nf||0),feetOf=x=>x.feet?feetHtml(x.feet):(x.feetH||feetHtml([])),feetText=x=>x.feet?x.feet.join(' '):(x.ft||'');
-async function exLoad(){if(exState)return;exState='loading';let ex=[],warn='';
-try{const r=await fetch('/board/api/experience',{cache:'no-store',headers:{Accept:'application/json'}});
-if(r.status===404)warn='經歷區要等伺服器更新後才看得到，現在只列共用記憶裡關於你的筆記。';
-else{const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);ex=j.items||[]}}
-catch(e){warn='讀不到經歷區（'+e.message+'），現在只列共用記憶裡關於你的筆記。'}
-exItems=ex.concat(profItems());exState='ok';Q('#exWarn').textContent=warn;Q('#exWarn').hidden=!warn;
-Q('#exN').textContent=String(exItems.length);exCats();exStats();exRender()}
-function exCats(){const n={};exItems.forEach(x=>{const c=x.category||'未分類';n[c]=(n[c]||0)+1});
-const cats=Object.keys(n).sort((a,b)=>n[b]-n[a]||a.localeCompare(b,'zh-Hant'));
-Q('#exCats').innerHTML=['<button type="button" class="olb'+(exCat?'':' on')+'" data-cat="" aria-pressed="'+!exCat+'"><span>全部分類</span><b>'+exItems.length+'</b></button>']
-.concat(cats.map(c=>'<button type="button" class="olb'+(exCat===c?' on':'')+'" data-cat="'+esc(c)+'" aria-pressed="'+(exCat===c)+'" title="'+esc(c)+'：'+n[c]+' 條"><span>'+esc(c)+'</span><b>'+n[c]+'</b></button>')).join('');exSensOl()}
-// 2.16.3 敏感度：經歷區資料有「敏感度」欄位才列（只有共用記憶的偏好筆記時不列）；點了跟上面的「依敏感度」選單同步
-function exSensOl(){const box=Q('#exSensOl'),h=Q('#exSensH'),has=exItems.some(x=>x.src!=='mem'&&x.sensitivity);box.hidden=h.hidden=!has;if(!has){box.innerHTML='';return}
-const cur=Q('#exSens').value,L=['一般','敏感','高度敏感'].filter(s=>exItems.some(x=>x.sensitivity===s)),b=(v,lb,n)=>'<button type="button" class="olb'+(cur===v?' on':'')+'" data-sens="'+esc(v)+'" aria-pressed="'+(cur===v)+'"><span>'+esc(lb)+'</span><b>'+n+'</b></button>';
-box.innerHTML=[b('','全部敏感度',exItems.length)].concat(L.map(s=>b(s,s,exItems.filter(x=>x.sensitivity===s).length))).join('')}
-function exStats(){if(exState!=='ok')return;const c=s=>exItems.filter(x=>x.sensitivity===s).length;
-const pref=exItems.filter(x=>x.src==='mem').length;
-Q('#exStat').innerHTML='<span>共 <b>'+exItems.length+'</b> 條</span><span>經歷 <b>'+(exItems.length-pref)+'</b></span><span>偏好筆記 <b>'+pref+'</b></span><span>敏感 <b>'+c('敏感')+'</b></span><span>高度敏感 <b>'+c('高度敏感')+'</b></span><span>你補充過 <b>'+exItems.filter(x=>nFeet(x)).length+'</b> 條</span>'}
-function exCard(x){const hide=x.sensitivity==='高度敏感'&&!exOpen[x.id];
-let h='<article class="mem ex '+(SENS[x.sensitivity]||'s-sens')+'" data-fid="'+esc(x.id)+'"'+(x.src==='mem'?'':' data-fkind="exp"')+'><div class="content"><div class="mh"><span class="who">'+esc(x.category||'未分類')+'</span><span class="tag">'+esc(x.when||'時間不明')+'</span>'
-+(x.src==='mem'?'<span class="tag">共用記憶・'+(x.type==='decision'?'決策':'筆記')+'</span>':'')+(KIND[x.kind]?'<span class="tag">'+KIND[x.kind]+'</span>':'')+(x.sensitivity&&x.sensitivity!=='一般'?'<span class="tag sens'+(x.sensitivity==='高度敏感'?' high':'')+'">'+esc(x.sensitivity)+'</span>':'')
-+(x.confidence==='摘要待核查'?'<span class="tag">還沒核對原句</span>':'')+'</div>';
-if(hide)h+='<div class="exhid">高度敏感，內容先收起來。<button type="button" class="exshow" data-id="'+esc(x.id)+'">顯示內容</button></div>';
-else h+='<div class="mt"><div class="bd">'+esc(x.text)+'</div>'+feetOf(x)+'</div><button class="fadd" type="button">＋ 追加補充</button>';
-return h+'</div></article>'}
-function exRender(reset){if(exState!=='ok')return;if(reset)exPg=1;const k=Q('#exQ').value.trim().toLowerCase(),sens=Q('#exSens').value,feet=Q('#exFeet').value,asc=Q('#exSo').value==='asc';
-const m=exItems.filter(x=>(!exCat||(x.category||'未分類')===exCat)&&(!sens||x.sensitivity===sens)&&(!feet||nFeet(x))
-&&(!k||[x.text,x.when,x.category,feetText(x)].join(' ').toLowerCase().includes(k)));
-m.sort((a,b)=>{const p=a.sort_date||'',q=b.sort_date||'';if(!p||!q)return (!p)-(!q);return asc?p.localeCompare(q):q.localeCompare(p)});// 不知道時間的永遠排最後
-const pages=Math.max(1,Math.ceil(m.length/EX_PER));exPg=Math.min(exPg,pages);
-Q('#exList').innerHTML=m.length?m.slice((exPg-1)*EX_PER,exPg*EX_PER).map(exCard).join(''):'<p class="empty">沒有符合條件的經歷</p>';
-exSensOl();Q('#exCnt').textContent='符合 '+m.length+' / '+exItems.length+' 條';Q('#exPage').textContent=exPg+' / '+pages+' 頁';Q('#exPrev').disabled=exPg===1;Q('#exNext').disabled=exPg===pages}
-['exQ','exSens','exFeet','exSo'].forEach(id=>Q('#'+id).oninput=()=>exRender(true));
-Q('#exRs').onclick=()=>{Q('#exQ').value='';Q('#exSens').value='';Q('#exFeet').value='';Q('#exSo').value='desc';exCat='';exCats();exRender(true)};
-Q('#exPrev').onclick=()=>{exPg--;exRender();Q('#ex').scrollIntoView()};Q('#exNext').onclick=()=>{exPg++;exRender();Q('#ex').scrollIntoView()};
-Q('#exCats').addEventListener('click',e=>{const b=e.target.closest('button[data-cat]');if(!b)return;exCat=b.dataset.cat;exCats();exRender(true);
-const f=Q('#exCats button[data-cat="'+CSS.escape(exCat)+'"]');if(f)f.focus({preventScroll:true})});
-Q('#exSensOl').addEventListener('click',e=>{const b=e.target.closest('button[data-sens]');if(!b)return;Q('#exSens').value=b.dataset.sens;exRender(true);
-const f=Q('#exSensOl button[data-sens="'+CSS.escape(b.dataset.sens)+'"]');if(f)f.focus({preventScroll:true})});
-Q('#exList').addEventListener('click',e=>{const b=e.target.closest('.exshow');if(!b)return;exOpen[b.dataset.id]=true;const x=exItems.find(y=>y.id===b.dataset.id),a=b.closest('article');
-if(x&&a){a.outerHTML=exCard(x);const n=Q('#exList article[data-fid="'+CSS.escape(x.id)+'"] .fadd');if(n)n.focus({preventScroll:true})}});
+// 經歷元件載入失敗時，記憶和審核分頁仍應正常初始化。
+const exLoad=typeof window.installExperienceNotes==='function'
+    ? window.installExperienceNotes({Q,esc,toast,hideToast,feetHtml,remember:(id,lines)=>{feetNow[id]=lines}})
+    : ()=>{Q('#exList').textContent='經歷元件載入失敗，請重新整理。其他分頁仍可使用。'};
 if(location.hash==='#review'||location.hash==='#experience')view(hashView());else loadList().catch(()=>{});
 document.querySelectorAll('article.mem[data-id]').forEach(a=>{const mt=a.querySelector('.mt');if(!mt)return;a.dataset.fid=a.dataset.id;  // 全部記憶：每條決策／筆記底下放「加註腳」
 const b=document.createElement('button');b.type='button';b.className='fadd';b.textContent='＋ 追加補充';mt.after(b)});
