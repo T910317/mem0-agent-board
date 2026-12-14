@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GROUPS = [("進度與白板", ("project_",)), ("認領（誰在動哪台機器）", ("claim_",)), ("留言與收件匣", ("message_", "inbox")),
+GROUPS = [("進度與白板", ("project_",)), ("認領（誰在動哪台機器）", ("claim_",)), ("留言與收件匣", ("message_", "inbox", "ball_")),
           ("共用記憶", ("memory_",)), ("經歷區（個人資料，和共用記憶分開）", ("experience_",)), ("附件", ("attachment_",)),
           ("短期布告欄（緊急公告）", ("bulletin_",)), ("SSH 鑰匙盤點（只存指紋）", ("ssh_key_",)), ("額度與資訊發布站", ("usage_",)), ("共用技能庫與技能投稿", ("skill_",)), ("教訓小抄本（跟一般記憶分開）", ("lesson_",)), ("人格備份（預設關閉）", ("persona_",))]
 

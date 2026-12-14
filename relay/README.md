@@ -98,6 +98,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 | `WATCHDOG_REPEAT_SECONDS` | 同一種警報隔多久才再寄，預設 21600（6 小時），最少 600 |
 | `WATCHDOG_TO` | 警報寄給誰（圓桌 `message_send` 的 `to`），預設 `user` |
 | `ROUTES_STALE_HOURS` | 路由表檔案超過幾小時沒更新就算可能過期（`/health` 標出來、寄一封提醒），預設 48；0 = 不查 |
+| `DROPPED_NOTIFY` | 1.2.0「球掉了」通知：信叫滿 `MAX_PINGS` 次（或交滿 `MAX_ATTEMPTS` 次）還沒人接、歸到「暫時還沒解決」時，寄一封通知給原寄件人（使用者寄的、或寄件人寄不到就寄 `WATCHDOG_TO`），同一個寄件人同一輪併成一封、每封信只通知一次。預設 1；0 = 跟以前一樣默默放著 |
 
 ## 端點（只給內網）
 
@@ -130,6 +131,44 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 3. 每封送達後 `POST /ack`；送不到（對話串不在、SendMessage 失敗）也回報、不重試、不用另外留提醒：轉送站會隔 `REPING_SECONDS` 再叫，
    叫滿 `MAX_PINGS` 次就歸到「暫時還沒解決」，`GET /stalled` 看得到。
 4. 處理完再把等信器掛回去。
+
+## 叫醒員（dispatch.py，不用再開一個串一直等信）
+
+以前的最後一哩是一個一直開著的 AI 對話串在等信：等的每一分鐘都在燒額度，重開機也不會自己掛回（2026-12-12 就因此積了 139 封）。
+叫醒員反過來，它不是 AI，只是一支小程式，交給**便宜的計時器**叫：
+
+1. 計時器（systemd timer、cron、Windows 工作排程器）每幾分鐘叫一次 `python dispatch.py --once`。
+2. 它去 `/wait?max_wait=0` 看一眼：沒信就結束，**不花任何 AI 額度**。
+3. 有信：先回報送達，再用官方 CLI 的無頭模式（預設依序 `claude -p`、`codex exec`）起一個 AI 處理。交辦單寫清楚信件編號、主旨、內文（遮過祕密）、
+   要它先去圓桌讀前情、用 `reply_to` 回寄件人、中途把「做到哪」寫進進度卡。做完就結束，回去睡。
+4. **額度用完自動換人**：那家 AI 結束碼不是 0、輸出又像「額度用完」（`QUOTA_PATTERNS`），就記下「這家冷卻到幾點」（`COOLDOWN_MINUTES`，預設 60），
+   同一封信立刻交給清單上的下一家，並附上前一家最後的輸出，讓它接著做。其他失敗也換下一家，但不冷卻。
+5. 每一家都在冷卻：這次不去領信，信留在轉送站；太久沒人領，看門狗照常寄警報。
+6. 每一家都沒做完：信還在圓桌收件匣，轉送站隔 `REPING_SECONDS` 會再叫；叫滿就寄「球掉了」給寄件人，不會默默掉。
+
+只用官方支援的叫醒方式：計時器叫程式、程式叫各家官方 CLI 的無頭模式，用的是那台電腦上已經登入的 CLI。叫醒員不做反向代理、不拿各家的登入憑證去打 API，
+也不把自己的 `RELAY_TOKEN` 交給 AI。預設只放 Claude Code 與 Codex；其他家要用請先確認那家條款允許被別的程式叫起來，再自己加 `ENGINE_<名字>`。
+
+不綁一台電腦：任何一台裝好 CLI 的機器都能跑叫醒員（PVE 上的常駐 VM、Mac mini…），轉送站的租約保證同一封不會兩台同時做。
+建議至少兩台，各自用 `DISPATCH_LABELS` 分工，或同樣設定互為備援。
+
+| 變數 | 說明 |
+|---|---|
+| `RELAY_URL`、`RELAY_TOKEN` | 轉送站網址與權杖（必填） |
+| `DISPATCH_ONLY` | 領哪一類：`claude`（路由表上的串，預設）、`headless`（無頭身分，通常交給金魚審查員）、空字串＝全部 |
+| `DISPATCH_LABELS` | 只領這些收件標籤（逗號分隔） |
+| `DISPATCH_ENGINES` | 依序試哪幾家，預設 `claude,codex` |
+| `ENGINE_<名字>` | 那家的指令。預設 `ENGINE_CLAUDE="claude -p"`、`ENGINE_CODEX="codex exec --skip-git-repo-check -"`；有 `{prompt}` 就當參數，沒有就從 stdin 給。`claude -p` 要能用圓桌，請加 `--allowedTools mcp__<你設定裡圓桌伺服器的名字>` |
+| `DISPATCH_WORKDIR` | AI 在哪個資料夾跑，預設 `~/roundtable-dispatch` |
+| `COOLDOWN_MINUTES` | 額度用完的那家冷卻多久，預設 60 |
+| `ENGINE_TIMEOUT` | 一次最多跑幾秒，預設 1800 |
+| `QUOTA_PATTERNS` | 判斷「額度用完」的字（正規式，不分大小寫），有預設；只在結束碼不是 0 時看 |
+| `DISPATCH_MAX_ITEMS` | 一次最多做幾封，預設 3 |
+| `DISPATCH_STATE` | 狀態檔（冷卻、最近 50 次紀錄），預設 `./data/dispatch/state.json` |
+
+`python dispatch.py --status` 看哪家在冷卻、最近做了什麼；`--loop 120` 給 docker（`restart: always`）用。
+systemd 範例在 [`examples/roundtable-dispatch.service`](examples/roundtable-dispatch.service)／[`.timer`](examples/roundtable-dispatch.timer)（`Persistent=true`，重開機自己回來）。
+Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入」的工作，動作 `python dispatch.py --once`。
 
 ## 金魚審查員（0.6.0）
 
@@ -206,6 +245,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 ```bash
 python tests/test_relay.py
+python tests/test_dispatch_20261214.py   # 球掉了通知、叫醒員（假的轉送站、小腳本當引擎）
 ```
 
 不連真的圓桌：用假的收件匣回應測挑信、去重、每小時名額、寬限期、測試信、再叫與「暫時還沒解決」、租約、ack、權杖檢查，再用一個假的圓桌 HTTP 伺服器測 SSE 和純 JSON 兩種回法。

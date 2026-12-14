@@ -24,13 +24,16 @@
   GRACE_SECONDS    路由表上 Claude 串的寬限期（秒），預設 600：信寄出後過了這麼久還留在收件匣（收件串沒處理）才排進佇列，
                    讓有自己等信器的串先醒來處理；另外給權杖的身分（Codex）不等，信一到就排。設 0 就都不等
   MAX_PINGS        路由表上 Claude 串的每封信最多叫幾次，預設 3：叫過之後信還留在收件匣（收件串沒處理）就再叫一次；
-                   叫滿還沒人處理就歸到「暫時還沒解決」（stalled.json，看 /stalled），不再叫、不寫提醒。Codex 身分只起一次線，不重叫
+                   叫滿還沒人處理就歸到「暫時還沒解決」（stalled.json，看 /stalled），不再叫，寄一封「球掉了」給寄件人（DROPPED_NOTIFY）。Codex 身分只起一次線，不重叫
   REPING_SECONDS   叫過之後隔多久再叫（秒），從最後一哩回報送達算起，預設 600，至少 60
   MAX_ATTEMPTS     同一封信（同一個 key）交給最後一哩幾次還沒回報送達就不再交，歸到「暫時還沒解決」，預設 10
                    （0.3.0，2026-11-02：之前沒上限，租約到期就每 5 分鐘重交，一封信交了 82 次、每次都叫醒值班串）
   WATCHDOG_SECONDS 看門狗（0.5.0）：佇列有信、卻超過這麼多秒沒有最後一哩來 /wait 領，就用圓桌寄一封警報，預設 900；0 = 關掉
   WATCHDOG_REPEAT_SECONDS  同一種警報隔多久才再寄一次，預設 21600（6 小時），至少 600
   WATCHDOG_TO      警報寄給誰（圓桌 message_send 的 to），預設 user
+  DROPPED_NOTIFY   球掉了通知（1.2.0）：信叫滿 MAX_PINGS 次或交滿 MAX_ATTEMPTS 次還沒人接、歸到「暫時還沒解決」時，
+                   寄一封通知給原寄件人（使用者寄的就寄給 WATCHDOG_TO），同一個寄件人同一輪併成一封；預設 1，0 = 不寄
+                   （以前叫滿就默默放著，寄件人以為對方在做；這正是「球掉了沒人知道」）
   ROUTES_STALE_HOURS  路由表檔案超過幾小時沒更新就算「可能過期」，/health 會標出來、看門狗也寄一封，預設 48；0 = 不查
                    （2026-12：最後一哩 12/03 停了沒人發現，轉送站堆到 434 封；伺服器的路由表停在 11/29，新開的串收不到信）
 
@@ -42,7 +45,7 @@
 還沒交出去的就從佇列拿掉。
 叫過的信（seen.json 記「標籤:信編號」和上次排進或送達的時間）還留在收件匣，就從最後一哩回報送達起隔 REPING_SECONDS 再叫一次，
 最多 MAX_PINGS 次（pings.json 記叫了幾次，第 2 次起 key 後面加 #2、#3；Codex 身分只起一次線）；叫滿還沒人處理就歸到
-「暫時還沒解決」（stalled.json），不再叫、不寫提醒；收件人處理掉（不在收件匣了）就從那裡拿掉。
+「暫時還沒解決」（stalled.json），不再叫、通知寄件人一次；收件人處理掉（不在收件匣了）就從那裡拿掉。
 Claude 串的信先等 GRACE_SECONDS（pending.json 記第一次看到的時間），寬限期內被收件串處理掉（不在收件匣了）就不排。
 
 HTTP（只給內網，不要對外開；路徑前面可以多一層反向代理的前綴，只看最後一段）
@@ -77,7 +80,7 @@ try:
 except ImportError:  # 本機沒裝也能跑
     httpx = None
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 MAX_WAIT = 50.0  # 長輪詢最多等幾秒
 TEXT_LIMIT = 4000  # 交出去的本文最多幾字
 SEEN_KEEP = 30 * 86400  # 排過的紀錄留幾秒
@@ -117,6 +120,8 @@ class Config:
         self.watchdog = float(env.get("WATCHDOG_SECONDS") or 900) if env.get("WATCHDOG_SECONDS") != "0" else 0.0
         self.watchdog_repeat = float(env.get("WATCHDOG_REPEAT_SECONDS") or 21600)
         self.watchdog_to = (env.get("WATCHDOG_TO") or "user").strip()
+        # 1.2.0：信叫滿還沒人接（歸到「暫時還沒解決」）時，通知寄件人「球掉了」；0 = 跟以前一樣默默放著
+        self.dropped_notify = env.get("DROPPED_NOTIFY", "1") != "0"
         self.routes_stale = float(env.get("ROUTES_STALE_HOURS") or 48) if env.get("ROUTES_STALE_HOURS") != "0" else 0.0
         # 0.6.0：名字這些字開頭的身分視為「無頭身分」（is_codex=True）：不等寬限期、只叫一次，交給金魚審查員
         self.headless = tuple(x.strip().lower() for x in (env.get("HEADLESS_PREFIXES") or "codex,gemini").split(",")
@@ -509,7 +514,9 @@ class Relay:
                     if done >= pings_max:
                         self.stalled[key] = {"label": label, "id": m["id"], "subject": (m.get("subject") or "")[:200],
                                              "from": who(m), "pings": done, "last_queued": self.seen[key],
-                                             "stalled_at": now, "created": str(m.get("created") or "")}
+                                             "stalled_at": now, "created": str(m.get("created") or ""),
+                                             "from_raw": m.get("from") or "", "from_session": m.get("from_session") or "",
+                                             "notified": False}
                         gave_up.append((m["id"], done))
                         continue
                     ping = done + 1
@@ -605,7 +612,9 @@ class Relay:
                 self.stalled[base] = {"label": it["label"], "id": it["id"], "subject": it.get("subject", ""),
                                       "from": it.get("from", ""), "pings": it.get("ping", 1),
                                       "attempts": it.get("attempts", 0), "last_queued": it.get("queued_at", now),
-                                      "stalled_at": now, "created": it.get("created", ""), "why": "交太多次沒送達"}
+                                      "stalled_at": now, "created": it.get("created", ""), "why": "交太多次沒送達",
+                                      "from_raw": it.get("from_raw", ""), "from_session": it.get("from_session", ""),
+                                      "notified": False}
                 gave_up.append(it)
             for it in items:
                 it["lease_until"] = now + self.cfg.lease
@@ -743,6 +752,61 @@ class Relay:
                 self._save_locked()
             sent.append(kind)
             log(f"看門狗寄出警報：{subject}")
+        return sent
+
+    # ---------- 球掉了通知（1.2.0） ----------
+    def dropped_target(self, v: dict) -> str:
+        """通知寄給誰：原寄件人（有串名就寄回那一串）；使用者寄的或看不出寄件人就寄 WATCHDOG_TO。"""
+        frm = str(v.get("from_raw") or "").strip()
+        if not frm or frm == "user":
+            return self.cfg.watchdog_to
+        sess = str(v.get("from_session") or "").strip()
+        return f"{frm}:{sess}" if sess and ":" not in frm else frm
+
+    def dropped_check(self, now: float | None = None) -> int:
+        """把剛歸到「暫時還沒解決」、還沒通知過的信，照寄件人分組各寄一封「球掉了」。回寄出幾封。
+        舊版留下來、沒有 notified 欄位的不寄（升級時不要一次灌爆）。寄失敗的下一輪再試；改寄 WATCHDOG_TO 也失敗就留著。
+        不用 reply_to 原信：轉送站的身分可能就是原收件人，回原信會被當成「已經回了」，球反而看起來接住了。"""
+        if not self.cfg.dropped_notify:
+            return 0
+        now = time.time() if now is None else now
+        with self.lock:
+            todo = {}
+            for k, v in self.stalled.items():
+                if v.get("notified") is False:
+                    todo.setdefault(self.dropped_target(v), []).append((k, dict(v)))
+        sent = 0
+        for target, rows in todo.items():
+            rows.sort(key=lambda r: float(r[1].get("stalled_at") or 0))
+            lines = []
+            for _, v in rows[:15]:
+                why = v.get("why") or f'叫了 {v.get("pings", 1)} 次'
+                lines.append(f'- 給 {v.get("label")}：「{str(v.get("subject") or "")[:40]}」（信 {str(v.get("id"))[:8]}，{why}）')
+            more = f"\n…另外還有 {len(rows) - 15} 封" if len(rows) > 15 else ""
+            body = ("你寄出的信，轉送站叫了收件串幾次都沒人接，已經停止再叫：\n" + "\n".join(lines) + more +
+                    "\n收件串可能關了、封存了或額度用完。你可以：改寄給別人（to=auto 讓伺服器挑）、"
+                    "用 message_send 的 due_hours＋escalate_to 讓它逾期自動往上升級、或用 message_close 放棄。"
+                    "\n這封由轉送站自動寄出，同一封信只通知一次。")
+            subject = f"球掉了：{len(rows)} 封信叫不醒收件串，已停止再叫"
+            ok = False
+            for to in dict.fromkeys([target, self.cfg.watchdog_to]):
+                try:
+                    rpc(self.cfg.url, self.cfg.alert_token(), "message_send",
+                        {"to": to, "subject": subject[:80], "body": body[:1000], "project": "relay",
+                         "session": "relay-dropped"})
+                    ok = True
+                    break
+                except Exception as e:
+                    log(f"球掉了通知寄不出去（給 {to}）：{err_text(e)}")
+            if not ok:
+                continue
+            with self.lock:
+                for k, _ in rows:
+                    if k in self.stalled:
+                        self.stalled[k]["notified"] = now
+                self._save_locked()
+            sent += 1
+            log(f"球掉了通知：{len(rows)} 封，寄給 {target}")
         return sent
 
     def health(self) -> dict:
@@ -903,6 +967,10 @@ def main() -> int:
             relay.watchdog_check()
         except Exception as e:  # 看門狗自己出事也不能拖垮轉送站
             log(f"看門狗出錯：{type(e).__name__}: {str(e)[:200]}")
+        try:
+            relay.dropped_check()
+        except Exception as e:
+            log(f"球掉了通知出錯：{type(e).__name__}: {str(e)[:200]}")
         relay.stop.wait(cfg.poll)
     relay.shutdown()  # 主迴圈已跳出，這時才喚醒長輪詢
     srv.shutdown()

@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 65 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 66 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -63,7 +63,9 @@ closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的�
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
-due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
+沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；寄給 user 或 all 的不套）；
+真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
 這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
 寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
 "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -108,6 +110,16 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 列出你寄出、有設 due_hours、已過期還有人沒回的留言（誰還欠、晚了幾小時、升級過沒）。
 everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
 對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。
+
+### `ball_list`
+
+參數：`holder`（str，預設 ''）、`project`（str，預設 ''）、`overdue_only`（bool，預設 False）、`days`（int，預設 BALL_DAYS）
+
+球帳本：全桌還沒接完的球（要動手或徵求意見、還有人沒用 reply_to 回的信）。每顆球寫：誰手上（holder）、
+誰丟的、主旨、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒。holder 只看某位（身分或身分:串名，前綴也行），
+project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
+不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
+球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
 
 ### `inbox`
 

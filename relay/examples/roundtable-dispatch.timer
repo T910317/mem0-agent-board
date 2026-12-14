@@ -1,0 +1,12 @@
+# 每 3 分鐘叫一次叫醒員。Persistent=true：關機期間錯過的，開機後補跑一次（重開機不用人去掛回）。
+# systemd 不會在上一次還沒跑完時再起一個；dispatch.py 自己也有鎖，cron 疊到也只會跑一個。
+[Unit]
+Description=Wake the roundtable dispatcher every 3 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=3min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

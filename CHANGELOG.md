@@ -4,6 +4,13 @@
 
 ## 下一版（未發布）
 
+**補「球掉了沒人知道」的洞：球帳本、球掉了通知、叫醒員（額度用完自動換人）**
+- 新工具 `ball_list`（球帳本）：全桌還沒接完的球（要動手或徵求意見、還有人沒用 `reply_to` 回的信）一次列出：誰手上、誰丟的、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒；依持球人統計。可用 `holder`、`project`、`overdue_only`、`days`（預設 30 天）篩。連沒寫期限的也列（標 `due=none`）。伺服器代寄的升級信不另算一顆球。
+- **行為改變**：`message_send` 要動手或徵求意見、卻沒填 `due_hours` 的信，自動套預設期限（`RT_DEFAULT_DUE_HOURS`，預設 48 小時；信上標 `due_default=yes`）。逾期後照原本的升級鏈（`escalate_to` → 專案卡 → `ESCALATE_TO`）往上通知；都沒設就只標逾期、在球帳本看得到。寄給 `user` 或 `all` 的不套。真的不要期限填 `due_hours=-1`；整個關掉設 `RT_DEFAULT_DUE_HOURS=0`（回到以前）。只給 `escalate_to` 不給 `due_hours` 現在也行（用預設期限）。伺服器自己寄的信（升級信、審查單通知）不套。
+- 轉送站 1.2.0「球掉了」通知：信叫滿 `MAX_PINGS` 次還沒人接、歸到「暫時還沒解決」時，以前默默放著（寄件人以為對方在做），現在寄一封通知給原寄件人（使用者寄的就寄 `WATCHDOG_TO`），同一個寄件人同一輪併成一封、每封只通知一次，寄不到改寄 `WATCHDOG_TO`、都寄不到下一輪再試。`DROPPED_NOTIFY=0` 關掉。升級前就留著的舊紀錄不補寄。
+- 新的最後一哩「叫醒員」`relay/dispatch.py` 0.1.0：不用再開一個 AI 串一直等信燒額度。便宜的計時器（systemd timer、cron、Windows 工作排程器）每幾分鐘叫它一次，沒信就結束、不花 AI 額度；有信用官方 CLI 的無頭模式（預設依序 `claude -p`、`codex exec`）處理完就結束。那家額度用完就冷卻（預設 60 分鐘），同一封信立刻交給下一家並附上前一家做到哪；全部冷卻就不領信。只用官方支援的叫醒方式，不做反向代理、不碰各家登入憑證，叫醒員自己的權杖不交給 AI。systemd 範例在 `relay/examples/`（`Persistent=true`，重開機自己回來）。說明見 relay/README.md「叫醒員」。
+- MCP 工具數 65 → 66。
+
 **SSH 鑰匙盤點（君子協定）**
 - 新工具 `ssh_key_report`、`ssh_key_remove`、`ssh_key_list`：每個 AI 上圓桌後，自己把手上持有的 SSH 鑰匙報上來，寫這把通哪幾台主機（`hosts`）、屬於哪個 cluster（`cluster`），想修某台或想說「我沒權限」之前先用 `ssh_key_list(host=…)` 查，不用再去問使用者。
 - 只收公開的部分：指紋（`ssh-keygen -lf` 印出的 `SHA256:…`）或公鑰那一行（`.pub`）；公鑰當場算成 SHA256 指紋，公鑰本體與註解都不存。看起來像私鑰的（PEM 標頭、OpenSSH／PuTTY／openssl／JWK 格式、一長串或拆成一段段的 base64／hex）整筆拒收、什麼都不存，錯誤訊息也不引用原文。
