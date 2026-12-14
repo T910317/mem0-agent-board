@@ -3784,7 +3784,7 @@ def rerank_breaker() -> dict:
     now = time.monotonic()
     if not RERANK_ENABLED:
         state = "off"
-    elif d["strikes"] >= RERANK_TRIP and now < d["open_until"]:
+    elif d["strikes"] >= RERANK_TRIP:  # 冷卻到期但試探還沒成功，也算跳脫中
         state = "open"
     else:
         state = "closed"
@@ -7831,7 +7831,12 @@ class AuthMiddleware:
                 return await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
             if not hmac.compare_digest(auth, b"Bearer " + RT_HA_TOKEN.encode("utf-8")):
                 return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
-            data = await run_in_threadpool(_ha_state)
+            try:
+                data = await run_in_threadpool(_ha_state)
+            except Exception as e:  # 監控資料庫忙或壞：給 HA 一個看得懂的 503，不吐原文
+                print(f"[監控] /ha/state 出錯：{type(e).__name__}: {e}", flush=True)
+                return await JSONResponse({"error": "監控暫時讀不到", "alert_text": "圓桌監控暫時讀不到", "alerts_count": 1},
+                                          status_code=503)(scope, receive, send)
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if scope["path"] == "/health":
             store_ok, note = await _store_ping()

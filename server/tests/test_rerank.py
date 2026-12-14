@@ -396,6 +396,7 @@ check("保險絲：跳脫中不洗 log", log == "")
 CLOCK.now += 59
 check("保險絲：冷卻 59 秒時還在跳脫", NEW._rk_allow() is False)
 CLOCK.now += 2
+check("保險絲：冷卻到期但還沒試探成功，狀態仍是 open（警報不會提早消失）", NEW.rerank_breaker()["state"] == "open")
 check("保險絲：冷卻到期放第一個人去試探", NEW._rk_allow() is True)
 check("保險絲：試探還沒回來，第二個人照樣跳過", NEW._rk_allow() is False)
 NEW._rk["probe_until"] = 0.0  # 收掉上面手動放出去的試探

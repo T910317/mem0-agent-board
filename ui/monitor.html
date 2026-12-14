@@ -468,15 +468,15 @@ function renderAlerts(){const al=(data&&data.alerts)||[],box=$('alList'),w=$('al
 w.textContent=al.length?(crit?crit+' 個紅色、':'')+'共 '+al.length+' 則':'沒有警報';
 box.innerHTML=al.length?'<ul>'+al.map(a=>'<li class="'+(a.level==='crit'?'crit':'warn')+'">'+esc(a.text)+'</li>').join('')+'</ul>':'<p class="alNone">一切正常（＾▽＾）</p>';
 const rk=data&&data.rerank;if(rk&&rk.state!=='off'&&rk.trips)box.insertAdjacentHTML('beforeend','<p class="alNone">重排序保險絲：這次開機後跳脫 '+N(rk.trips)+' 次，略過 '+N(rk.skipped)+' 次搜尋的重排序'+(rk.state==='open'?'（現在跳脫中）':'')+'。</p>')}
-let mOff=0;const mKey=o=>{const d=new Date(Date.now()+(window.RT_TZMS||0));d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+o);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)};// 月份照伺服器時區算，跟月報同一個月
+let mOff=0,mReq=0,mShown='';const mKey=o=>{const d=new Date(Date.now()+(window.RT_TZMS||0));d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+o);return d.getUTCFullYear()+'-'+pad(d.getUTCMonth()+1)};// 月份照伺服器時區算，跟月報同一個月
 const dlt=(a,b,lowGood)=>{if(a==null||b==null||!b)return '';const p=(a-b)/b*100;if(Math.abs(p)<1)return ' <small>（跟上月差不多）</small>';const bad=lowGood?p>0:p<0;return ' <small class="'+(bad?'up':'dn')+'">（比上月'+(p>0?'多':'少')+Math.abs(Math.round(p))+'%）</small>'};
-async function loadMonth(){const k=mKey(mOff);$('mName').textContent=k;$('mNext').disabled=mOff>=0;const box=$('mBody');box.innerHTML='<p>讀取中…</p>';
+async function loadMonth(){const k=mKey(mOff),id=++mReq;mShown=mKey(0);$('mName').textContent=k;$('mNext').disabled=mOff>=0;const box=$('mBody');box.innerHTML='<p>讀取中…</p>';
 try{const r=await fetch('/board/api/monitor/monthly?month='+k,{cache:'no-store',headers:{Accept:'application/json'}});const j=await r.json().catch(()=>({error:'HTTP '+r.status}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
-if(k!==mKey(mOff))return;
+if(id!==mReq)return;
 if(!j.days_with_data){box.innerHTML='<p>這個月還沒有每日彙總（每天的資料隔天才併進來）。</p>';return}
-const p=j.prev||{},row=(h,v)=>'<tr><th>'+h+'</th><td>'+v+'</td></tr>',ev=j.eval,nd=(j.nodes||[]).filter(n=>n.uptime!=null&&n.uptime<0.999),c=j.calls||{},sm=j.search_ms||{},er=j.errors||{},wr=j.writes||{},em=j.emb||{};
+const p=j.prev||{},pd=(v,n)=>v==null||!n?null:v/n,row=(h,v)=>'<tr><th>'+h+'</th><td>'+v+'</td></tr>',ev=j.eval,nd=(j.nodes||[]).filter(n=>n.uptime!=null&&n.uptime<0.999),c=j.calls||{},sm=j.search_ms||{},er=j.errors||{},wr=j.writes||{},em=j.emb||{};
 box.innerHTML='<table>'+row('有資料的天數',j.days_with_data+' / '+j.days_in_month+' 天')
-+row('人用次數',N(c.human)+dlt(c.human,p.calls&&p.calls.human,false)+'<br><small>自動查詢 '+N(c.poll)+'</small>')
++row('人用次數',N(c.human)+dlt(pd(c.human,j.days_with_data),pd(p.calls&&p.calls.human,p.days_with_data),false)+'<br><small>自動查詢 '+N(c.poll)+'</small>')
 +row('搜尋通常要多久',MS(sm.p50)+dlt(sm.p50,p.search_ms&&p.search_ms.p50,true)+'<br><small>最慢 5%：'+MS(sm.p95)+'</small>')
 +row('最慢的一天',j.slowest_day?esc(j.slowest_day.day)+'（搜尋中位數 '+MS(j.slowest_day.search_p50)+'）':'—')
 +row('最忙的一天',j.busiest_day?esc(j.busiest_day.day)+'（'+N(j.busiest_day.calls)+' 次）':'—')
@@ -485,13 +485,15 @@ box.innerHTML='<table>'+row('有資料的天數',j.days_with_data+' / '+j.days_i
 +row('向量服務','通常 '+MS(em.p50_ms)+'，主節點接住 '+PCT(em.primary_share))
 +row('每晚考題',ev?'考了 '+ev.n+' 晚，第 1 名平均 '+PCT(ev.hit1_avg)+'（最差 '+PCT(ev.hit1_min)+'）'+dlt(ev.hit1_avg,p.eval&&p.eval.hit1_avg,false):'—')
 +row('沒有全勤的節點',nd.length?nd.map(n=>esc(n.label)+' '+PCT(n.uptime)).join('<br>'):'全部 99.9% 以上在線')+'</table><p>中位數是每天加權平均的近似值；今天的資料明天才算進來。</p>'}
-catch(e){if(k===mKey(mOff))box.innerHTML='<p>月報讀不到：'+esc(e.message)+'</p>'}}
+catch(e){if(id===mReq)box.innerHTML='<p>月報讀不到：'+esc(e.message)+'</p>'}}
+// 分頁開著跨月：每次資料更新時發現月份變了就重讀
+window.addEventListener('rt:month-check',()=>{if(mOff===0&&mShown&&mKey(0)!==mShown)loadMonth()});
 $('mPrev').addEventListener('click',()=>{mOff--;loadMonth()});$('mNext').addEventListener('click',()=>{if(mOff<0){mOff++;loadMonth()}});setTimeout(loadMonth,1200);
 async function load(fresh=false){const r0=range;clearTimeout(timer);busy=true;$('rfBtn').classList.add('busy');$('rfBtn').setAttribute('aria-busy','true');
 try{const r=await fetch(API+'?range='+r0,{cache:'no-store',headers:{Accept:'application/json',...(fresh===true?{'X-RT-Fresh':'1'}:{})}});
 const txt=await r.text().catch(()=>'');let j;try{j=JSON.parse(txt)}catch(e){j={error:'讀不到資料（'+r.status+'）'}}if(!r.ok)throw new Error(j.error||('讀不到資料（'+r.status+'）'));
 // 2.22.2 回來的資料跟上次畫的一模一樣（每 5 分鐘才有新點，60 秒輪詢多半沒變）就不整頁重畫，只更新時間
-if(r0!==range)return;const key=JSON.stringify(Object.assign({},j,{rerank:null,alerts:null})),same=!!data&&key===lastTxt&&drawn===r0;data=j;lastTxt=key;loadPower(fresh===true);loadedAt=Date.now();failed=false;$('err').hidden=true;if(r0==='7d'){wk=j;wkAt=loadedAt}if(!same)render();renderAlerts();
+if(r0!==range)return;const key=JSON.stringify(Object.assign({},j,{rerank:null,alerts:null})),same=!!data&&key===lastTxt&&drawn===r0;data=j;lastTxt=key;loadPower(fresh===true);loadedAt=Date.now();failed=false;$('err').hidden=true;if(r0==='7d'){wk=j;wkAt=loadedAt}if(!same)render();renderAlerts();window.dispatchEvent(new Event('rt:month-check'));
 const b=$('rfTime');b.textContent=fmtTime(new Date(loadedAt));b.title=new Date(loadedAt).toLocaleString('zh-TW',{hour12:true});b.classList.add('flash');setTimeout(()=>b.classList.remove('flash'),120);
 $('refresh').classList.remove('fail');$('rfMsg').textContent='';loadWeek()}
 catch(e){failed=true;$('refresh').classList.add('fail');

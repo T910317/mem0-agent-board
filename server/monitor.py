@@ -1499,7 +1499,14 @@ def _month_core(c, a: float, b: float, key: str) -> dict:
         return {"month": key, "days_with_data": 0, "days_in_month": round((b - a) / 86400)}
     rows = c.execute("SELECT day, data FROM agg_1d WHERE day >= ? AND day < ? ORDER BY day",
                      (key + "-01", key + "-32")).fetchall()
-    days = [(d, json.loads(x)) for d, x in rows]
+    days = []
+    for d, x in rows:  # 格式不對的舊日子跳過，不讓整個月報壞掉
+        try:
+            blob = json.loads(x)
+            blob["calls"]["human"], blob["search_ms"], blob["tool_ms"], blob["emb"]["primary"], blob["errors"]
+        except (TypeError, KeyError, ValueError):
+            continue
+        days.append((d, blob))
     out = {"month": key, "days_with_data": len(days), "days_in_month": round((b - a) / 86400)}
     if not days:
         return out

@@ -155,3 +155,22 @@ def test_board_monthly_db_error_is_503(monkeypatch):
     monkeypatch.setattr(server, "_mon_monthly", boom)
     r = TestClient(server.app).get("/board/api/monitor/monthly", auth=AUTH)
     assert r.status_code == 503 and "secret" not in r.text
+
+
+def test_monthly_skips_malformed_day(tmp_path):
+    col = monitor.Collector(db_path=str(tmp_path / "m.db"), now=lambda: NOW)
+    c = col.db()
+    c.execute("INSERT INTO agg_1d (day, ts, data) VALUES ('2026-12-01', 0, ?)", (json.dumps(_blob(5, 100)),))
+    c.execute("INSERT INTO agg_1d (day, ts, data) VALUES ('2026-12-02', 0, '{\"calls\": {}}')")
+    c.commit()
+    assert monitor.monthly("", col)["days_with_data"] == 1
+
+
+def test_ha_state_db_error_is_503(monkeypatch):
+    monkeypatch.setattr(server, "RT_HA_TOKEN", "ha-secret-token")
+
+    def boom():
+        raise RuntimeError("database is locked /secret")
+    monkeypatch.setattr(server, "_ha_state", boom)
+    r = TestClient(server.app).get("/ha/state", headers={"Authorization": "Bearer ha-secret-token"})
+    assert r.status_code == 503 and "secret" not in r.text and r.json()["alerts_count"] == 1
