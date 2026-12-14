@@ -4,7 +4,7 @@
 把該叫醒的信排進佇列；最後一哩（收信那台電腦的 wake/inbox_wait.py --relay）長輪詢 /wait 拿走一批，
 去叫醒對應的 Claude 串或起一條 Codex。轉送站自己不 ack 圓桌的信、不回信、不做事。
 唯一例外（1.2.0）：要求查收（receipt）的信，最後一哩回報送達後，轉送站用收件人的身分替那一串蓋「已投遞」章
-（message_ack(delivered=true)）。投遞章不算已讀，收件匣照樣列出，收件串自己讀完還是要簽收。
+（message_mark_delivered）。投遞章不算已讀，收件匣照樣列出，收件串自己讀完還是要簽收。
 
 只用標準函式庫；裝了 httpx（容器裡有）就用 httpx 連圓桌，沒裝就用 urllib。
 
@@ -63,6 +63,7 @@ import datetime as dt
 import hmac
 import json
 import os
+import queue
 import re
 import signal
 import sys
@@ -75,6 +76,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_BODY = 1 << 20  # POST 內容上限 1MB
+STAMP_QUEUE_MAX = 1000  # 等著蓋「已投遞」章的信最多排幾封（圓桌卡住時不無限堆積）
 
 try:
     import httpx
@@ -277,8 +279,8 @@ def targets(cfg: Config, skip_routes: bool = False) -> list[dict]:
 RECEIPT_REASON = "要求查收，讀完要簽收"
 
 
-def reason_of(m: dict) -> str:
-    """值得叫醒就回原因（白話），不值得回空字串。"""
+def reason_of(m: dict, receipt: bool = True) -> str:
+    """值得叫醒就回原因（白話），不值得回空字串。receipt=False 不算「要求查收」（看有沒有查收以外的原因）。"""
     closed = m.get("closed") or {}
     rs = []
     if isinstance(closed, dict) and closed.get("kind") == "recall":
@@ -287,10 +289,10 @@ def reason_of(m: dict) -> str:
         rs.append("徵求意見，要回覆")
     if m.get("needs_action"):
         rs.append("要動手")
-    if m.get("receipt_requested"):
-        rs.append(RECEIPT_REASON)
     if m.get("from") == "user" and not rs:
         rs.append("使用者寄的")
+    if receipt and m.get("receipt_requested"):
+        rs.append(RECEIPT_REASON)
     return "、".join(rs)
 
 
@@ -508,7 +510,7 @@ class Relay:
             for m in msgs:
                 key = f'{label}:{m["id"]}'
                 reason = reason_of(m)
-                if not reason or (t["is_codex"] and reason == RECEIPT_REASON):
+                if not reason or (t["is_codex"] and not reason_of(m, receipt=False)):
                     # 不記 seen：之後變成要動手（例如被撤回）還排得到。
                     # 無頭身分（金魚審查員）只要求查收、沒要動手的信不叫：起一條線只為了讀一封信不划算，也不該被當成送審
                     continue
@@ -601,7 +603,7 @@ class Relay:
 
     @staticmethod
     def _public(it: dict) -> dict:
-        out = {k: v for k, v in it.items() if k != "lease_until"}
+        out = {k: v for k, v in it.items() if k not in ("lease_until", "inbox_session")}  # inbox_session 只給轉送站蓋章用
         out["queued_at"] = now_str(it["queued_at"])
         return out
 
@@ -689,9 +691,28 @@ class Relay:
         if removed:
             log(f"最後一哩回報送達 {removed} 封")
         stamp = [it for it in done if it.get("receipt")] if self.cfg.stamp else []
-        if stamp:  # 連圓桌可能慢，不要卡住最後一哩的 /ack 回應
-            threading.Thread(target=self.stamp_delivered, args=(stamp,), daemon=True).start()
+        if stamp:  # 連圓桌可能慢，不要卡住最後一哩的 /ack 回應：丟給一條固定的蓋章執行緒
+            self._stamp_start()
+            for it in stamp:
+                try:
+                    self.stamp_q.put_nowait(it)
+                except queue.Full:
+                    log(f'{it["label"]}：信 {it["id"][:8]} 蓋章排隊已滿，這封不蓋「已投遞」章')
         return removed
+
+    def _stamp_start(self) -> None:
+        with self.lock:
+            if getattr(self, "stamp_q", None) is None:
+                self.stamp_q = queue.Queue(maxsize=STAMP_QUEUE_MAX)
+                threading.Thread(target=self._stamp_loop, daemon=True).start()
+
+    def _stamp_loop(self) -> None:
+        while True:
+            it = self.stamp_q.get()
+            try:
+                self.stamp_delivered([it])
+            finally:
+                self.stamp_q.task_done()
 
     def stamp_delivered(self, items: list) -> int:
         """1.2.0：要求查收的信送達了，用收件人的身分替那一串蓋「已投遞」章（不算已讀）。蓋不上只記日誌，不重試、不影響佇列。"""
@@ -701,10 +722,13 @@ class Relay:
                 tok, session = self.cfg.token, it["inbox_session"]
             else:  # 另外給權杖的身分：整個收件匣；信指定某一串（codex-xxx:<串號>）就蓋在那一串
                 tok, session = self.cfg.extra.get(it["label"], ""), it.get("session") or ""
-            if not tok or it.get("bounce"):
+            if it.get("bounce"):
                 continue  # 退信的沒交到任何一串，不蓋
+            if not tok:
+                log(f'{it["label"]}：信 {it["id"][:8]} 找不到這個身分的權杖，不蓋「已投遞」章')
+                continue
             try:
-                rpc(self.cfg.url, tok, "message_ack", {"message_id": it["id"], "session": session, "delivered": True})
+                rpc(self.cfg.url, tok, "message_mark_delivered", {"message_id": it["id"], "session": session})
                 n += 1
             except Exception as e:
                 log(f'{it["label"]}：信 {it["id"][:8]} 蓋「已投遞」章失敗：{err_text(e)}')

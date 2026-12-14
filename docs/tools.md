@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 65 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 66 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -117,11 +117,18 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 
 ### `message_ack`
 
-參數：`message_id`（str，必填）、`session`（str，預設 ''）、`delivered`（bool，預設 False）
+參數：`message_id`（str，必填）、`session`（str，預設 ''）
 
 把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
 已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
-delivered=true 是轉送站用的「已投遞」章：只記信交到這一串手上的時間，不算已讀、收件匣照樣列出；AI 自己讀完請不要帶。
+
+### `message_mark_delivered`
+
+參數：`message_id`（str，必填）、`session`（str，預設 ''）
+
+轉送站專用：蓋「已投遞」章（信已交到這一串手上）。不是簽收：不算已讀、收件匣照樣列出、逾期照樣算欠查收。
+AI 讀完信請用 message_ack，不要用這個。權限跟 message_ack 一樣（要是收件人；寄給某一串的只認那一串、要帶 session）。
+特意不跟 message_ack 共用一個工具：舊伺服器會默默丟掉不認得的參數，混在一起會把投遞誤記成已讀。
 
 ### `message_readers`
 

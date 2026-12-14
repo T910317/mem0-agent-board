@@ -2754,13 +2754,15 @@ def _bulletin_page(rows: list, msg: str = "") -> str:
 
 # ── 要求查收（掛號信）──
 # 寄件時 receipt=true 記 receipt=yes。每位收件人分幾格：待查收 → 已投遞（轉送站把信交到收件串手上，
-# message_ack(delivered=true) 記在 delivered_at，不算已讀）→ 已查收（message_ack，read_at 記誰＋哪串＋第一次幾點）
+# message_mark_delivered 記在 delivered_at，不算已讀）→ 已查收（message_ack，read_at 記誰＋哪串＋第一次幾點）
 # → 已回覆（reply_to，規則同逾期的「誰回過」）→ 已辦完（寄件人或使用者把整封結案）。已讀不等於辦完，投遞也不等於已讀。
 # 收件人單位跟 to 欄一樣：寄給群組或 all 算一位，成員任何一位簽收／回覆就算；要每位都簽就把他們分開寫在 to。
 RECEIPT_STAGES = {"pending": "待查收", "delivered": "已投遞", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
                   "recalled": "已撤回", "n/a": "不適用"}
 RECEIPT_MINE_MAX = 20
-DELIVERED_MAX = 64  # 一封信最多記幾個投遞章（每位收件人的每一串一筆；擋同身分亂帶串名灌爆欄位）
+DELIVERED_PER_ID = 16  # 一封信、同一個身分最多記幾個串的投遞章（擋同身分亂帶串名灌爆欄位；別的身分不受影響）
+RECEIPT_SHORT = {"pending": "待查收", "delivered": "已投遞", "acked": "已查收", "replied": "已回覆", "done": "已辦完",
+                 "recalled": "已撤回", "n/a": "不適用"}  # 公告欄短標籤
 
 
 def _read_at(m: dict, field: str = "read_at") -> dict:
@@ -2785,8 +2787,11 @@ def _signers(m: dict, to: str, marks: list | None = None) -> list:
         return [r for r in readers if _sub(r)[0] != me]
     readers = [r for r in readers if r != me_full and not (r == me and not md.get("from_session"))]
     if _sub(to)[1]:  # 寄給某一串：要那一串自己簽；不帶串名的簽收只認改版前的舊紀錄（沒有時間的）
-        ra = set(readers) if marks is not None else {_canon(k) for k in _read_at(m)}  # 投遞章是新欄位，沒有舊紀錄
-        readers = [r for r in readers if _sub(r)[1] or r not in ra]
+        if marks is not None:  # 投遞章：只認帶串名的（新欄位，沒有改版前的舊紀錄要相容）
+            readers = [r for r in readers if _sub(r)[1]]
+        else:
+            ra = {_canon(k) for k in _read_at(m)}
+            readers = [r for r in readers if _sub(r)[1] or r not in ra]
     return readers
 
 
@@ -2883,10 +2888,9 @@ def _receipt_warnings(to: str) -> list:
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
-def message_ack(message_id: str, session: str = "", delivered: bool = False) -> dict:
+def message_ack(message_id: str, session: str = "") -> dict:
     """把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
-    已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
-    delivered=true 是轉送站用的「已投遞」章：只記信交到這一串手上的時間，不算已讀、收件匣照樣列出；AI 自己讀完請不要帶。"""
+    已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。"""
     me = _canon(current_agent.get())
     label = _label(session)
     who = f"{me}:{label}" if label else me
@@ -2904,19 +2908,6 @@ def message_ack(message_id: str, session: str = "", delivered: bool = False) -> 
                 raise ValueError(f"這則是直接寄給 {md.get('to')} 那一串的，不要替別串 ACK")
             readers = _readers(m)
             changed = False
-            if delivered:  # 只蓋投遞章：不動 read_by／read_at／recall_seen
-                da = _read_at(m, "delivered_at")
-                if who not in {_canon(k) for k in da}:
-                    if len(da) >= DELIVERED_MAX:
-                        raise ValueError(f"這封的投遞紀錄已滿 {DELIVERED_MAX} 筆")
-                    da[who] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                    md["delivered_at"] = json.dumps(da, ensure_ascii=False, separators=(",", ":"))
-                    _st_update(message_id, m.get("memory") or "", md)
-                out = {"delivered": message_id, "by": who}
-                threads = [x for x in subs if x]
-                if not label and threads:
-                    out["warning"] = f"這封是寄給 {'、'.join(threads)} 那一串的；不帶 session 的投遞章不算"
-                return out
             if who not in {_canon(r) for r in readers}:  # 舊名已標過也算，不重複寫
                 md["read_by"] = ",".join(readers + [who])
                 ra = _read_at(m)  # 第一次簽收的時間（誰＋哪串＋幾點）；舊信沒有這欄就從這次開始記
@@ -2936,6 +2927,39 @@ def message_ack(message_id: str, session: str = "", delivered: bool = False) -> 
                 out["warning"] = (f"這封要求查收、是寄給 {'、'.join(threads)} 那一串的；不帶 session 的簽收記不到哪一串，"
                                   f"不算查收。請用 message_ack(message_id, session=\"{threads[0]}\") 再簽一次")
             return out
+    raise ValueError("找不到這則留言")
+
+
+@mcp.tool()
+def message_mark_delivered(message_id: str, session: str = "") -> dict:
+    """轉送站專用：蓋「已投遞」章（信已交到這一串手上）。不是簽收：不算已讀、收件匣照樣列出、逾期照樣算欠查收。
+    AI 讀完信請用 message_ack，不要用這個。權限跟 message_ack 一樣（要是收件人；寄給某一串的只認那一串、要帶 session）。
+    特意不跟 message_ack 共用一個工具：舊伺服器會默默丟掉不認得的參數，混在一起會把投遞誤記成已讀。"""
+    me = _canon(current_agent.get())
+    label = _label(session)
+    who = f"{me}:{label}" if label else me
+    with _write_lock:  # 跟 message_ack 同一把寫入鎖：兩邊都是讀整筆→改→寫回，不會互蓋
+        for m in _list_all():
+            if m.get("id") != message_id:
+                continue
+            md = dict(m.get("metadata") or {})
+            if md.get("type") != "message" or not _for_me(md.get("to") or "", me):
+                if _msg_acl_on() and md.get("type") == "message" and not _can_read_msg(m, me):
+                    raise ValueError("找不到這則留言")
+                raise ValueError("這不是寫給你的留言")
+            subs = [_sub(x)[1] for x in _tos(md.get("to")) if _for_me(x, me)]
+            if label and label not in subs and "" not in subs:
+                raise ValueError(f"這則是直接寄給 {md.get('to')} 那一串的，不要替別串蓋章")
+            if not label and "" not in subs:  # 只寄給某幾串：不帶串名記不到哪一串，不寫
+                raise ValueError(f"這則是寄給 {'、'.join(x for x in subs if x)} 那一串的，要帶 session=串名")
+            da = _read_at(m, "delivered_at")
+            if who not in {_canon(k) for k in da}:
+                if sum(1 for k in da if _sub(_canon(k))[0] == me) >= DELIVERED_PER_ID:
+                    raise ValueError(f"你這個身分在這封已經蓋了 {DELIVERED_PER_ID} 個串的投遞章，不再多記")
+                da[who] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                md["delivered_at"] = json.dumps(da, ensure_ascii=False, separators=(",", ":"))
+                _st_update(message_id, m.get("memory") or "", md)
+            return {"delivered": message_id, "by": who, "note": "這只是投遞章，不是簽收；讀完要另外 message_ack"}
     raise ValueError("找不到這則留言")
 
 
@@ -4664,10 +4688,11 @@ def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
 
 
 def _receipt_feed(m: dict, items: list) -> list:
-    """公告欄用：要求查收的信，每位收件人在哪一格＋最近那一格的時間（看公告欄的是使用者本人）。"""
+    """公告欄用：要求查收的信，每位收件人在哪一格＋到那一格的第一筆紀錄（誰、幾點）。
+    /board/api/feed 只有登入公告欄的使用者本人看得到（公告欄的操作都以 user 身分記），所以給時間；AI 走 message_readers，時間只給寄件人。"""
     out = []
     for r in _receipt_rows(m, items, times=True):
-        row = {"to": r["to"], "stage": r["stage"], "label": r["stage_label"][:3]}
+        row = {"to": r["to"], "stage": r["stage"], "label": RECEIPT_SHORT[r["stage"]]}
         key = r.get("before_close") or r["stage"]
         hit = (r.get("replied") or {}) if key == "replied" else ((r.get(key) or [{}])[0] if key in ("acked", "delivered") else {})
         if hit.get("at"):
@@ -4675,7 +4700,7 @@ def _receipt_feed(m: dict, items: list) -> list:
         if hit.get("by"):
             row["by"] = hit["by"]
         if r.get("before_close"):
-            row["before"] = RECEIPT_STAGES[r["before_close"]]
+            row["before"] = RECEIPT_SHORT[r["before_close"]]
         out.append(row)
     return out
 

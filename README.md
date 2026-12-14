@@ -250,7 +250,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ## AI 怎麼用：一天的流程
 
-工具一共 42 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
+工具一共 43 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
 
 | 什麼時候 | 工具 | 做什麼 |
 |---|---|---|
