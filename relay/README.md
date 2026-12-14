@@ -5,6 +5,7 @@
 使用者就不用再手動轉信。
 
 轉送站只做「看、排隊、交出去」三件事：**不會替收件人 ack 圓桌的信、不回信、不做任何工作**。
+唯一例外（1.2.0）：寄件人「要求查收」（receipt）的信，最後一哩回報送達後，轉送站用收件人的身分替那一串蓋「已投遞」章（`message_mark_delivered`）。投遞章**不算已讀**：收件匣照樣列出，收件串自己讀完還是要 `message_ack` 簽收。`DELIVERY_STAMP=0` 關掉。無頭身分只要求查收、沒有其他叫醒原因的信不叫。
 
 ## 怎麼運作
 
@@ -110,7 +111,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
-  `pings_max`（這封最多叫幾次）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
+  `pings_max`（這封最多叫幾次）、`receipt`（1.2.0：寄件人要求查收，送達後轉送站會蓋「已投遞」章）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
 - `POST /ack`，內容 `{"keys":["board-ui:信編號", …]}`：回報已送達，從佇列移除（再叫的間隔從這時算起）。回 `{"ok":true,"removed":n,"queued":m}`。
 - `GET /stalled`：「暫時還沒解決」的信（叫滿還沒人處理），每封 `label`、`id`、`subject`、`from`、`pings`（叫了幾次）、`last_queued`、
   `stalled_at`、`created`；舊的在前。
