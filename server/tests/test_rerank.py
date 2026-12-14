@@ -164,6 +164,8 @@ def reset(enabled=True, mode="ok", advance_clock=True):
     FAKE.calls.clear(); FAKE.mode = mode; FAKE.scores = {}
     NEW.RERANK_ENABLED = enabled
     NEW.RERANK_TOPN = 20
+    NEW.RERANK_SLOW_MS = 2500.0
+    NEW._rk.update(strikes=0, open_until=0.0, probe_until=0.0)  # 每個案例從保險絲沒跳的狀態開始
 
 
 def ids(res):
@@ -373,6 +375,64 @@ check("開關關掉：完全不開連線池", POOL.calls == [])
 check("開關關掉：維持混合排序", ids(r) == BASE)
 check("開關關掉：分數由高到低", [x["score"] for x in r] == sorted((x["score"] for x in r), reverse=True))
 check("開關關掉：沒有 log", log == "")
+
+# 5. 保險絲（2026-12-14）：連續 3 次失敗就跳脫，冷卻內直接用混合排序、完全不打；冷卻到期放一次試探
+check("保險絲預設：3 次跳、冷卻 60 秒、慢於 2500 ms 算一次警告",
+      NEW.RERANK_TRIP == 3 and NEW.RERANK_COOLDOWN == 60.0 and NEW.RERANK_SLOW_MS == 2500.0)
+reset(mode="timeout")
+setup_30()
+trips0 = NEW._rk["trips"]
+logs = [search("筆記")[1] for _ in range(3)]
+check("保險絲：連續 3 次逾時都有真的打過去", len(FAKE.calls) == 3)
+check("保險絲：第 3 次失敗時才跳脫、只記一行",
+      "保險絲跳脫" in logs[2] and "保險絲跳脫" not in logs[0] + logs[1] and NEW._rk["trips"] == trips0 + 1)
+check("保險絲：跳脫後狀態是 open", NEW.rerank_breaker()["state"] == "open")
+FAKE.calls.clear(); POOL.calls.clear()
+r, log = search("筆記")
+check("保險絲：跳脫中不打排序服務、不開連線池", FAKE.calls == [] and POOL.calls == [])
+check("保險絲：跳脫中照樣回混合排序", ids(r) == BASE)
+check("保險絲：跳脫中不洗 log", log == "")
+# 用假時鐘真的走過冷卻：59 秒還在跳脫，61 秒到期
+CLOCK.now += 59
+check("保險絲：冷卻 59 秒時還在跳脫", NEW._rk_allow() is False)
+CLOCK.now += 2
+check("保險絲：冷卻到期但還沒試探成功，狀態仍是 open（警報不會提早消失）", NEW.rerank_breaker()["state"] == "open")
+check("保險絲：冷卻到期放第一個人去試探", NEW._rk_allow() is True)
+check("保險絲：試探還沒回來，第二個人照樣跳過", NEW._rk_allow() is False)
+NEW._rk["probe_until"] = 0.0  # 收掉上面手動放出去的試探
+# 冷卻到期：放一次試探；試探成功就恢復
+FAKE.mode = "ok"
+r, log = search("筆記")
+check("保險絲：冷卻到期放一次試探", len(FAKE.calls) == 1)
+check("保險絲：試探成功就恢復（closed、警告歸零）", NEW.rerank_breaker()["state"] == "closed" and NEW._rk["strikes"] == 0)
+check("保險絲：恢復後照重排序結果", ids(r)[:2] == ["n05", "n12"])
+# 試探又失敗：馬上再跳、不必再等 3 次
+FAKE.mode = "conn"
+for _ in range(3):
+    search("筆記")
+CLOCK.now += 61
+FAKE.calls.clear()
+search("筆記")
+check("保險絲：試探失敗只打 1 次就回到 open", len(FAKE.calls) == 1 and NEW.rerank_breaker()["state"] == "open")
+FAKE.calls.clear()
+search("筆記")
+check("保險絲：試探失敗後的下一次搜尋不打", FAKE.calls == [])
+# 成功但太慢：結果照用，但累積 3 次也會跳脫
+reset(mode="ok")
+setup_30()
+NEW.RERANK_SLOW_MS = 0.0001
+outs = [search("筆記")[0] for _ in range(3)]
+check("保險絲：慢但成功的結果照用", all(ids(o)[:2] == ["n05", "n12"] for o in outs))
+check("保險絲：連續 3 次太慢也跳脫", NEW.rerank_breaker()["state"] == "open" and NEW._rk["last_code"] == "SLOW")
+# 失敗中間夾一次正常：警告歸零，不會跳
+reset(mode="timeout")
+setup_30()
+search("筆記"); search("筆記")
+FAKE.mode = "ok"; search("筆記")
+FAKE.mode = "timeout"; search("筆記"); search("筆記")
+check("保險絲：不連續的失敗不跳脫", NEW.rerank_breaker()["state"] == "closed" and NEW._rk["strikes"] == 2)
+reset(enabled=False)
+check("保險絲：沒開重排序時狀態是 off", NEW.rerank_breaker()["state"] == "off")
 
 print("\n全部通過" if not fails else "\n有 %d 項失敗：%s" % (len(fails), "、".join(fails)))
 sys.exit(1 if fails else 0)
