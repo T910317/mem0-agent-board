@@ -9,6 +9,6 @@ COPY experience-notes.js ./
 ARG RT_COMMIT=unknown
 COPY project_refs.py ./
 ENV PYTHONUNBUFFERED=1 RT_COMMIT=$RT_COMMIT
-COPY secret_rules.py ./
+COPY secret_rules.py write_log.py ./
 EXPOSE 8890
 CMD ["sh", "/app/entrypoint.sh"]
