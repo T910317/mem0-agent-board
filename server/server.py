@@ -4241,6 +4241,7 @@ def memory_history(memory_id: str) -> list:
 # 另開一區、不跟改刪紀錄（roundtable-archive）混在一起，回收桶和改版紀錄才不會被大量留言拖慢。
 MSG_ARCHIVE_UID = "roundtable-msg-archive"
 MSG_ARCHIVE_DAYS = 14
+RECEIPT_HOLD_DAYS = 60  # 沒設期限的查收信最多留這麼久：收件人改名或下線、永遠簽不了時，不會一直卡在熱區
 MSG_ARCHIVE_AT = (4, 30)    # 每天當地時間幾點跑（避開週一 02:00 的記憶盤點、03:30 的 PBS 備份）
 MSG_ARCHIVE_BATCH = 25      # 每批搬幾則；搬的時候拿著寫入鎖，批跟批之間放開，別的寫入不會卡太久
 MSG_ARCHIVE_MAX = 500       # 一次最多搬幾則，剩下的隔天再搬
@@ -4285,7 +4286,8 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
         return False
     md = m.get("metadata") or {}
     # 純查收通知不必設期限。沿用逾期判斷的簽收與回覆規則，已查收的通知可照常封存。
-    track = md.get("due_at") or (_receipt_only(md) and not _is_test(m))
+    track = md.get("due_at") or (_receipt_only(md) and not _is_test(m)
+                                 and now - d < dt.timedelta(days=RECEIPT_HOLD_DAYS))
     if track and not _closed(m) and items is not None and _owed(m, items) and not _chain_resolved(m, items):
         return False
     return True

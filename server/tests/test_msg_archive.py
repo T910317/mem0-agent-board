@@ -198,6 +198,12 @@ check("查收清單只顯示前 20 封，未列的第 21 封仍能逐筆查詢",
       and S.message_readers(ids=uid(950))[0]["recipients"][0]["stage"] == "pending")
 S.current_agent.set("claude-laptop")
 
+reset()  # 收件人已不存在、永遠簽不了：保留有上限，不會永遠卡在熱區
+msg(uid(960), days=S.RECEIPT_HOLD_DAYS + 1, receipt="yes", read_by="", to="ghost-removed")
+msg(uid(961), days=S.RECEIPT_HOLD_DAYS - 1, receipt="yes", read_by="", to="ghost-removed")
+S._archive_old_messages(NOW)
+check("沒設期限的查收信超過保留上限就照常封存", uid(960) not in DB and uid(961) in DB)
+
 # ── 1. 哪些留言要封存 ──
 reset()
 msg(uid(1), days=20)                                                     # 舊、讀過 → 搬
