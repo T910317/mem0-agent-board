@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.24.20"><meta name="memory-revision" content="3"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.31.0"><meta name="memory-revision" content="13"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* X02 預設深色：rt.theme 是四頁共用的深色／淺色；記憶頁選「跟著系統」另記 rt.theme.mem=system；都沒選過就是深色 */try{var t=localStorage.getItem("rt.theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;else if(localStorage.getItem("rt.theme.mem")!=="system")document.documentElement.dataset.theme="dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <title>圓桌記憶｜預覽</title><style>
 :root{color-scheme:light dark;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c}
@@ -153,6 +153,8 @@ max-width:calc(100vw - 32px);padding:10px 12px 10px 16px;border-radius:10px;back
 .foot{font-size:13.5px;line-height:1.6;color:var(--tx);padding:3px 0 3px 10px;border-left:3px solid var(--warn);white-space:pre-wrap;overflow-wrap:anywhere}
 .foot+.foot{margin-top:4px}
 .foot .fd{color:var(--warn);font-weight:700;font-size:12.5px;margin-right:8px;white-space:nowrap}
+.foot .fremove{min-height:32px;margin-left:8px;padding:3px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);font:inherit;cursor:pointer}
+.foot .fremove:hover,.foot .fremove:focus-visible{color:var(--ac);border-color:currentColor}
 .foot.new{animation:footflash 2.4s ease}
 @keyframes footflash{0%,40%{background:var(--hover);box-shadow:inset 0 0 0 999px rgba(194,65,12,.10)}100%{background:transparent;box-shadow:none}}
 .fadd{display:inline-flex;align-items:center;min-height:32px;margin-top:2px;padding:4px 2px;border:0;background:none;color:var(--mut);font:inherit;font-size:13px;cursor:pointer}
@@ -860,7 +862,7 @@ const rev=t=>{const m=/<meta name="board-revision" content="(\d+)"/.exec(t||'');
 const [s,p]=await Promise.all([get('/board'),get('/board/preview')]),sr=rev(s),pr=rev(p);
 const pending=Boolean(pr&&sr&&pr!==sr);
 document.querySelectorAll('a').forEach(a=>{const h=a.getAttribute('href')||'';if(h.indexOf('/board/preview')===0&&!/\/(login|logout|password)$/.test(h)&&!a.closest('#list,main section,#releaseHistory'))a.hidden=!pending});
-const bar=document.querySelector('.preview');if(bar)bar.hidden=true/* 正式網址一律不出紫色預覽條 */})();</script><script>(()=>{'use strict';// 記憶審核分頁：按「照做／不要／改成…」伺服器當場改記憶，5 秒內可復原
+const bar=document.querySelector('.preview');if(bar)bar.hidden=true/* 正式網址一律不出紫色預覽條 */})();</script><script src="/board/api/experience-notes.js"></script><script>(()=>{'use strict';// 記憶審核分頁：按「照做／不要／改成…」伺服器當場改記憶，5 秒內可復原
 const Q=s=>document.querySelector(s),API='/board/api/review/',UNDO_SEC=5;
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const md=s=>esc(s).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
@@ -870,6 +872,8 @@ const TYPE_NAME={note:'筆記',decision:'決策',status:'進度',claim:'進行�
 const LABELS={memory:{do:'照做',skip:'不要',change:'改成…'},chatgpt:{do:'寫進經歷區',skip:'不要',change:'改成…'}};
 const TOKEN_RE=/\b[0-9a-f]{8}\b/g;
 let impOk=true,has={},list=[],rid='',review=null,state={},refs={},names={},dry=false,curTab=null,mentions={},drafts={},busy=false,loaded=false,toastTimer=null,feetNow={};
+let snapshot=null,needsReload=false;
+const reviewDrafts=new Map();
 
 // ---- 代號膠囊與說明卡 ----
 function refName(tok){const r=refs[tok];if(!r)return '';if(r.name)return r.name;const t=String(r.text||'').replace(/^\[[^\]]*\]\s*/,'').replace(/\s+/g,' ').trim();return t.length>28?t.slice(0,28)+'…':t}
@@ -958,6 +962,7 @@ const n=openTotal(),b=Q('#rvN');if(b)b.textContent=n?String(n):'';rvOl()}
 function rvOl(msg){const box=Q('#olRv');if(!box)return;if(!review||msg){box.innerHTML='<button type="button" class="olb" disabled><span>'+esc(msg||'讀取中')+'</span><b>'+(msg?'':'…')+'</b></button>';return}
 box.innerHTML=review.tabs.map(t=>{const on=t.key===curTab,n=tabCount(t);return '<button type="button" class="olb'+(on?' on':'')+'" data-tab="'+esc(t.key)+'" aria-pressed="'+on+'" title="'+esc(t.label)+'：'+n+' 件"><span>'+esc(t.label)+'</span><b>'+n+'</b></button>'}).join('')}
 function renderPanel(){const tab=review.tabs.find(t=>t.key===curTab)||review.tabs[0];let h='';
+if(!tab){Q('#rvPanel').innerHTML='<p class="empty">這裡沒有東西。</p>';return}
 const intro=Array.isArray(tab.intro)?tab.intro:(tab.intro?[tab.intro]:[]);
 if(intro.length)h+='<div class="intro">'+intro.map(p=>'<p>'+esc(p)+'</p>').join('')+'</div>';
 const waitCards=[],doneRows=[];// 上面只留還沒選的；等別人回覆的在下面；做完的收到最下面
@@ -967,11 +972,12 @@ return rest.length?groupHtml(tab,g,i,rest):''}).join('');
 h+=body||((waitCards.length||doneRows.length)?'<p class="empty">這一頁的都處理好了。</p>':'<p class="empty">這裡沒有東西。</p>');
 if(waitCards.length)h+='<section class="group" id="rvWait"><details class="gwrap" open><summary><h3>等別人回覆</h3><span class="tag amber">⚑ '+waitCards.length+' 項</span><span class="sub">對方回了會顯示在卡片上</span></summary>'+waitCards.join('')+'</details></section>';
 if(doneRows.length)h+='<section class="group" id="rvDone"><details class="gwrap"><summary><h3>已完成</h3><span class="sub">'+doneRows.length+' 項，點開看結果</span></summary>'+doneRows.join('')+'</details></section>';
-Q('#rvPanel').innerHTML=h}
+Q('#rvPanel').innerHTML=h;syncReviewControls()}
 function renderHead(){Q('#rvTitle').textContent=review.title||'記憶審核';
 const sel=Q('#rvPick');sel.hidden=list.length<2;sel.innerHTML=list.map(r=>'<option value="'+esc(r.id)+'"'+(r.id===rid?' selected':'')+'>'+esc(r.title)+(r.open?'（'+r.open+' 項沒選）':'')+'</option>').join('');
 let h='';if(dry)h+='<div class="banner test">這是測試清單：按了會照常打勾、沉下去，但不會改記憶，也不會發留言。</div>';
-h+='<div class="banner help">每張選照做／不要／改成…，<b>按了就做</b>，'+UNDO_SEC+' 秒內可復原。</div>';
+h+='<div class="banner help">每張選照做／不要／改成…，<b>按了就做</b>，'+UNDO_SEC+' 秒內可復原。'
+  +(snapshot.rev?'清單修訂版 <code>'+esc(snapshot.rev.slice(0,10))+'</code>':'舊版服務未提供清單修訂版。')+'</div>';
 Q('#rvBanner').innerHTML=h}
 function renderAll(){renderHead();renderTabs();renderPanel()}
 function showErr(msg){Q('#rvBanner').insertAdjacentHTML('afterbegin','<div class="banner err" role="alert">⚑ '+esc(msg)+'</div>')}
@@ -979,40 +985,124 @@ function showErr(msg){Q('#rvBanner').insertAdjacentHTML('afterbegin','<div class
 // ---- 讀資料 ----
 async function getJson(u){const r=await fetch(u,{cache:'no-store',headers:{Accept:'application/json'}});const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);return j}
 async function loadList(){list=await getJson(API+'list');const n=list.reduce((a,r)=>a+(r.id===(rid||(list.find(x=>!x.dry_run)||list[0]||{}).id)?r.open:0),0),b=Q('#rvN');if(b)b.textContent=n?String(n):''}
-async function load(id){await loadList();if(!list.length){Q('#rvTitle').textContent='記憶審核';Q('#rvTabs').innerHTML='';Q('#rvBanner').innerHTML='';Q('#rvPanel').innerHTML='<p class="empty">沒有要審核的清單</p>';rvOl('沒有要審核的清單');return}
-const want=id||rid||new URLSearchParams(location.search).get('rv')||store.get('memreview:id');rid=list.some(r=>r.id===want)?want:(list.find(r=>!r.dry_run)||list[0]).id;store.set('memreview:id',rid);
-const j=await getJson(API+encodeURIComponent(rid));review=j.data;state=j.state||{};refs=(j.refs&&j.refs.refs)||{};names=j.names||{};dry=!!j.dry_run;feetNow=j.feet||{};impOk=j.import_target==='experience';
-const wantTab=store.get('memreview:tab');curTab=review.tabs.some(t=>t.key===curTab)?curTab:(review.tabs.some(t=>t.key===wantTab)?wantTab:review.tabs[0].key);
+async function load(id,expected){
+await loadList();
+if(id&&!list.some(r=>r.id===id))throw new Error('找不到原本的審核清單');
+if(!list.length){Q('#rvTitle').textContent='記憶審核';Q('#rvTabs').innerHTML='';Q('#rvBanner').innerHTML='';Q('#rvPanel').innerHTML='<p class="empty">沒有要審核的清單</p>';rvOl('沒有要審核的清單');return}
+const want=id||rid||new URLSearchParams(location.search).get('rv')||store.get('memreview:id');
+const target=list.some(r=>r.id===want)?want:(list.find(r=>!r.dry_run)||list[0]).id;
+const j=await getJson(API+encodeURIComponent(target));
+if(!j.data||!Array.isArray(j.data.tabs)||(j.rev!==undefined&&typeof j.rev!=='string'))throw new Error('讀不到審核清單');
+if(expected&&expected.rev!==j.rev)throw new Error('處理後清單又有更新');
+// 讀成功才一起切換內容、清單編號和修訂版。舊草稿留在原本的清單及版本。
+const key=JSON.stringify([target,j.rev]);
+if(!reviewDrafts.has(key))reviewDrafts.set(key,Object.create(null));
+drafts=reviewDrafts.get(key);
+if(rid!==target)curTab=null;
+rid=target;store.set('memreview:id',rid);snapshot={id:rid,rev:j.rev};needsReload=false;
+review=j.data;state=j.state||{};refs=(j.refs&&j.refs.refs)||{};names=j.names||{};dry=!!j.dry_run;feetNow=j.feet||{};impOk=j.import_target==='experience';
+const wantTab=store.get('memreview:tab');curTab=review.tabs.some(t=>t.key===curTab)?curTab:(review.tabs.some(t=>t.key===wantTab)?wantTab:review.tabs[0]?.key);
 has={};for(const t of review.tabs)for(const g of t.groups||[])for(const it of g.items||[])if(it.exists)has[it.id]=it.exists;
 buildMentions();renderAll();loaded=true}
-async function refresh(){const y=window.scrollY;await load(rid);window.scrollTo(0,y)}
+async function selectReview(id){
+  if(busy){Q('#rvPick').value=rid;return}
+  const previous=snapshot;
+  setBusy(true);hideToast();closeDrawer();
+  try{await load(id)}
+  catch(e){
+    Q('#rvPick').value=rid;
+    if(!previous||snapshot!==previous){
+      Q('#rvPanel').innerHTML='<p class="empty">讀不到審核清單</p>';
+      rvOl('讀不到審核清單');requireReload('讀取失敗，請再試一次。');
+    }else showErr('讀不到審核清單：'+e.message);
+  }
+  finally{setBusy(false)}
+}
+function requireReload(msg){
+  needsReload=true;hideToast();
+  Q('#rvBanner').innerHTML='<div class="banner err" role="alert">'+esc(msg)
+    +' 請先複製未送出的文字，再核對新版。<button class="btn" type="button">重新讀取清單</button></div>';
+  const button=Q('#rvBanner button');
+  button.onclick=()=>selectReview(rid);button.focus();
+}
+async function refreshAfterWrite(ctx){
+  const y=window.scrollY;
+  try{await load(ctx.id,ctx);window.scrollTo(0,y);return true}
+  catch(e){requireReload('操作已送出，請勿重複送出。'+e.message);return false}
+}
 
 // ---- 按下去 ----
-async function post(verb,body){const r=await fetch(API+encodeURIComponent(rid)+'/'+verb,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)});
-const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);return j}
-function setBusy(on){busy=on;document.querySelectorAll('#rvPanel button[data-act],#rvPanel button[data-bulk]').forEach(b=>b.disabled=on)}
+async function post(ctx,verb,body){
+  const r=await fetch(API+encodeURIComponent(ctx.id)+'/'+verb,{method:'POST',
+    headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({...body,rev:ctx.rev})});
+  const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));
+  if(!r.ok||j.error)throw Object.assign(new Error(j.error||r.status),{code:j.code});
+  return j;
+}
+function syncReviewControls(){
+  Q('#rvPick').disabled=busy;
+  document.querySelectorAll('#rvPanel button[data-act],#rvPanel button[data-bulk]').forEach(b=>b.disabled=busy||needsReload);
+  document.querySelectorAll('#rvPanel textarea.chg').forEach(t=>t.readOnly=busy||needsReload);
+}
+function setBusy(on){busy=on;syncReviewControls()}
+function actionError(e,prefix){
+  if(e.code==='review_revision_conflict')requireReload(prefix+e.message);
+  else showErr(prefix+e.message);
+}
 const toExp=choice=>curTab==='chatgpt'&&choice!=='skip';// 寫進經歷區：刪不掉，送出前先給幾秒取消
 function pend(text,go){let left=UNDO_SEC;const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;b.hidden=false;b.textContent='取消（'+left+'）';
 b.onclick=()=>{clearInterval(toastTimer);t.hidden=true;setBusy(false);toast('取消了，沒有寫進去',null)};
 toastTimer=setInterval(()=>{left--;if(left<=0){clearInterval(toastTimer);t.hidden=true;go()}else b.textContent='取消（'+left+'）'},1000)}
-async function doAct(id,choice,text){try{const j=await post('act',{item:id,choice,text:text||''});delete drafts[id];await refresh();toast(j.note||'已處理',toExp(choice)?null:[{item:id,token:j.undo_token}])}
-catch(e){setBusy(false);showErr('沒做成：'+e.message)}finally{busy=false}}
-async function act(id,choice,text){if(busy)return;setBusy(true);
-if(toExp(choice)){pend((choice==='change'?'5 秒後照你寫的字':'5 秒後')+'寫進經歷區；寫進去就刪不掉，要反悔現在按取消',()=>doAct(id,choice,text));return}
-doAct(id,choice,text)}
-async function bulk(gi,choice){if(busy)return;const tab=review.tabs.find(t=>t.key===curTab),g=tab.groups[gi],todo=(g.items||[]).filter(it=>!sOf(it.id)&&!it.exists);if(!todo.length)return;
-setBusy(true);const exp=toExp(choice),run=async()=>{const tokens=[];let err='';
-for(const it of todo){try{const j=await post('act',{item:it.id,choice,text:''});tokens.push({item:it.id,token:j.undo_token})}catch(e){err=e.message;break}}
-await refresh();if(err)showErr('做到一半停下來了：'+err);busy=false;if(tokens.length)toast((exp?'已寫進經歷區 ':'已標「不要」 ')+tokens.length+' 條',exp?null:tokens)};
-if(exp){pend('5 秒後把這 '+todo.length+' 條寫進經歷區；寫進去就刪不掉，要反悔現在按取消',run);return}
-run()}
-async function undo(tokens){hideToast();if(busy)return;setBusy(true);let err='';
-for(const t of tokens.slice().reverse()){try{await post('undo',t)}catch(e){err=e.message}}
-await refresh();busy=false;if(err)showErr('復原沒有全部成功：'+err);else toast('已復原',null)}
+function act(id,choice,text){submitChoices([id],choice,text,false)}
+function bulk(gi,choice){
+  const group=review.tabs.find(t=>t.key===curTab).groups[gi];
+  const ids=(group.items||[]).filter(it=>!sOf(it.id)&&!it.exists).map(it=>it.id);
+  submitChoices(ids,choice,'',true);
+}
+function submitChoices(ids,choice,text,group){
+  if(busy||needsReload||!ids.length)return;
+  const ctx=snapshot,exp=toExp(choice);
+  setBusy(true);
+  // 延遲送出、整批操作和復原都綁定按下當時的版本，絕不拿新版自動重試。
+  async function run(){
+    const tokens=[];
+    let result;
+    try{
+      for(const item of ids){
+        result=await post(ctx,'act',{item,choice,text});
+        tokens.push({item,token:result.undo_token});
+        delete drafts[item];
+      }
+      if(!await refreshAfterWrite(ctx))return;
+      const note=group?(exp?'已寫進經歷區 ':'已標「不要」 ')+tokens.length+' 條':result.note||'已處理';
+      toast(note,exp?null:()=>undo(ctx,tokens));
+    }catch(e){
+      if(tokens.length&&e.code!=='review_revision_conflict'&&await refreshAfterWrite(ctx)&&!exp){
+        toast('已處理 '+tokens.length+' 條',()=>undo(ctx,tokens));
+      }
+      actionError(e,group?'這批已完成 '+tokens.length+' 條，其餘停止。':'');
+    }finally{setBusy(false)}
+  }
+  if(exp){
+    const label=group?'把這 '+ids.length+' 條':choice==='change'?'照你寫的字':'';
+    pend('5 秒後'+label+'寫進經歷區；寫進去就刪不掉，要反悔現在按取消',run);
+  }else run();
+}
+async function undo(ctx,tokens){
+  if(busy||needsReload||ctx.id!==rid)return;
+  hideToast();setBusy(true);
+  try{
+    for(const t of tokens.slice().reverse())await post(ctx,'undo',t);
+    if(await refreshAfterWrite(ctx))toast('已復原',null);
+  }catch(e){
+    if(e.code!=='review_revision_conflict')await refreshAfterWrite(ctx);
+    actionError(e,'復原沒有全部成功：');
+  }finally{setBusy(false)}
+}
 function hideToast(){clearInterval(toastTimer);Q('#rvToast').hidden=true}
-function toast(text,tokens){const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
-if(!tokens){b.hidden=true;toastTimer=setInterval(hideToast,2500);return}
-let left=UNDO_SEC;b.hidden=false;b.textContent='復原（'+left+'）';b.onclick=typeof tokens==='function'?tokens:()=>undo(tokens);
+function toast(text,onUndo){const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
+if(!onUndo){b.hidden=true;toastTimer=setInterval(hideToast,2500);return}
+let left=UNDO_SEC;b.hidden=false;b.textContent='復原（'+left+'）';b.onclick=onUndo;
 toastTimer=setInterval(()=>{left--;if(left<=0)hideToast();else b.textContent='復原（'+left+'）'},1000)}
 
 // ---- 說明卡 ----
@@ -1047,19 +1137,19 @@ else if(b.dataset.act==='change'){const tx=String(drafts[id]||'').trim();if(!tx)
 Q('#rvPanel').addEventListener('input',e=>{const t=e.target;if(t.classList.contains('chg'))drafts[t.dataset.id]=t.value});
 Q('#olRv').addEventListener('click',e=>{const b=e.target.closest('.olb[data-tab]');if(!b)return;curTab=b.dataset.tab;store.set('memreview:tab',curTab);renderTabs();renderPanel();Q('#rv').scrollIntoView()});
 Q('#rvTabs').addEventListener('click',e=>{const b=e.target.closest('.tab');if(!b)return;curTab=b.dataset.tab;store.set('memreview:tab',curTab);renderTabs();renderPanel();Q('#rv').scrollIntoView()});
-Q('#rvPick').onchange=e=>{rid=e.target.value;curTab=null;load(rid).catch(err=>showErr(err.message))};
+Q('#rvPick').onchange=e=>selectReview(e.target.value);
 
 // ---- 全部記憶／審核 切換（網址 #review 直接打開審核）----
 function view(v){const rv=v==='review',ex=v==='experience';Q('#allView').hidden=rv||ex;Q('#rv').hidden=!rv;Q('#ex').hidden=!ex;
 document.body.classList.toggle('rv-mode',rv);document.body.classList.toggle('ex-mode',ex);
 document.querySelectorAll('.views button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===v)));
 const want=rv?'#review':ex?'#experience':'';if(location.hash!==want)history.replaceState(null,'',want||location.pathname);
-if(rv&&!loaded)load().catch(e=>{Q('#rvPanel').innerHTML='<p class="empty">讀不到審核清單：'+esc(e.message)+'</p>';rvOl('讀不到審核清單')});if(ex)exLoad()}
+if(rv&&!loaded)selectReview();if(ex)exLoad()}
 const hashView=()=>location.hash==='#review'?'review':location.hash==='#experience'?'experience':'all';
 document.querySelectorAll('.views button').forEach(b=>b.onclick=()=>view(b.dataset.view));
 window.addEventListener('hashchange',()=>view(hashView()));
 // ---- 註腳：在決策／筆記底下加一行「使用者補充」，原文不動、AI 搜尋讀得到；5 秒內可以復原----
-const FOOT_MAX=500,FOOT_PARTS=/^(\d{4})-(\d{2})-(\d{2}) 使用者補充：(.*)$/,FOOT_LINE=/^\d{4}-\d{2}-\d{2} 使用者補充：/;
+const FOOT_PARTS=/^(\d{4})-(\d{2})-(\d{2}) 使用者補充：(.*)$/,FOOT_LINE=/^\d{4}-\d{2}-\d{2} 使用者補充：/;
 function footSplit(text){const ls=String(text||'').replace(/\s+$/,'').split('\n');let i=ls.length;while(i>1&&FOOT_LINE.test(ls[i-1].trim()))i--;
 return [ls.slice(0,i).join('\n').replace(/\s+$/,''),ls.slice(i).map(x=>x.trim())]}
 function footHtml(line,fresh){const p=FOOT_PARTS.exec(line);if(!p)return '';
@@ -1069,80 +1159,10 @@ function canFoot(o){return !dry&&!o.missing&&(o.type==='note'||o.type==='decisio
 function fidAttr(o){return canFoot(o)?' data-fid="'+esc(o.id)+'"':''}
 function origBody(o){const sp=footSplit(o.text),lines=feetNow[o.id]||sp[1];
 return '<pre>'+esc(sp[0])+'</pre>'+(lines.length||canFoot(o)?'<div class="ofeet">'+feetHtml(lines)+(canFoot(o)?'<button class="fadd" type="button">＋ 追加補充</button>':'')+'</div>':'')}
-function openFoot(btn){if(!btn.closest('[data-fid]'))return;btn.hidden=true;const box=document.createElement('div');box.className='fbox';
-box.innerHTML='<textarea maxlength="'+FOOT_MAX+'" aria-label="補充內容" placeholder="補充後來的變化或現在的想法"></textarea>'+
-'<div class="frow"><span class="fcount">0／'+FOOT_MAX+'</span><button type="button" class="fno">取消</button><button type="button" class="go">加上去</button></div><div class="ferr" role="alert" hidden></div>';
-btn.after(box);box.querySelector('textarea').focus()}
-function closeFoot(box){const btn=box.previousElementSibling;box.remove();if(btn&&btn.classList.contains('fadd')){btn.hidden=false;btn.focus()}}
-const fbase=el=>el&&el.dataset.fkind==='exp'?'/board/api/experience/':'/board/api/memory/';
-async function fpost(base,path,body){const r=await fetch(base+path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)});
-const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok||j.error)throw new Error(j.error||r.status);return j}
-function paintFeet(fid,lines,fresh){feetNow[fid]=lines;
-document.querySelectorAll('[data-fid="'+CSS.escape(fid)+'"]').forEach(h=>{const f=h.querySelector('.feet');if(f)f.outerHTML=feetHtml(lines,fresh);
-const it=exItems.find(x=>x.id===fid);if(it)it.feet=lines;
-if(h.matches('article.mem:not(.ex)')){if(h.dataset.base===undefined)h.dataset.base=h.dataset.text;h.dataset.text=h.dataset.base+' '+lines.join(' ').toLowerCase()}})}
-let footBusy=false;
-async function sendFoot(box){if(footBusy)return;const host=box.closest('[data-fid]'),base=fbase(host),fid=host.dataset.fid,tx=box.querySelector('textarea').value.trim(),err=box.querySelector('.ferr');
-if(!tx){err.textContent='先寫一點內容再加';err.hidden=false;return}
-footBusy=true;box.querySelectorAll('button').forEach(b=>b.disabled=true);
-try{const j=await fpost(base,encodeURIComponent(fid)+'/footnote',{text:tx});closeFoot(box);paintFeet(fid,j.feet,true);exStats();toast('已追加補充',()=>undoFoot(base,fid,j.undo_token))}
-catch(e){err.textContent='沒補上：'+e.message;err.hidden=false;box.querySelectorAll('button').forEach(b=>b.disabled=false)}
-footBusy=false}
-async function undoFoot(base,fid,token){hideToast();try{const j=await fpost(base,'footnote/undo',{token});paintFeet(fid,j.feet,false);exStats();toast('已拿掉剛補的那條',null)}
-catch(e){toast('沒有拿掉：'+e.message,null)}}
-document.addEventListener('click',e=>{const b=e.target.closest('.fadd,.fbox button');if(!b||b.disabled)return;
-if(b.classList.contains('fadd'))openFoot(b);else if(b.classList.contains('go'))sendFoot(b.closest('.fbox'));else closeFoot(b.closest('.fbox'))});
-document.addEventListener('input',e=>{const t=e.target;if(t.matches('.fbox textarea'))t.closest('.fbox').querySelector('.fcount').textContent=t.value.trim().length+'／'+FOOT_MAX});
-document.addEventListener('keydown',e=>{const t=e.target;if(!t.matches||!t.matches('.fbox textarea'))return;
-if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendFoot(t.closest('.fbox'))}else if(e.key==='Escape')closeFoot(t.closest('.fbox'))});
-const KIND={event:'事件',state:'狀態',plan:'計畫',preference:'偏好'},SENS={'一般':'s-normal','敏感':'s-sens','高度敏感':'s-high'},EX_PER=50;
-let exItems=[],exCat='',exPg=1,exOpen={},exState='';const PREF='偏好與習慣';
-function profItems(){return [...document.querySelectorAll('#list article[data-id][data-project="user-profile"]')].map(a=>{const f=a.querySelector('.feet'),ts=+a.dataset.ts||0,
-d=ts?new Date(ts*1000+8*3600e3).toISOString().slice(0,10):'';return {id:a.dataset.id,src:'mem',type:a.dataset.type,text:((a.querySelector('.mt .bd')||{}).textContent||'').trim(),
-feet:null,feetH:f?f.outerHTML:'<div class="feet"></div>',nf:f?f.querySelectorAll('.foot').length:0,ft:f?f.textContent:'',category:PREF,sensitivity:'一般',
-when:d?d.replace(/^(\d+)-0?(\d+)-0?(\d+)$/,'$1/$2/$3')+' 更新':'',sort_date:d}})}
-const nFeet=x=>x.feet?x.feet.length:(x.nf||0),feetOf=x=>x.feet?feetHtml(x.feet):(x.feetH||feetHtml([])),feetText=x=>x.feet?x.feet.join(' '):(x.ft||'');
-async function exLoad(){if(exState)return;exState='loading';let ex=[],warn='';
-try{const r=await fetch('/board/api/experience',{cache:'no-store',headers:{Accept:'application/json'}});
-if(r.status===404)warn='經歷區要等伺服器更新後才看得到，現在只列共用記憶裡關於你的筆記。';
-else{const j=await r.json().catch(()=>({error:'讀不到資料（'+r.status+'）'}));if(!r.ok)throw new Error(j.error||r.status);ex=j.items||[]}}
-catch(e){warn='讀不到經歷區（'+e.message+'），現在只列共用記憶裡關於你的筆記。'}
-exItems=ex.concat(profItems());exState='ok';Q('#exWarn').textContent=warn;Q('#exWarn').hidden=!warn;
-Q('#exN').textContent=String(exItems.length);exCats();exStats();exRender()}
-function exCats(){const n={};exItems.forEach(x=>{const c=x.category||'未分類';n[c]=(n[c]||0)+1});
-const cats=Object.keys(n).sort((a,b)=>n[b]-n[a]||a.localeCompare(b,'zh-Hant'));
-Q('#exCats').innerHTML=['<button type="button" class="olb'+(exCat?'':' on')+'" data-cat="" aria-pressed="'+!exCat+'"><span>全部分類</span><b>'+exItems.length+'</b></button>']
-.concat(cats.map(c=>'<button type="button" class="olb'+(exCat===c?' on':'')+'" data-cat="'+esc(c)+'" aria-pressed="'+(exCat===c)+'" title="'+esc(c)+'：'+n[c]+' 條"><span>'+esc(c)+'</span><b>'+n[c]+'</b></button>')).join('');exSensOl()}
-// 2.16.3 敏感度：經歷區資料有「敏感度」欄位才列（只有共用記憶的偏好筆記時不列）；點了跟上面的「依敏感度」選單同步
-function exSensOl(){const box=Q('#exSensOl'),h=Q('#exSensH'),has=exItems.some(x=>x.src!=='mem'&&x.sensitivity);box.hidden=h.hidden=!has;if(!has){box.innerHTML='';return}
-const cur=Q('#exSens').value,L=['一般','敏感','高度敏感'].filter(s=>exItems.some(x=>x.sensitivity===s)),b=(v,lb,n)=>'<button type="button" class="olb'+(cur===v?' on':'')+'" data-sens="'+esc(v)+'" aria-pressed="'+(cur===v)+'"><span>'+esc(lb)+'</span><b>'+n+'</b></button>';
-box.innerHTML=[b('','全部敏感度',exItems.length)].concat(L.map(s=>b(s,s,exItems.filter(x=>x.sensitivity===s).length))).join('')}
-function exStats(){if(exState!=='ok')return;const c=s=>exItems.filter(x=>x.sensitivity===s).length;
-const pref=exItems.filter(x=>x.src==='mem').length;
-Q('#exStat').innerHTML='<span>共 <b>'+exItems.length+'</b> 條</span><span>經歷 <b>'+(exItems.length-pref)+'</b></span><span>偏好筆記 <b>'+pref+'</b></span><span>敏感 <b>'+c('敏感')+'</b></span><span>高度敏感 <b>'+c('高度敏感')+'</b></span><span>你補充過 <b>'+exItems.filter(x=>nFeet(x)).length+'</b> 條</span>'}
-function exCard(x){const hide=x.sensitivity==='高度敏感'&&!exOpen[x.id];
-let h='<article class="mem ex '+(SENS[x.sensitivity]||'s-sens')+'" data-fid="'+esc(x.id)+'"'+(x.src==='mem'?'':' data-fkind="exp"')+'><div class="content"><div class="mh"><span class="who">'+esc(x.category||'未分類')+'</span><span class="tag">'+esc(x.when||'時間不明')+'</span>'
-+(x.src==='mem'?'<span class="tag">共用記憶・'+(x.type==='decision'?'決策':'筆記')+'</span>':'')+(KIND[x.kind]?'<span class="tag">'+KIND[x.kind]+'</span>':'')+(x.sensitivity&&x.sensitivity!=='一般'?'<span class="tag sens'+(x.sensitivity==='高度敏感'?' high':'')+'">'+esc(x.sensitivity)+'</span>':'')
-+(x.confidence==='摘要待核查'?'<span class="tag">還沒核對原句</span>':'')+'</div>';
-if(hide)h+='<div class="exhid">高度敏感，內容先收起來。<button type="button" class="exshow" data-id="'+esc(x.id)+'">顯示內容</button></div>';
-else h+='<div class="mt"><div class="bd">'+esc(x.text)+'</div>'+feetOf(x)+'</div><button class="fadd" type="button">＋ 追加補充</button>';
-return h+'</div></article>'}
-function exRender(reset){if(exState!=='ok')return;if(reset)exPg=1;const k=Q('#exQ').value.trim().toLowerCase(),sens=Q('#exSens').value,feet=Q('#exFeet').value,asc=Q('#exSo').value==='asc';
-const m=exItems.filter(x=>(!exCat||(x.category||'未分類')===exCat)&&(!sens||x.sensitivity===sens)&&(!feet||nFeet(x))
-&&(!k||[x.text,x.when,x.category,feetText(x)].join(' ').toLowerCase().includes(k)));
-m.sort((a,b)=>{const p=a.sort_date||'',q=b.sort_date||'';if(!p||!q)return (!p)-(!q);return asc?p.localeCompare(q):q.localeCompare(p)});// 不知道時間的永遠排最後
-const pages=Math.max(1,Math.ceil(m.length/EX_PER));exPg=Math.min(exPg,pages);
-Q('#exList').innerHTML=m.length?m.slice((exPg-1)*EX_PER,exPg*EX_PER).map(exCard).join(''):'<p class="empty">沒有符合條件的經歷</p>';
-exSensOl();Q('#exCnt').textContent='符合 '+m.length+' / '+exItems.length+' 條';Q('#exPage').textContent=exPg+' / '+pages+' 頁';Q('#exPrev').disabled=exPg===1;Q('#exNext').disabled=exPg===pages}
-['exQ','exSens','exFeet','exSo'].forEach(id=>Q('#'+id).oninput=()=>exRender(true));
-Q('#exRs').onclick=()=>{Q('#exQ').value='';Q('#exSens').value='';Q('#exFeet').value='';Q('#exSo').value='desc';exCat='';exCats();exRender(true)};
-Q('#exPrev').onclick=()=>{exPg--;exRender();Q('#ex').scrollIntoView()};Q('#exNext').onclick=()=>{exPg++;exRender();Q('#ex').scrollIntoView()};
-Q('#exCats').addEventListener('click',e=>{const b=e.target.closest('button[data-cat]');if(!b)return;exCat=b.dataset.cat;exCats();exRender(true);
-const f=Q('#exCats button[data-cat="'+CSS.escape(exCat)+'"]');if(f)f.focus({preventScroll:true})});
-Q('#exSensOl').addEventListener('click',e=>{const b=e.target.closest('button[data-sens]');if(!b)return;Q('#exSens').value=b.dataset.sens;exRender(true);
-const f=Q('#exSensOl button[data-sens="'+CSS.escape(b.dataset.sens)+'"]');if(f)f.focus({preventScroll:true})});
-Q('#exList').addEventListener('click',e=>{const b=e.target.closest('.exshow');if(!b)return;exOpen[b.dataset.id]=true;const x=exItems.find(y=>y.id===b.dataset.id),a=b.closest('article');
-if(x&&a){a.outerHTML=exCard(x);const n=Q('#exList article[data-fid="'+CSS.escape(x.id)+'"] .fadd');if(n)n.focus({preventScroll:true})}});
+// 經歷元件載入失敗時，記憶和審核分頁仍應正常初始化。
+const exLoad=typeof window.installExperienceNotes==='function'
+    ? window.installExperienceNotes({Q,esc,toast,hideToast,feetHtml,remember:(id,lines)=>{feetNow[id]=lines}})
+    : ()=>{Q('#exList').textContent='經歷元件載入失敗，請重新整理。其他分頁仍可使用。'};
 if(location.hash==='#review'||location.hash==='#experience')view(hashView());else loadList().catch(()=>{});
 document.querySelectorAll('article.mem[data-id]').forEach(a=>{const mt=a.querySelector('.mt');if(!mt)return;a.dataset.fid=a.dataset.id;  // 全部記憶：每條決策／筆記底下放「加註腳」
 const b=document.createElement('button');b.type='button';b.className='fadd';b.textContent='＋ 追加補充';mt.after(b)});
@@ -1257,4 +1277,98 @@ const hid=()=>{try{return window.rtPageHidden?window.rtPageHidden():document.hid
 const start=()=>{load();setInterval(()=>{if(!hid())load()},300000);document.addEventListener('visibilitychange',()=>{if(!hid())load()});
 const g=document.getElementById('gtNav');if(g)new MutationObserver(dots).observe(g,{childList:true})};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})()</script>
+<!-- 3.0 記憶成長報表＋自動整理還原鈕 --><style id="mg">
+#allView>#sec-growth{order:2}
+.mg{margin:0 0 16px}.mg>.vh{margin-bottom:8px}
+.mgt{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.mgt div{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+.mgt b{display:block;font-size:24px;font-variant-numeric:tabular-nums;color:var(--tx)}.mgt span{font-size:12.5px;color:var(--mut)}
+.mgc{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.mgc h3{font-size:14px;margin:0 0 6px}.mgc svg{width:100%;height:auto;display:block}
+.mgc .lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--mut)}.mgc .lg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.mgbar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--track)}.mgbar span{display:block;height:100%}
+.mgrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:13px;padding:4px 0;border-bottom:1px solid var(--bd)}.mgrow b{font-variant-numeric:tabular-nums}
+.mgrow .sp{color:#b26a00;font-size:12px;margin-left:6px}.mgrow .cold{color:var(--mut);font-size:12px;margin-left:6px}
+.mgred{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:13.5px}
+.mgcols{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}@media(min-width:1000px){.mgcols{grid-template-columns:1fr 1fr}}
+.mgnote{font-size:12.5px;color:var(--mut);margin:4px 0 0}
+.cur-restore{margin:6px 0 0}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const C={decision:'#2a78d6',note:'#e8a33d',deleted:'#9aa3b2'},L={locked:'#0f7a4b',claimed:'#2a78d6',log:'#9aa3b2',casual:'#e8a33d'};
+function mount(){const w=document.getElementById('sec-writes');if(!w||document.getElementById('sec-growth'))return null;
+const s=document.createElement('section');s.className='mg';s.id='sec-growth';s.setAttribute('aria-labelledby','mgT');
+s.innerHTML='<div class="vh"><h2 id="mgT">記憶成長</h2><span class="vsub" id="mgSub">共用記憶（決策＋筆記）每週長多少、誰在寫、有多少重複</span></div><div id="mgBody"><p class="vnone">讀取中…</p></div>';
+w.after(s);const nav=document.querySelector('a[href="#sec-writes"]');if(nav&&!document.querySelector('a[href="#sec-growth"]')){const a=nav.cloneNode(false);a.href='#sec-growth';a.textContent='記憶成長';nav.after(a)}return s}
+function chart(curve){const W=640,H=180,P=28,n=curve.length,max=Math.max(1,...curve.map(c=>Math.max(c.decision+c.note,c.deleted))),bw=(W-P*2)/n;
+let g='';curve.forEach((c,i)=>{const x=P+i*bw+bw*0.15,w=bw*0.42,h1=c.note/max*(H-P*1.5),h2=c.decision/max*(H-P*1.5),hd=c.deleted/max*(H-P*1.5),y0=H-P;
+const tip=c.week+'：新增 決策 '+c.decision+'・筆記 '+c.note+'；刪除 '+c.deleted+(c.auto_deleted?'（自動 '+c.auto_deleted+'）':'');
+g+='<g><title>'+E(tip)+'</title><rect x="'+x+'" y="'+(y0-h1)+'" width="'+w+'" height="'+h1+'" fill="'+C.note+'" rx="2"/><rect x="'+x+'" y="'+(y0-h1-h2)+'" width="'+w+'" height="'+h2+'" fill="'+C.decision+'" rx="2"/>'
++'<rect x="'+(x+w+2)+'" y="'+(y0-hd)+'" width="'+w*0.6+'" height="'+hd+'" fill="'+C.deleted+'" rx="2"/>'
++(i%2===n%2||n<=8?'<text x="'+(x+w/2)+'" y="'+(H-P+14)+'" font-size="10" text-anchor="middle" fill="currentColor" opacity=".6">'+E(c.week.slice(5))+'</text>':'')+'</g>'});
+return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="每週新增與刪除筆數"><line x1="'+P+'" x2="'+(W-P)+'" y1="'+(H-P)+'" y2="'+(H-P)+'" stroke="currentColor" opacity=".2"/><text x="'+P+'" y="12" font-size="10" fill="currentColor" opacity=".6">最高 '+max+' 筆／週</text>'+g+'</svg>'}
+function render(j){const b=document.getElementById('mgBody');if(!b)return;
+if(!j||j.enabled===false){b.innerHTML='<p class="vnone">'+E((j&&j.error)||'讀不到成長報表')+'</p>';return}
+const cur=j.curve||[],wk=cur.length?cur[cur.length-1]:{decision:0,note:0,deleted:0},mode=j.mode||{},last=j.last_run||{},cu=j.curation||{};
+let h=(j.red||[]).map(r=>'<div class="mgred">⚠ '+E(r)+'</div>').join('');
+h+='<div class="mgt"><div><b>'+(+j.total||0)+'</b><span>目前共幾筆</span></div><div><b>+'+((+wk.decision||0)+(+wk.note||0))+'</b><span>本週新增（刪 '+(+wk.deleted||0)+'）</span></div>'
++'<div><b>'+Math.round((+j.dup_ratio||0)*100)+'%</b><span>一字不差的重複（'+(+j.dup_count||0)+' 筆）</span></div><div><b>'+Math.round((+j.cold_ratio||0)*100)+'%</b><span>在 30 天沒動的冷專案裡</span></div>'
++'<div><b>'+(mode.mode==='auto'?'自動':'演練')+'</b><span>自動整理模式'+(last.run?'・上輪 '+E(last.run)+' 丟 '+(+last.auto||0)+'、給你看 '+(+last.human||0):'・還沒跑過')+'</span></div>'
++'<div><b>'+(+cu.user_restored||0)+'/'+(+cu.auto_deleted||0)+'</b><span>自動丟掉後被你救回</span></div>'+(j.quiz&&j.quiz.enabled?'<div><b>'+(+j.quiz.confirmed||0)+'/'+(+j.quiz.eligible||0)+'</b><span>關於你的記憶已確認（更正 '+(+j.quiz.corrected||0)+'）</span></div>':'')+'</div>';
+h+='<div class="mgc"><h3>每週新增與刪除</h3>'+chart(cur)+'<div class="lg"><span><i style="background:'+C.decision+'"></i>決策</span><span><i style="background:'+C.note+'"></i>筆記</span><span><i style="background:'+C.deleted+'"></i>刪除（進回收桶）</span></div></div>';
+const lb=j.labels||{},ln=j.label_names||{},lt=Object.values(lb).reduce((a,b)=>a+(+b||0),0)||1;
+h+='<div class="mgc"><h3>可信度分布</h3><div class="mgbar">'+Object.keys(lb).map(k=>'<span style="width:'+(lb[k]/lt*100)+'%;background:'+(L[k]||'#888')+'" title="'+E((ln[k]||k)+'：'+lb[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+Object.keys(lb).map(k=>'<span><i style="background:'+(L[k]||'#888')+'"></i>'+E(ln[k]||k)+' '+lb[k]+'</span>').join('')+'</div><p class="mgnote">鎖定的自動整理永遠不碰；自稱定案的只會送你看。</p></div>';
+h+='<div class="mgcols"><div class="mgc"><h3>誰在寫（累計・本週）</h3>'+(j.agents||[]).map(a=>'<div class="mgrow"><span>'+E(a.agent)+(a.spike?'<span class="sp">本週暴增</span>':'')+'</span><b>'+a.total+'・'+a.this_week+'</b></div>').join('')+'</div>'
++'<div class="mgc"><h3>前 10 大專案（共 '+(+j.project_count||0)+' 個）</h3>'+(j.projects||[]).map(p=>'<div class="mgrow"><span>'+E(p.project)+(p.cold?'<span class="cold">冷</span>':'')+'</span><b>'+p.count+'</b></div>').join('')+'</div></div>';
+const o=j.ops;if(o){const sh=o.share||{},TN={message:'訊息',note:'筆記',decision:'決策',status:'進度卡',claim:'告示牌（認領）',ticket:'審查單',bulletin:'布告欄'},st=Object.values(sh).reduce((a,b)=>a+(+b||0),0)||1,OC=['#9aa3b2','#e8a33d','#2a78d6','#0f7a4b','#c2410c','#7c5cc4','#6b6b6b'];
+const ks=Object.keys(sh),mk=(o.messages||{}).kinds||{},mn=(o.messages||{}).kind_names||{},cl=o.claims||{},sc=o.status||{};
+h+='<div class="mgc"><h3>交流層：訊息、告示牌、進度卡</h3><div class="mgbar">'+ks.map((k,i)=>'<span style="width:'+(sh[k]/st*100)+'%;background:'+OC[i%OC.length]+'" title="'+E((TN[k]||k)+'：'+sh[k])+'"></span>').join('')+'</div><div class="lg" style="margin-top:6px">'+ks.map((k,i)=>'<span><i style="background:'+OC[i%OC.length]+'"></i>'+E(TN[k]||k)+' '+Math.round(sh[k]/st*100)+'%</span>').join('')+'</div>'
++'<div class="mgcols" style="margin-top:8px"><div><div class="mgrow"><span>訊息（還沒封存的）</span><b>'+(+(o.messages||{}).total||0)+'</b></div>'+Object.keys(mk).map(k=>'<div class="mgrow"><span>'+E(mn[k]||k)+'</span><b>'+mk[k]+'</b></div>').join('')+'</div>'
++'<div><div class="mgrow"><span>告示牌掛著</span><b>'+(+cl.open||0)+'</b></div><div class="mgrow"><span>24 小時內有效</span><b>'+(+cl.fresh||0)+'</b></div><div class="mgrow"><span>過期沒收（超過 7 天）</span><b>'+(+cl.stale_7d||0)+'</b></div>'
++(cl.piled||[]).slice(0,3).map(x=>'<div class="mgrow"><span>'+E(x.agent)+' 在 '+E(x.project)+' 堆了</span><b>'+x.count+'</b></div>').join('')
++'<div class="mgrow"><span>最近 7 天有動靜的專案</span><b>'+(+sc.active_projects||0)+'</b></div><div class="mgrow"><span>其中沒有新進度卡（只能翻訊息）</span><b>'+(+sc.missing_or_stale||0)+'</b></div></div></div>'
++((sc.examples||[]).length?'<p class="mgnote">缺進度卡的例子：'+(sc.examples||[]).slice(0,5).map(x=>E(x.project)+'（'+E(x.card)+'，最常寫的是 '+E(x.busiest)+'）').join('、')+'</p>':'')+'</div>'}
+const ar=j.archive||{};if(ar.cap)h+='<p class="mgnote">封存區 '+(+ar.count||0)+' / '+ar.cap+' 筆（回收桶 '+(+ar.trash||0)+'）・'+E(j.generated_at||'')+' 算的</p>';
+b.innerHTML=h}
+let busy=false;async function load(){if(busy||!mount()&&!document.getElementById('sec-growth'))return;busy=true;
+try{const r=await fetch('/board/api/memory/stats?weeks=12',{cache:'no-store',headers:{Accept:'application/json'}});
+if(r.status===404){render({enabled:false,error:'伺服器還沒更新到有成長報表的版本'});return}render(await r.json().catch(()=>null))}
+catch(e){render({enabled:false,error:'讀不到成長報表，等一下再試'})}finally{busy=false}}
+// 自動整理丟掉的卡片（審核分頁的唯讀分組）補「還原」鈕
+const tids={},tseen=new Set();let tbusy=false;
+// 需要時才載入：畫面上有還沒對到回收桶編號的卡片，就從新到舊一份一份讀自動整理清單，找齊就停（舊清單也找得到）
+async function trashIds(need){if(tbusy)return tids;tbusy=true;try{const r=await fetch('/board/api/review/list',{cache:'no-store',headers:{Accept:'application/json'}});const l=await r.json();
+for(const x of (Array.isArray(l)?l:[]).filter(x=>/^curate-/.test(x.id))){if(need.every(id=>tids[id]))break;if(tseen.has(x.id))continue;tseen.add(x.id);
+const q=await fetch('/board/api/review/'+encodeURIComponent(x.id),{cache:'no-store'});const j=await q.json().catch(()=>null);
+for(const t of ((j&&j.data&&j.data.tabs)||[]))for(const g of t.groups||[])if(g.readonly)for(const it of g.items||[])if(it.trash_id)tids[it.id]=it.trash_id}}catch(e){}finally{tbusy=false}return tids}
+async function addButtons(){const cards=[...document.querySelectorAll('#rvPanel .card[id^="card-a"]')].filter(c=>!c.querySelector('.cur-restore'));if(!cards.length)return;const need=cards.map(c=>c.id.slice(5));const m=need.every(id=>tids[id])?tids:await trashIds(need);
+for(const card of cards){const tid=m[card.id.slice(5)];if(!tid||card.querySelector('.cur-restore'))continue;
+const d=document.createElement('div');d.className='cur-restore';d.innerHTML='<button class="btn ghost" type="button">還原這筆</button>';
+d.firstChild.addEventListener('click',async ev=>{const bt=ev.currentTarget;bt.disabled=true;bt.textContent='還原中…';
+try{const r=await fetch('/board/api/memory/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trash_id:tid})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);bt.textContent='已還原 ✓'}catch(e){bt.disabled=false;bt.textContent='還原失敗：'+String(e.message||e).slice(0,60)}});card.append(d)}}
+const start=()=>{load();const p=document.getElementById('rvPanel');if(p)new MutationObserver(addButtons).observe(p,{childList:true,subtree:true})};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()})();</script>
+<!-- 3.0 本人記憶抽問：每天 1～2 題「這筆還對嗎？」 --><style id="qz">
+#rtQuiz{border:1px solid var(--bd);background:var(--card);border-radius:10px;padding:10px 14px;margin:0 0 12px}
+#rtQuiz h2{font-size:15px;margin:0 0 6px}#rtQuiz .qi{border-top:1px solid var(--bd);padding:8px 0}#rtQuiz .qi:first-of-type{border-top:0}
+#rtQuiz .qt{white-space:pre-wrap;overflow-wrap:anywhere}#rtQuiz .qm{font-size:12.5px;color:var(--mut);margin:2px 0 6px}
+#rtQuiz .qb{display:flex;flex-wrap:wrap;gap:6px}#rtQuiz textarea{width:100%;min-height:54px;margin-top:6px;font:inherit}
+#rtQuiz .qd{color:var(--ok);font-size:13.5px}#rtQuiz .qe{color:var(--bad);font-size:13px}
+</style><script>(()=>{'use strict';
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DONE={yes:'✓ 已確認',fix:'✓ 已記下更正',skip:'— 跳過，30 天內不再問'};
+function box(){let b=document.getElementById('rtQuiz');if(b)return b;const h=document.querySelector('.memory-heading');if(!h)return null;b=document.createElement('section');b.id='rtQuiz';b.hidden=true;b.setAttribute('aria-labelledby','qzT');h.after(b);return b}
+async function send(id,verdict,text,row){const err=row.querySelector('.qe');err.textContent='';row.querySelectorAll('button').forEach(x=>x.disabled=true);
+try{const r=await fetch('/board/api/experience/quiz/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,verdict,text})});const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(j.error||r.status);row.querySelector('.qb').outerHTML='<div class="qd">'+E(DONE[verdict])+'</div>';const t=row.querySelector('textarea');if(t)t.remove()}
+catch(e){err.textContent='沒存成：'+String(e.message||e).slice(0,80);row.querySelectorAll('button').forEach(x=>x.disabled=false)}}
+function render(j){const b=box();if(!b)return;const items=(j&&j.items)||[];if(!items.length){b.hidden=true;return}b.hidden=false;
+b.innerHTML='<h2 id="qzT">今天問你 '+items.length+' 題：這筆關於你的記憶還對嗎？</h2>'+items.map(it=>'<div class="qi" data-id="'+E(it.id)+'"><div class="qt">'+E(it.text)+'</div>'+((it.feet||[]).length?'<div class="qm">你之前補充過：<br>'+(it.feet||[]).map(E).join('<br>')+'</div>':'')+'<div class="qm">'+E([it.category,it.when,it.confidence].filter(Boolean).join('・'))+'</div>'
++(it.done?'<div class="qd">'+E(DONE[it.done]||'已回答')+'</div>':'<div class="qb"><button class="btn" type="button" data-v="yes">對</button><button class="btn ghost" type="button" data-v="fix">不對，改成…</button><button class="btn ghost" type="button" data-v="skip">跳過</button></div>')+'<div class="qe" role="status"></div></div>').join('');
+b.querySelectorAll('.qi').forEach(row=>row.addEventListener('click',ev=>{const bt=ev.target.closest('button[data-v]');if(!bt)return;const v=bt.dataset.v,id=row.dataset.id;
+if(v!=='fix')return send(id,v,'',row);let t=row.querySelector('textarea');if(!t){t=document.createElement('textarea');t.placeholder='哪裡不對？寫正確的版本';row.querySelector('.qb').after(t);t.focus();bt.textContent='送出更正';return}
+if(!t.value.trim()){t.focus();return}send(id,'fix',t.value,row)}))}
+async function load(){try{const r=await fetch('/board/api/experience/quiz',{cache:'no-store',headers:{Accept:'application/json'}});if(!r.ok)return;render(await r.json())}catch(e){}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',load);else load()})();</script>
 </body></html>

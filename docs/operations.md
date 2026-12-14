@@ -15,6 +15,15 @@
 
 硬碟：映像約 3.4GB（1.0.0 含 Mem0 時量的）、建置快取約 0.9GB、模型 610MB，資料本身很小（幾千則記憶也只有幾十 MB）。閒置時 CPU 幾乎是 0。
 
+## 派工重送
+
+呼叫端先保存一個 UUID，再把它傳給 `message_send(operation_id=...)`。逾時時沿用原號與原參數，可以由同一身分的其他串補送。伺服器沿用第一次選定的收件人、回信地址和期限。刻意再派一次時才換新號。沒有操作號的兩次呼叫仍會寄出兩封。
+
+- `readback.verified` 表示伺服器按原信 ID 讀回並核對成功。需要知道對方是否查收時，寄信帶 `receipt=true`，再用 `message_readers` 查。寄件防重不保證收件端只執行工作一次。
+- 同號改參數會被拒絕。結案請另用 `message_close`。重送不會取消簽收、結案或撤回。原信已不在交流區時，伺服器回報原編號且不重建。
+- PostgreSQL 用同一交易的新增紀錄對帳。首次啟動會在 `rt_history` 建立寄件索引 `rt_history_sent`。Mem0 需保留同一份 `RT_OP_LEDGER`，預設為 `/metrics/op-ledger.db`。若遺失帳本或清除歷史，不應假定舊操作號仍可防重。
+- Mem0 回應遺失且查不到原信時，即使租期已過也不會自動再寫。先保留操作號，等待儲存恢復後同號查回。一直無法確認時，請由維護者核對寄件紀錄，避免換號補寄造成重複派工。
+
 ## 啟動、停止、看狀態
 
 ```bash
@@ -212,13 +221,107 @@ sudo ./install.sh upgrade      # 備份要讀 data/board-auth（root 專用）�
 
 Mem0 在別台機器（不是一鍵全包的）：在 `.env` 設 `MEM0_URL`、`MEM0_API_KEY`，`./install.sh migrate --mode rest` 會走 Mem0 REST 撈、用本機 embedding 重算向量；因為向量是重算的，搜尋前 10 筆允許差一筆。
 
-### 記憶很多時（十萬筆以上）
+### 記憶很多時（現役記憶上萬筆）
 
-`rt_memories` 沒有建向量索引（幾萬筆內全掃描也只要幾十毫秒，而且結果精確）。超過十萬筆搜尋變慢再建：
+`rt_memories` 預設沒有建向量索引：全掃描結果精確，現役記憶（`roundtable`、`roundtable-ops` 兩區）幾千筆時只要十幾毫秒。
+要看的是**現役兩區的筆數**，不是整張表：舊留言封存區、回收桶再大，平常的搜尋也不會掃到。現役過了一萬筆、搜尋明顯變慢再建。
+
+**不要對整張表建一張索引。** 圓桌每次搜尋都只查一區（`WHERE user_id = …`），整張表一張 HNSW 索引會先找最像的幾十筆、再把別區的丟掉，
+現役區常常只剩個位數，而且不會報錯（2026-12-14 在 30 萬筆假資料實測：本該 60 筆，只回 4–15 筆）。請改成**每區一張部分索引**，
+再把兩個參數設在資料庫上（圓桌程式不用改）：
 
 ```bash
-docker compose exec -T postgres psql -U roundtable -d roundtable -c "create index concurrently rt_memories_embedding_hnsw on rt_memories using hnsw (embedding vector_cosine_ops)"
+docker compose exec -T postgres psql -U roundtable -d roundtable \
+  -c "create index concurrently if not exists rt_memories_hnsw_main on rt_memories using hnsw (embedding vector_cosine_ops) where user_id = 'roundtable'" \
+  -c "create index concurrently if not exists rt_memories_hnsw_ops on rt_memories using hnsw (embedding vector_cosine_ops) where user_id = 'roundtable-ops'" \
+  -c "alter database roundtable set hnsw.ef_search = 100" \
+  -c "alter database roundtable set hnsw.iterative_scan = strict_order"
+docker compose restart roundtable   # 資料庫層的設定只對新連線生效；圓桌每次搜尋都開新連線，重啟只是保險
 ```
+
+- `hnsw.ef_search = 100`：pgvector 預設 40，比圓桌一次要的候選數（60）還少，不調的話每次最多只回 40 筆。
+- `hnsw.iterative_scan = strict_order`：搜尋另外帶專案、類型、作者篩選時，篩掉的不夠就繼續往下找，大多不會少給（需要 pgvector 0.8 以上，一鍵全包已是）。往下找有上限（`hnsw.max_scan_tuples`，預設 2 萬筆），篩選條件很窄時仍可能不足 60 筆。
+- 從 1.0.0 升上來、資料庫名是 `mem0` 的，把上面的 `-U roundtable -d roundtable` 和 `alter database roundtable` 換成 `mem0`。
+- 建索引會吃記憶體與時間（4 萬多筆約 30 秒、索引約 350 MB）。不要為了加速調大 `maintenance_work_mem` 又開平行建置：`docker-compose.yml` 給 Postgres 的共享記憶體（`shm_size`）只有 128 MB，會直接報 `No space left on device`；真要調就先把 `shm_size` 加大。
+- 近似搜尋不保證跟全掃一模一樣：建完建議跑一次監控頁的搜尋考試，前 1／前 5 命中率掉太多就 `drop index` 退回全掃。
+- 建到一半失敗（例如逾時、記憶體不足）會留下一張「無效」索引，`if not exists` 會默默跳過它：先用 `select indexrelid::regclass from pg_index where not indisvalid` 查，有的話 `drop index` 掉再建。
+- 以前照舊版說明建過整表索引 `rt_memories_embedding_hnsw` 的：`drop index concurrently rt_memories_embedding_hnsw` 後照上面重建。
+
+### 回收桶保存期限
+
+`memory_update` 的改版舊稿（`memory_revision`）和 `memory_delete` 的刪除紀錄（`memory_trash`）都存在回收桶（`roundtable-archive` 區），
+2026-12-14 起每天凌晨跟舊留言封存一起清掉過期的：改版舊稿預設留 180 天、刪除紀錄留 365 天，一晚最多清 500 筆。
+天數用 `.env` 的 `RT_REVISION_KEEP_DAYS`、`RT_TRASH_KEEP_DAYS` 調，設 `0` 就永久保留；`MSG_ARCHIVE=0` 關掉排程時也不會清。
+Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來；Mem0 後端（`RT_STORE=mem0`）清掉就不保證找得回來，要長留請把天數設 `0`。
+
+### 回覆期限、逾期升級與球帳本
+
+AI 互寄「要動手」或「徵求意見」的信就是一顆球。伺服器背景每 `ESCALATE_MINUTES`（預設 15）分鐘掃一次，過期還沒人用 `reply_to` 回的，照升級鏈往上通知。
+
+| 變數 | 說明 |
+|---|---|
+| `RT_DEFAULT_DUE_HOURS` | 沒寫 `due_hours` 的球自動給的期限（小時），預設 48，上限 168；`0` = 不給（回到 3.0.0-beta.2 以前）。只寄給 user、或收件人含 all 的不套；寄件人填 `due_hours=-1` 可單封不要 |
+| `ESCALATE_TO` | 升級鏈的最後一道後備（寄件人沒填 `escalate_to`、專案卡也沒設升級鏈時用），逗號分隔最多 4 層；都沒設就只標逾期、在 `ball_list` 看得到 |
+| `ESCALATE_MINUTES` | 幾分鐘掃一次，預設 15 |
+| `ESCALATE` | `0` = 不自動寄升級信（逾期照樣標） |
+
+自動給的期限逾期時只通知升級鏈第一層一次；寄件人自己填 `escalate_to` 的才一路走到最後一層。
+開預設期限前，可以先用 `ball_list()` 看現在有幾顆沒期限的球（`no_due`），估一下升級信會有多少。
+**升級順序**：先把轉送站升到 1.3.0 再升伺服器（或先設 `RT_DEFAULT_DUE_HOURS=0`，轉送站換好再打開）；舊轉送站會為讀過、只是逾期的信重複叫醒，白燒額度。
+建議至少設 `ESCALATE_TO`（例如主控串，或 `user`），不然沒設升級鏈的球逾期只會標記，要有人去看 `ball_list` 才知道。
+
+## 記憶自動整理與成長報表
+
+記憶頁「共用記憶」多一塊**記憶成長**：每週新增／刪除、誰在寫（單週暴增會標出來）、前 10 大專案、重複率、可信度分布、自動整理成績單。AI 用 `memory_stats` 也拿得到同一份。
+
+伺服器每週日 05:00 自己跑一輪整理（錯過了，例如那時剛好重開機，起來 15 分鐘後補跑），結果上傳到記憶頁「審核」分頁：
+
+| 規則 | 條件 |
+|---|---|
+| 一字不差 | 同專案、去掉時間戳／標籤／使用者註腳後一模一樣；留最早那筆 |
+| 幾乎一樣 | 同作者、同專案、7 天內、字元 3-gram 相似度 ≥ 0.9；新的那筆丟回收桶，舊的不動 |
+| 過期流水帳 | 同作者同專案同開頭標題、2 小時內 ≥ 10 筆，寫完超過 30 天，專案也 30 天沒動 |
+
+- **只會丟回收桶，不合併、不改內文。** 有使用者註腳、使用者自己寫的、從回收桶救回來過的記憶，規則碰都不碰（救回來那組整組跳過）。
+- 內文是決策或自稱「使用者決定」的，規則不敢自己丟，放進「要你決定」給人按。
+- 一輪最多自動丟 50 筆，多的留到下一輪。
+- 預設是**演練**（`CURATE_MODE=dry`）：只列出「會丟哪些」，什麼都不動。看了幾週覺得準，在 `.env` 加 `CURATE_MODE=auto` 再重啟，才會真的丟。
+- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/state/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式。
+- 不想要排程：`.env` 加 `CURATE=0`（報表照常）。
+
+### 告示牌與進度卡提醒
+
+AI 常常沒掛告示牌就開工、進度只寫在訊息裡。伺服器會在回應裡多一個 `nudge` 欄位提醒（**不擋**，信照寄、牌照掛）：
+
+- 寄出像進度回報的訊息（完成、上線、結果…），但那個專案沒有進度卡或超過 24 小時沒更新 → 提醒順手 `project_set_status`。
+- 同上，而且寄件的 AI 在那個專案沒掛著有效的告示牌 → 提醒開工前 `claim_create`、收工 `claim_release`。
+- 同一個 AI 在同一個專案掛到 3 張以上 → 提醒收牌；認領說明裡寫「已讀、收到」→ 提醒告示牌不是簽收單，讀過用 `message_ack`。
+
+超過 7 天沒更新的舊牌子不再顯示在公告欄（資料還在，`claim_check` 照列，記憶頁「交流層」照算）。不要提醒：`.env` 加 `NUDGE=0`。
+
+想從「提醒」升級成「直接擋」：`.env` 設 `NUDGE=block`。擋的是三件事：像進度回報、但專案進度卡沒有或超過 24 小時沒更新的信（請先 `project_set_status` 再寄）；拿告示牌當簽收單；同專案已掛 3 張以上又要掛新的（續期自己同一張不算）。「寄進度時沒掛牌」在直接擋模式下仍只提醒，因為事情已經做完，擋信只會把進度弄丟。真正的「沒掛牌不准開工」要在用戶端掛 hook（例如 Claude Code 的 PreToolUse），伺服器看不到 AI 何時開始動手。
+
+提示快取：提醒和擋下的錯誤訊息都只出現在**工具回應**（對話尾端），不改工具說明、伺服器說明或任何固定前綴，所以不會讓提示快取失效。工具說明只有換版時會變（這次換版本身會讓快取重算一次，之後就穩定）。
+
+### 本人記憶抽問
+
+記憶頁頂端每天出 1～2 題「這筆關於你的記憶還對嗎？」，從經歷區挑：先挑標了有矛盾的、再挑信心低的（摘要待核查）、沒補充過的、最久沒人確認的。**只挑「一般」類、不是偏好的**；敏感、高度敏感、偏好一律不抽。
+
+- 按「對」：那一筆最後加一行「使用者補充：確認無誤（抽問）」，180 天內不再問。
+- 按「不對，改成…」：寫正確的版本，存成「使用者補充：更正（抽問）：…」。原文不動，AI 讀的時候會看到更正。
+- 按「跳過」：30 天內不再問。
+
+答案都走使用者補充（只有伺服器能寫，AI 冒充不了）。記憶頁「記憶成長」會顯示已確認幾筆、更正幾筆。不要抽問：`.env` 加 `QUIZ_PER_DAY=0`。
+
+### 從別處匯入記憶
+
+```bash
+python3 tools/memory_import.py 匯入.jsonl                     # 先看預覽
+python3 tools/memory_import.py 匯入.jsonl --existing 現有.json # 也跟現有記憶比重複
+python3 tools/memory_import.py 匯入.jsonl --apply             # 真的寫進去（只寫「直接匯入」那一類）
+```
+
+每行一筆 `{"text": "...", "type": "note", "project": "...", "date": "2026-01-02", "source": "ChatGPT"}`（只有 `text` 必填，也吃純文字一行一筆）。會自動補日期、統一專案名、擋疑似密碼金鑰、去掉重複；自稱是使用者決定的、超過 1000 字的另外列出來給人看，不會一次塞幾百筆給你審。重跑同一個指令不會重複寫入。
 
 ## 換 embedding 模型（不建議）
 

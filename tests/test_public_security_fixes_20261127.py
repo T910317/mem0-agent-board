@@ -1,6 +1,6 @@
 """公開版安全修補的補強（審查後修正，2026-11-27）：
 - install.sh 的 /health 自我檢查要帶權杖（不帶權杖只回 ok、store_ok，檢查會誤判失敗）
-- 錯誤原文：復原、經歷區補充、乒乓與優先順序、審核上傳，都不能把儲存層的原文回給網頁或寫進狀態
+- 錯誤原文：復原、經歷區補充、優先順序（乒乓開關已於 3.0 移除）、審核上傳，都不能把儲存層的原文回給網頁或寫進狀態
 - 時間欄位解析失敗時放進網頁的備用字串要跳脫
 """
 import os
@@ -72,11 +72,12 @@ def test_review_do_then_revert_failure_does_not_leak(monkeypatch):
 def test_experience_footnote_does_not_leak(monkeypatch, capsys):
     monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
     monkeypatch.setattr(server, "_memory_busy", lambda: None)
-    monkeypatch.setattr(server, "_exp_find", lambda rid: {"content": "old", "version": "v1"})
+    monkeypatch.setattr(server, "_exp_find", lambda rid: {"record_id": rid, "content": "old", "version": "v1", "record_revision": 1})
 
     class St:
         def update(self, *a, **k):
             raise RuntimeError(SECRET)
+        edit_note = update
     monkeypatch.setattr(server, "_exp_store", lambda: St())
     rid = next(c for c in ("exp-20261127-abc", "exp_20261127_abc", "a" * 12, "0123456789abcdef", "abc") if server.EXP_ID_RE.match(c))
     r = client.post(f"/board/api/experience/{rid}/footnote", auth=AUTH, headers=ORIGIN, json={"text": "hi"})
@@ -91,27 +92,33 @@ def test_exp_error_keeps_plain_messages():
     assert server._exp_error(ValueError("經歷區找不到這一條")) == "經歷區找不到這一條"
 
 
-def test_keyerror_pingpong_and_priority_do_not_leak(monkeypatch):
+def test_keyerror_priority_does_not_leak(monkeypatch):
     monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
 
     def boom(*a, **k):
         raise KeyError("internal_column_secret")
-    monkeypatch.setattr(server, "_project_pingpong", boom)
     monkeypatch.setattr(server, "_project_priority", boom)
-    r1 = client.post("/board/api/project/pingpong", auth=AUTH, headers=ORIGIN, json={"project": "x", "on": True})
-    r2 = client.post("/board/api/project/priority", auth=AUTH, headers=ORIGIN, json={"project": "x", "priority": 1})
-    assert "internal_column_secret" not in r1.text + r2.text
-    assert r1.status_code == 400 and r2.status_code == 400
+    r = client.post("/board/api/project/priority", auth=AUTH, headers=ORIGIN, json={"project": "x", "priority": 1})
+    assert "internal_column_secret" not in r.text
+    assert r.status_code == 400
 
 
-def test_plain_lookuperror_pingpong_still_shown(monkeypatch):
+def test_plain_lookuperror_priority_still_shown(monkeypatch):
     monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
 
     def nf(*a, **k):
         raise LookupError("找不到這個專案")
-    monkeypatch.setattr(server, "_project_pingpong", nf)
-    r = client.post("/board/api/project/pingpong", auth=AUTH, headers=ORIGIN, json={"project": "x", "on": True})
+    monkeypatch.setattr(server, "_project_priority", nf)
+    r = client.post("/board/api/project/priority", auth=AUTH, headers=ORIGIN, json={"project": "x", "priority": 1})
     assert r.status_code == 404 and "找不到這個專案" in r.text
+
+
+def test_pingpong_endpoint_removed(monkeypatch):
+    """乒乓開關已移除：舊頁面送來的切換請求不會寫到任何資料。"""
+    monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
+    assert not hasattr(server, "_project_pingpong")
+    r = client.post("/board/api/project/pingpong", auth=AUTH, headers=ORIGIN, json={"project": "x", "on": True})
+    assert r.status_code >= 400
 
 
 def test_review_upload_does_not_leak(monkeypatch, capsys):

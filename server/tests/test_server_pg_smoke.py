@@ -79,7 +79,7 @@ def run(dsn):
         _stubmod(n)
     _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
     _stubmod("experience_store", register=lambda *a, **k: None)
-    os.environ.update({"RT_STORE": "pg", "DATABASE_URL": dsn, "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "EMB_DIMS": str(DIMS), "MSG_ARCHIVE": "0",
+    os.environ.update({"RT_STORE": "pg", "DATABASE_URL": dsn, "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "EMB_DIMS": str(DIMS), "MSG_ARCHIVE": "0",
                        "MCP_TOKEN_CLAUDE": "t1", "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_HERMES": "t3"})
     os.environ.pop("MEM0_API_KEY", None)
     sys.path.insert(0, NEW_DIR)

@@ -30,7 +30,7 @@ _TIMES = frozenset(('recall_ms', 'keyword_ms', 'list_fetch_ms', 'list_lock_wait_
                     'write_lock_wait_ms', 'rerank_ms', 'worker_queue_ms'))
 _CODES = frozenset(('OK', 'VERSION_CONFLICT', 'SESSION_SCOPE', 'INVALID_ARGUMENT',
                     'VALUE_ERROR', 'UPSTREAM_TIMEOUT', 'UPSTREAM_HTTP',
-                    'UPSTREAM_CONNECT', 'CANCELLED', 'INTERNAL_EXCEPTION'))
+                    'UPSTREAM_CONNECT', 'CANCELLED', 'INTERNAL_EXCEPTION', 'CIRCUIT_OPEN'))
 
 
 def set_sink(sink):

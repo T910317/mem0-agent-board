@@ -43,7 +43,7 @@ for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
 _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
 REVIEWS = tempfile.mkdtemp(prefix="board-reviews-")
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "REVIEW_DIR": REVIEWS,
+os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "REVIEW_DIR": REVIEWS,
                    "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})
 
 DB = []
@@ -123,7 +123,8 @@ for i in range(60):
            "source_text": ["（假資料的原句，頁面不該出現）"]}
     S.EXPERIENCE.add(rec)
 r = S._exp_find("demo-003")
-S.EXPERIENCE.update("demo-003", {"content": r["content"] + "\n2026-10-16 使用者補充：（假資料）之前補過的一句"}, r["version"])
+S._as_user(S.EXPERIENCE.edit_note, "demo-003", r["version"], r["record_revision"],
+           "2026-10-16 使用者補充：（假資料）之前補過的一句")
 
 # ---- 假資料：一份大量匯入的審核清單 ----
 review = {"id": "demo-import", "title": "ChatGPT 匯入審核（假資料）", "created": "2026-10-18",
