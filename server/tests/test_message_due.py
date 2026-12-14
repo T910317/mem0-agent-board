@@ -43,7 +43,7 @@ _stubmod("experience_store", register=lambda *a, **k: None)
 
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
+os.environ.update({"RT_DEFAULT_DUE_HOURS": "0", "RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
                    "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_PC": "t3", "MCP_TOKEN_CODEX_MAX": "t4",
                    "MCP_TOKEN_HERMES_GAMMA": "t5", "MCP_TOKEN_HERMES_BETA": "t6"})
 
@@ -133,7 +133,7 @@ STORE.append({"id": str(uuid.uuid4()), "memory": "x", "metadata": {"type": "note
 s = as_("claude-laptop")
 check("沒 needs_action 也沒徵求意見不能設期限", raises(lambda: s.message_send("codex-laptop", "一般信", due_hours=2)))
 check("期限超過上限擋下", raises(lambda: s.message_send("codex-laptop", "太久", needs_action=True, due_hours=200)))
-check("期限負數擋下", raises(lambda: s.message_send("codex-laptop", "負的", needs_action=True, due_hours=-1)))
+check("期限負數＝不要期限（球帳本：用來關掉預設期限）", "due_at" not in get(sid(s.message_send("codex-laptop", "負的", needs_action=True, due_hours=-1)))["metadata"])
 check("escalate_to 亂寫擋下", raises(lambda: s.message_send("codex-laptop", "亂寫", needs_action=True, due_hours=1, escalate_to="nobody")))
 
 plain = sid(s.message_send("codex-laptop", "沒期限的信", needs_action=True))
