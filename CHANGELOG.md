@@ -9,6 +9,7 @@
 - `/board/api/monitor/series` 多 `alerts`（白話警報，固定看 24 小時）與 `rerank`（保險絲狀態）兩欄；新增 `/board/api/monitor/monthly?month=YYYY-MM` 月報（跟上個月比）。監控頁加「警報」「月報」兩段（網頁 2.27.0）。
 - 新增 `GET /ha/state`：設了 `RT_HA_TOKEN` 才有，只認這把鑰匙（MCP 權杖不算），回一份扁平數字給 Home Assistant 的 RESTful 感測器；通知交給 HA。設定範例見 [docs/home-assistant.md](docs/home-assistant.md)。
 - 警報門檻：`MONITOR_ALERT_*`（見同一份文件）。
+
 **記憶同號重送也讀回核對**
 - `memory_add` 帶同一個 `operation_id` 重送時，改用第一次新增的歷史紀錄核對原稿，再用完整編號讀回；中間被改過、查不到或歷史不足就明說「未核實」，只回編號和單號，不把後來改過的內容當原稿回給你。
 
