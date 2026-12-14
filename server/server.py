@@ -710,7 +710,7 @@ def _priority(md: dict) -> int:
     return int(v) if v in ("1", "2", "3", "4", "5") else 0
 
 
-def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) -> dict:
+def _write_readback(memory_id: str, text: str | None, metadata: dict, agent_id=None) -> dict:
     """按完整 ID 直接讀儲存層；結果未知時不重寫、不猜 ID、不帶出他筆內容。"""
     out = {"verified": False, "id": memory_id or None,
            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
@@ -724,6 +724,8 @@ def _write_readback(memory_id: str, text: str, metadata: dict, agent_id=None) ->
         return dict(out, reason="not_found", retry_write=False)
     if not isinstance(row, dict) or not isinstance(row.get("metadata"), dict):
         return dict(out, reason="invalid_record", retry_write=False)
+    if text is None:
+        return dict(out, reason="original_unknown", retry_write=False)
     if (row.get("id") != memory_id or row.get("memory") != text
             or row.get("user_id") != _uid_for(metadata["type"])
             or any(row["metadata"].get(k) != v for k, v in metadata.items())
@@ -947,6 +949,24 @@ def claim_release(project: str, target: str, session: str = "") -> dict:
     return out
 
 
+def _replay_text(mid: str, tag: str, original: str, stamped: bool) -> str | None:
+    """操作指紋不含自動時間。只認同一筆的原始新增紀錄，改過又改回也不當作原版。"""
+    history = _review_history(mid) if mid else None
+    if not history or len(history) != 1 or history[0].get("event") != "ADD":
+        return None
+    text = history[0].get("new_memory")
+    if not isinstance(text, str):
+        return None
+    if stamped:
+        stamp = text[len(tag):len(tag) + 17]
+        try:
+            dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M ")
+        except ValueError:
+            return None
+        original = stamp + original
+    return text if text == tag + original else None
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_add(type: str, project: str, content: str, session: str = "", operation_id: str = "") -> dict:
     """新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
@@ -980,7 +1000,19 @@ def memory_add(type: str, project: str, content: str, session: str = "", operati
         _list_patch((row or {}).get("id"), uid=_uid_for(type))
         res = _added(row)
         if not created:
-            return {"by": me, "result": res, "week_count": None, "replayed": True}
+            mid = row.get("id")
+            text = _replay_text(mid, tag, original, body != original)
+            readback = _write_readback(mid, text, {**metadata, "updated_by": None, "revision": None}, me)
+            # add_once 可能回傳修改後的內容。只沿用同一 ID 的單號，不回傳未核對的原始回應。
+            item = {"id": mid, "event": "ADD"}
+            for r in _items(res):
+                if isinstance(r, dict) and mid and r.get("id") == mid and isinstance(r.get("ref"), str):
+                    item["ref"] = r["ref"]
+                    break
+            if readback["verified"]:
+                item["memory"] = text
+            return {"by": me, "result": {"results": [item]}, "readback": readback,
+                    "week_count": None, "replayed": True}
     else:
         res = _add(tag + body, metadata)
     mid = _first_id(res)
@@ -3771,6 +3803,73 @@ RERANK_MODEL = os.environ.get("MEM0_RERANK_MODEL", "bge-reranker-v2-m3")  # llam
 RERANK_TOPN = int(os.environ.get("MEM0_RERANK_TOPN", "15"))  # 2026-11-30 由 20 改 15：200 題實測第 1 名、前 5 名命中都沒掉，排序耗時 p50 628→470、p95 892→656 ms
 RERANK_TIMEOUT = float(os.environ.get("MEM0_RERANK_TIMEOUT", "4"))
 RERANK_DOC_CHARS = 1500  # 每則送多少字；模型上限 512 字詞，中文約一字一詞，再長也看不到
+# 保險絲（斷路器，2026-12-14）：重排序那台掛掉或卡住時，以前每次搜尋都要白等 RERANK_TIMEOUT（4 秒）才退回，
+# 搜尋中位數（P50）整個被拖成好幾秒。現在連續 RERANK_TRIP 次失敗（含「成功但比 RERANK_SLOW_MS 還慢」）就跳脫，
+# 接下來 RERANK_COOLDOWN 秒直接用混合排序、不打過去；時間到放一次試探，通了才恢復。
+RERANK_TRIP = max(1, int(os.environ.get("MEM0_RERANK_TRIP", "3")))
+RERANK_COOLDOWN = max(1.0, float(os.environ.get("MEM0_RERANK_COOLDOWN", "60")))
+RERANK_SLOW_MS = float(os.environ.get("MEM0_RERANK_SLOW_MS", "2500"))  # 0＝慢不算數；單次 p95 約 0.66 秒，忙時排隊會變長，門檻放寬免得誤跳
+_rk_lock = threading.Lock()
+_rk = {"strikes": 0, "open_until": 0.0, "probe_until": 0.0, "trips": 0, "skipped": 0, "fails": 0, "slow": 0, "last_ms": None,
+       "last_code": "", "tripped_at": None}
+
+
+def _rk_note(ok: bool, ms: float, code: str = "") -> None:
+    """記一次重排序的結果，必要時跳脫保險絲。ok＝拿到可用的排序；慢也算 ok，但會累積一次「警告」。"""
+    slow = ok and RERANK_SLOW_MS > 0 and ms > RERANK_SLOW_MS
+    with _rk_lock:
+        _rk["probe_until"] = 0.0  # 試探（如果有）結束了
+        _rk["last_ms"] = round(ms, 1)
+        if ok and not slow:
+            _rk["strikes"], _rk["open_until"], _rk["last_code"] = 0, 0.0, ""
+            return
+        if slow:
+            _rk["slow"] += 1
+            _rk["last_code"] = "SLOW"
+        else:
+            _rk["fails"] += 1
+            _rk["last_code"] = code or "UPSTREAM_HTTP"
+        _rk["strikes"] += 1
+        if _rk["strikes"] >= RERANK_TRIP:
+            if _rk["strikes"] == RERANK_TRIP:  # 剛跳脫才記一次；試探又失敗只延長冷卻
+                _rk["trips"] += 1
+                _rk["tripped_at"] = time.time()
+                print(f"[搜尋排序] 保險絲跳脫：連續 {_rk['strikes']} 次失敗或太慢（{_rk['last_code']}），"
+                      f"{RERANK_COOLDOWN:.0f} 秒內不打重排序", flush=True)
+            _rk["open_until"] = time.monotonic() + RERANK_COOLDOWN  # 用單調時鐘：校時跳動不影響冷卻長短
+
+
+def _rk_allow() -> bool:
+    """保險絲沒跳、或冷卻到期（放這一次當試探，試探回來前別的搜尋照樣跳過）就回 True。
+    「連續」是跨執行緒算的：跳脫前就出發、之後才成功的舊請求也會讓保險絲提早恢復，這是刻意的（它確實通了）。"""
+    with _rk_lock:
+        if _rk["strikes"] < RERANK_TRIP:
+            return True
+        now = time.monotonic()
+        if now >= _rk["open_until"] and now >= _rk["probe_until"]:
+            # 試探進行中：其他人先別打。httpx 的逾時是每個階段各算，整趟可能超過 RERANK_TIMEOUT，
+            # 所以靠 _rk_note 清掉旗標；這裡的期限只是萬一沒回報時的保底
+            _rk["probe_until"] = now + 3 * RERANK_TIMEOUT + 5
+            return True
+        _rk["skipped"] += 1
+        return False
+
+
+def rerank_breaker() -> dict:
+    """給監控與 Home Assistant 看的保險絲狀態；state＝off（沒開重排序）／closed（正常）／open（跳脫中）。"""
+    with _rk_lock:
+        d = dict(_rk)
+    now = time.monotonic()
+    if not RERANK_ENABLED:
+        state = "off"
+    elif d["strikes"] >= RERANK_TRIP:  # 冷卻到期但試探還沒成功，也算跳脫中
+        state = "open"
+    else:
+        state = "closed"
+    return {"state": state, "strikes": d["strikes"], "trips": d["trips"], "skipped": d["skipped"],
+            "fails": d["fails"], "slow": d["slow"], "last_ms": d["last_ms"], "last_code": d["last_code"],
+            "reopen_in_s": max(0, round(d["open_until"] - now)) if state == "open" else 0,
+            "trip": RERANK_TRIP, "cooldown_s": RERANK_COOLDOWN, "slow_ms": RERANK_SLOW_MS, "timeout_s": RERANK_TIMEOUT}
 
 
 _rerank_http = ClientPool()
@@ -3783,6 +3882,10 @@ def _rerank(query: str, order: list, texts: dict) -> list:
     head = order[:max(0, RERANK_TOPN)]
     if len(head) < 2:
         return order
+    if not _rk_allow():  # 保險絲跳脫中：不等，直接用混合排序
+        _diag.flag("rerank_fallback", "CIRCUIT_OPEN")
+        return order
+    t0 = time.perf_counter()
     try:
         with _rerank_http.client() as _http:
             r = _http.post(RERANK_URL + "/v1/rerank", timeout=RERANK_TIMEOUT,
@@ -3799,9 +3902,11 @@ def _rerank(query: str, order: list, texts: dict) -> list:
         if not score:
             raise ValueError("回傳沒有任何結果")
     except Exception as e:
+        _rk_note(False, (time.perf_counter() - t0) * 1000, _diag.error_code(e))
         _diag.flag("rerank_fallback", _diag.error_code(e))
         print(f"[搜尋排序] 退回混合排序：{_diag.error_code(e)}", flush=True)
         return order
+    _rk_note(True, (time.perf_counter() - t0) * 1000)
     # 有分數的照分數排（同分維持原順序）；萬一有幾則沒拿到分數，接在有分數的後面照原順序
     ranked = sorted(score, key=lambda k: -score[k]) + [k for k in range(len(head)) if k not in score]
     return [head[k] for k in ranked] + order[len(head):]
@@ -3850,8 +3955,11 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
     """搜尋共用記憶（比意思，也比對 IP、VM 編號等英數詞）。預設只搜決策、筆記、進度卡，留言要帶 messages=true；可用 project、type 縮小範圍。"""
     q = _clean(query, "query", 500)
     key = q.strip().lower()
-    if re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", key):  # 只打編號：直接回那則全文（還沒拿到 memory_get 的舊連線也能用）
-        got = [r for r in memory_get(key) if "error" not in r]
+    if _memory_id_prefix(key):  # 只打編號：直接回那則全文（還沒拿到 memory_get 的舊連線也能用）
+        try:
+            got = [r for r in memory_get(key) if "error" not in r]
+        except ShownError:  # 點讀暫時不可用時，舊客戶端仍能做一般搜尋
+            got = []
         if got:
             return [{**r, "score": 1.0} for r in got]
     filters = {}
@@ -3917,7 +4025,7 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
 def memory_list(project: str = "", type: str = "", limit: int = LIST_PAGE, offset: int = 0, full: bool = False) -> dict:
     """盤點用：依專案、類型列出記憶，最近有動靜的在前，一次最多 50 則（limit 最多 200），用 offset 往後翻頁
     （回傳的 next_offset 是下一頁；沒有下一頁就是 null）。每則只回精簡版；要全文用 memory_get，或帶 full=true。
-    找特定的事請用 memory_search，比較省。超過 14 天的留言已自動封存，不會列出。"""
+    找特定的事請用 memory_search。已封存的留言不列出。滿 14 天時，仍欠簽收或回覆的查收信會連同回覆串保留。"""
     p = _proj(project) if project.strip() else None
     t = type.strip() or None
     rows = [m for m in _list_all() if _match(m, project=p, type=t) and not _msg_hidden(m)]
@@ -4037,38 +4145,30 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def memory_get(ids: str) -> list:
-    """讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。"""
+    """讀記憶全文（含 version）。ids 可填完整 UUID 或前 8 碼以上，用逗號隔開，一次最多輸入 10 個。
+    相同編號不分大小寫，只回第一次。多筆依序回傳，請逐筆看有沒有 error，找不到或讀取失敗不影響其他編號。
+    格式全部不對時整批報錯。單筆查無資料仍回一筆錯誤，單筆讀取失敗則直接報錯。"""
     want = [x for x in re.split(r"[\s,，、]+", (ids or "").strip().lower()) if x]
     if not want:
         raise ValueError("ids 至少給一個記憶編號")
     if len(want) > 10:
         raise ValueError("一次最多 10 個")
-    bad = [x for x in want if not re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f-]{0,28})", x)]
-    if bad:
+    want = list(dict.fromkeys(want))
+    bad = [x for x in want if not _memory_id_prefix(x)]
+    if len(bad) == len(want):
         raise ValueError(f"記憶編號格式不對：{'、'.join(bad)}（至少前 8 碼）")
-    items = _list_all()
+    batch = _MemoryBatch()
     out = []
     for w in want:
-        hits = [m for m in items if (m.get("id") or "").lower().startswith(w)]
-        if _msg_acl_on():
-            hits = [m for m in hits if not _msg_hidden(m)]  # 讀不到的留言當作不存在（也不算進「對到幾筆」）
-        if len(hits) > 1:
-            out.append({"id": w, "error": f"前幾碼對到 {len(hits)} 筆，請多給幾碼"})
-            continue
-        if hits:
-            out.append(_fmt(hits[0]))
+        if w in bad:
+            out.append({"id": w, "error": "記憶編號格式不對（至少前 8 碼）"})
             continue
         try:
-            a = _archived_copy(w)
-        except ValueError as e:
+            out.append(batch.read(w))
+        except _ReadUnavailable as e:
+            if len(want) == 1:
+                raise ShownError(str(e)) from None
             out.append({"id": w, "error": str(e)})
-            continue
-        if a is None or _msg_hidden(_unarchived(a)):
-            out.append({"id": w, "error": "找不到：可能已刪除（memory_trash 查）或編號打錯"})
-            continue
-        row = _fmt(_unarchived(a))
-        row["archived"] = str((a.get("metadata") or {}).get("archived_at") or "")[:10]
-        out.append(row)
     return out
 
 
@@ -4288,6 +4388,7 @@ def memory_history(memory_id: str) -> list:
 # 另開一區、不跟改刪紀錄（roundtable-archive）混在一起，回收桶和改版紀錄才不會被大量留言拖慢。
 MSG_ARCHIVE_UID = "roundtable-msg-archive"
 MSG_ARCHIVE_DAYS = 14
+RECEIPT_HOLD_DAYS = 60  # 沒設期限的查收信最多留這麼久：收件人改名或下線、永遠簽不了時，不會一直卡在熱區
 MSG_ARCHIVE_AT = (4, 30)    # 每天當地時間幾點跑（避開週一 02:00 的記憶盤點、03:30 的 PBS 備份）
 MSG_ARCHIVE_BATCH = 25      # 每批搬幾則；搬的時候拿著寫入鎖，批跟批之間放開，別的寫入不會卡太久
 MSG_ARCHIVE_MAX = 500       # 一次最多搬幾則，剩下的隔天再搬
@@ -4320,6 +4421,154 @@ def _archived_copy(oid: str) -> dict | None:
     return min(hits, key=lambda a: str(a.get("created_at"))) if hits else None
 
 
+def _memory_id_prefix(key: str) -> bool:
+    """接受 UUID 的任一前綴（至少八碼），保留原本的連字號位置。"""
+    return (8 <= len(key) <= 36 and
+            all(c == "-" if i in (8, 13, 18, 23) else c in "0123456789abcdef"
+                for i, c in enumerate(key)))
+
+
+class _ReadUnavailable(Exception):
+    """只帶固定的讀取錯誤說明，不轉傳儲存層的原文。"""
+
+
+_READ_BUSY = "暫時讀不到這筆記憶，請稍後再試"
+_NOT_FOUND = "找不到：可能已刪除（memory_trash 查）或編號打錯"
+
+
+def _memory_visible(row: dict) -> bool:
+    # 先依現有留言規則判斷，再讀到期日和內文。無法確認可見時也不計入短號命中數。
+    try:
+        return not _msg_hidden(row)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _memory_current(expires) -> bool:
+    """Mem0 直接查編號時可能仍回已到期的列。純日期含當天，沒標時區用 UTC。"""
+    if expires in (None, ""):
+        return True
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        value = expires.strip()
+        if len(value) <= 10:
+            return dt.date.fromisoformat(value) >= now.date()
+        end = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (end if end.tzinfo else end.replace(tzinfo=dt.timezone.utc)) >= now
+    except (AttributeError, TypeError, ValueError):
+        raise _ReadUnavailable("無法確認這筆記憶的到期日") from None
+
+
+def _memory_result(row: dict) -> dict:
+    if not isinstance(row.get("memory"), str):
+        raise _ReadUnavailable(_READ_BUSY)
+    try:
+        return _fmt(row)
+    except (AttributeError, TypeError, ValueError):
+        raise _ReadUnavailable(_READ_BUSY) from None
+
+
+class _MemoryBatch:
+    """一次 memory_get 共用短號列表。完整編號獨立查，不依賴列表是否完整或過期。"""
+
+    def __init__(self):
+        self.lists = {}
+
+    def _rows(self, archived: bool) -> list:
+        if archived not in self.lists:
+            try:
+                self.lists[archived] = _list_uid(MSG_ARCHIVE_UID) if archived else _list_all()
+            except Exception as exc:  # 同一批失敗也只查一次
+                print(f"[memory_get] 列表讀取失敗：{type(exc).__name__}", flush=True)
+                self.lists[archived] = None
+        rows = self.lists[archived]
+        if not isinstance(rows, list):
+            raise _ReadUnavailable("列表暫時讀不到或不完整，請改用完整編號或稍後再試")
+        return rows
+
+    @staticmethod
+    def _point(key: str) -> list:
+        try:
+            row = STORE.get(key)
+        except Exception as exc:
+            # 舊版 Mem0 用 404 表示沒有這筆。只在此處轉成查無資料，不改寫入核對。
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if getattr(STORE, "name", "") == "mem0" and status == 404:
+                return []
+            print(f"[memory_get] 單筆讀取失敗：{type(exc).__name__}", flush=True)
+            raise _ReadUnavailable(_READ_BUSY) from None
+        if row is None:
+            return []
+        mid = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(mid, str) or mid.lower() != key:
+            raise _ReadUnavailable(_READ_BUSY)
+        return [row]
+
+    def read(self, key: str) -> dict:
+        full = len(key) == 36
+        rows = self._point(key) if full else self._rows(archived=False)
+        hits, live = [], set()
+        for row in rows:
+            mid = row.get("id") if isinstance(row, dict) else None
+            if not isinstance(mid, str) or not mid.lower().startswith(key):
+                continue
+            live.add(mid.lower())  # 原件還在時，即使不可見或已過期，也不回舊副本
+            if not _memory_visible(row):
+                continue
+            uid = row.get("user_id")
+            if full and uid is None:  # 分區列表有查詢條件，點讀須由回應本身證明所在分區
+                raise _ReadUnavailable("無法確認分區，請用列表查")
+            if uid is not None and uid not in _list_layers():
+                continue
+            if _memory_current(row.get("expiration_date")):
+                hits.append(row)
+        if len(hits) > 1:
+            return {"id": key, "error": f"前幾碼對到 {len(hits)} 筆，請多給幾碼"}
+        if hits:
+            return _memory_result(hits[0])
+        if full and live:
+            return {"id": key, "error": _NOT_FOUND}
+        return self._archived(key, live)
+
+    def _archived(self, key: str, live: set) -> dict:
+        full = len(key) == 36
+        if full:
+            try:
+                rows = STORE.search(MSG_ARCHIVE_UID, key, {"orig_id": key}, 10, threshold=0)
+            except Exception as exc:
+                print(f"[memory_get] 封存查詢失敗：{type(exc).__name__}", flush=True)
+                raise _ReadUnavailable(_READ_BUSY) from None
+            if not isinstance(rows, list):
+                raise _ReadUnavailable(_READ_BUSY)
+        else:
+            rows = self._rows(archived=True)
+        copies = []
+        for row in rows:
+            md = row.get("metadata") if isinstance(row, dict) else None
+            oid = md.get("orig_id") if isinstance(md, dict) else None
+            if not isinstance(oid, str) or oid.lower() in live:
+                continue
+            if not oid.lower().startswith(key) or (full and len(oid) != 36):
+                continue
+            if row.get("user_id") in (None, MSG_ARCHIVE_UID) and _memory_visible(row):
+                copies.append(row)
+        # 封存可能重試過。每個原編號只選最早仍有效的副本，後來的副本不影響它。
+        selected = {}
+        for row in sorted(copies, key=lambda r: str(r.get("created_at"))):
+            md = row["metadata"]
+            oid = md["orig_id"].lower()
+            if oid not in selected and _memory_current(md.get("orig_expiration_date", row.get("expiration_date"))):
+                selected[oid] = row
+        if not selected:
+            return {"id": key, "error": _NOT_FOUND}
+        if len(selected) > 1:
+            return {"id": key, "error": "前幾碼對到好幾則封存的留言，請多給幾碼"}
+        copy = next(iter(selected.values()))
+        result = _memory_result(_unarchived(copy))
+        result["archived"] = str(copy["metadata"].get("archived_at") or "")[:10]
+        return result
+
+
 def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("type") != "message":
         return False
@@ -4330,9 +4579,12 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
         return False
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
-    if (m.get("metadata") or {}).get("due_at") and not _closed(m) and items is not None and _owed(m, items) \
-            and not _chain_resolved(m, items):
-        return False  # 有期限、沒結案、還有人欠回覆：逾期追蹤要看得到（回齊了就照常封存）
+    md = m.get("metadata") or {}
+    # 純查收通知不必設期限。沿用逾期判斷的簽收與回覆規則，已查收的通知可照常封存。
+    track = md.get("due_at") or (_receipt_only(md) and not _is_test(m)
+                                 and now - d < dt.timedelta(days=RECEIPT_HOLD_DAYS))
+    if track and not _closed(m) and items is not None and _owed(m, items) and not _chain_resolved(m, items):
+        return False
     return True
 
 
@@ -7487,6 +7739,15 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path == "/board/api/monitor/series":  # ── 監控 ──
             data = await run_in_threadpool(_mon_series, request.query_params.get("range", "24h"))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/monitor/monthly":  # ── 監控 ── 月報
+            try:
+                data = await run_in_threadpool(_mon_monthly, request.query_params.get("month", "")[:7])
+            except ValueError as e:
+                return await JSONResponse({"error": str(e)}, status_code=400)(scope, receive, send)
+            except Exception as e:  # 監控資料庫忙或壞：不回 500 原文
+                print(f"[監控] 月報出錯：{type(e).__name__}: {e}", flush=True)
+                return await JSONResponse({"error": "月報暫時讀不到，請稍後再試"}, status_code=503)(scope, receive, send)
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path.startswith("/board/api/review/"):
             data = await run_in_threadpool(_review_get, path[len("/board/api/review/"):])
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -7809,6 +8070,19 @@ class AuthMiddleware:
             return await JSONResponse(result)(scope, receive, send)
         if scope["path"] == "/board" or scope["path"].startswith("/board/"):
             return await board_app(scope, receive, send)
+        if scope["path"] == "/ha/state":  # Home Assistant 拉監控數字：只認 RT_HA_TOKEN，MCP 權杖在這裡不算數
+            auth = dict(scope["headers"]).get(b"authorization", b"")
+            if not RT_HA_TOKEN or scope.get("method") != "GET":
+                return await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
+            if not hmac.compare_digest(auth, b"Bearer " + RT_HA_TOKEN.encode("utf-8")):
+                return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+            try:
+                data = await run_in_threadpool(_ha_state)
+            except Exception as e:  # 監控資料庫忙或壞：給 HA 一個看得懂的 503，不吐原文
+                print(f"[監控] /ha/state 出錯：{type(e).__name__}: {e}", flush=True)
+                return await JSONResponse({"error": "監控暫時讀不到", "alert_text": "圓桌監控暫時讀不到", "alerts_count": 1},
+                                          status_code=503)(scope, receive, send)
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if scope["path"] == "/health":
             store_ok, note = await _store_ping()
             body = {"ok": True, "store_ok": store_ok}
@@ -7904,7 +8178,31 @@ except Exception as e:
 def _mon_series(rng: str) -> dict:
     if _monitor is None:
         raise ValueError("監控沒有啟用")
-    return _monitor.series(rng)
+    data = dict(_monitor.series(rng))  # series 有快取，不改它的原件
+    br = rerank_breaker()
+    data["rerank"] = br
+    # 警報一律看 24 小時摘要（跟 Home Assistant 同一份），不跟著圖的範圍變
+    base = data if rng == "24h" else _monitor.series("24h")
+    data["alerts"] = _monitor.alerts(base, br)
+    return data
+
+
+def _mon_monthly(month: str) -> dict:
+    if _monitor is None:
+        raise ValueError("監控沒有啟用")
+    return _monitor.monthly(month)
+
+
+# Home Assistant（2026-12-14）：公告欄有 CSP frame-ancestors 'self' 和 SameSite=strict，HA 不能直接 iframe。
+# 改成 HA 用 RESTful 感測器來拉 GET /ha/state（帶 RT_HA_TOKEN，唯讀；數字加白話警報，警報裡會出現節點名稱），警報交給 HA 的自動化發通知。
+# 沒設 RT_HA_TOKEN 這條路就不存在（404）。
+RT_HA_TOKEN = os.environ.get("RT_HA_TOKEN", "").strip()
+
+
+def _ha_state() -> dict:
+    if _monitor is None:
+        return {"error": "監控沒有啟用", "alerts_count": 0, "alert_text": "監控沒有啟用"}
+    return _monitor.ha_state(_monitor.series("24h"), rerank_breaker())
 
 
 def _mon_snapshot() -> dict:
