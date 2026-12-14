@@ -1,7 +1,7 @@
 # 接 Home Assistant：監控數字與警報
 
 公告欄有防嵌入設定（CSP `frame-ancestors 'self'`、登入 cookie `SameSite=strict`），HA 不能直接用 iframe 把監控頁嵌進去。
-改成讓 HA **自己來拿數字**：圓桌開一個唯讀端點 `GET /ha/state`，HA 用 RESTful 感測器每分鐘讀一次，要不要推手機通知交給 HA 的自動化決定。
+改成讓 HA **自己來拿數字**（加上白話警報，裡面會出現節點名稱）：圓桌開一個唯讀端點 `GET /ha/state`，HA 用 RESTful 感測器每分鐘讀一次，要不要推手機通知交給 HA 的自動化決定。
 
 ## 1. 圓桌這邊：設一把 HA 專用鑰匙
 
@@ -91,6 +91,6 @@ automation:
 | --- | --- | --- |
 | `MEM0_RERANK_TRIP` | 3 | 連續幾次失敗（或太慢）就跳脫 |
 | `MEM0_RERANK_COOLDOWN` | 60 | 跳脫後幾秒內直接用混合排序、不打重排序 |
-| `MEM0_RERANK_SLOW_MS` | 1500 | 成功但比這還慢也算一次（結果照用）；`0`＝慢不算 |
+| `MEM0_RERANK_SLOW_MS` | 2500 | 成功但比這還慢也算一次（結果照用）；`0`＝慢不算 |
 
 跳脫時伺服器記一行 `[搜尋排序] 保險絲跳脫…`；冷卻到期放一次試探，通了就恢復。

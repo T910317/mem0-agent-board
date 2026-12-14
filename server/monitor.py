@@ -1495,6 +1495,8 @@ def _month_bounds(month: str, now: float):
 
 
 def _month_core(c, a: float, b: float, key: str) -> dict:
+    if c is None:
+        return {"month": key, "days_with_data": 0, "days_in_month": round((b - a) / 86400)}
     rows = c.execute("SELECT day, data FROM agg_1d WHERE day >= ? AND day < ? ORDER BY day",
                      (key + "-01", key + "-32")).fetchall()
     days = [(d, json.loads(x)) for d, x in rows]
@@ -1525,7 +1527,7 @@ def _month_core(c, a: float, b: float, key: str) -> dict:
     if ev:
         out["eval"] = {"n": len(ev), "hit1_avg": round(sum(r[0] for r in ev) / len(ev), 4),
                        "hit1_min": min(r[0] for r in ev),
-                       "hit5_avg": round(sum(r[1] for r in ev if r[1] is not None) / max(1, sum(1 for r in ev if r[1] is not None)), 4)}
+                       "hit5_avg": (round(sum(h5) / len(h5), 4) if (h5 := [r[1] for r in ev if r[1] is not None]) else None)}
     return out
 
 
@@ -1535,12 +1537,15 @@ def monthly(month: str = "", collector: "Collector" = None, now: float = None) -
     now = col.now() if now is None else now
     a, b, key = _month_bounds(month, now)
     pa, pb, pkey = _month_bounds("", a - 86400)
-    c = col.open()
-    try:
-        cur = _month_core(c, a, b, key)
-        prev = _month_core(c, pa, pb, pkey)
-    finally:
-        c.close()
+    if not os.path.isfile(col.db_path):  # 監控還沒建資料庫：回空月報，不在讀的時候建檔
+        cur, prev = _month_core(None, a, b, key), _month_core(None, pa, pb, pkey)
+    else:  # 唯讀連線：網頁讀月報不搶背景執行緒的寫入鎖
+        c = sqlite3.connect(f"file:{urllib.parse.quote(col.db_path)}?mode=ro", uri=True, timeout=10)
+        try:
+            cur = _month_core(c, a, b, key)
+            prev = _month_core(c, pa, pb, pkey)
+        finally:
+            c.close()
     cur["prev"] = {k: prev.get(k) for k in ("month", "days_with_data", "calls", "search_ms", "tool_ms", "errors", "writes", "eval")}
     cur["generated"] = _utc(now)
     return cur

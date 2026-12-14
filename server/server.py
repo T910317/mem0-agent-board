@@ -3730,9 +3730,9 @@ RERANK_DOC_CHARS = 1500  # 每則送多少字；模型上限 512 字詞，中文
 # 接下來 RERANK_COOLDOWN 秒直接用混合排序、不打過去；時間到放一次試探，通了才恢復。
 RERANK_TRIP = max(1, int(os.environ.get("MEM0_RERANK_TRIP", "3")))
 RERANK_COOLDOWN = max(1.0, float(os.environ.get("MEM0_RERANK_COOLDOWN", "60")))
-RERANK_SLOW_MS = float(os.environ.get("MEM0_RERANK_SLOW_MS", "1500"))  # 0＝慢不算數
+RERANK_SLOW_MS = float(os.environ.get("MEM0_RERANK_SLOW_MS", "2500"))  # 0＝慢不算數；單次 p95 約 0.66 秒，忙時排隊會變長，門檻放寬免得誤跳
 _rk_lock = threading.Lock()
-_rk = {"strikes": 0, "open_until": 0.0, "trips": 0, "skipped": 0, "fails": 0, "slow": 0, "last_ms": None,
+_rk = {"strikes": 0, "open_until": 0.0, "probe_until": 0.0, "trips": 0, "skipped": 0, "fails": 0, "slow": 0, "last_ms": None,
        "last_code": "", "tripped_at": None}
 
 
@@ -3740,6 +3740,7 @@ def _rk_note(ok: bool, ms: float, code: str = "") -> None:
     """記一次重排序的結果，必要時跳脫保險絲。ok＝拿到可用的排序；慢也算 ok，但會累積一次「警告」。"""
     slow = ok and RERANK_SLOW_MS > 0 and ms > RERANK_SLOW_MS
     with _rk_lock:
+        _rk["probe_until"] = 0.0  # 試探（如果有）結束了
         _rk["last_ms"] = round(ms, 1)
         if ok and not slow:
             _rk["strikes"], _rk["open_until"], _rk["last_code"] = 0, 0.0, ""
@@ -3757,17 +3758,20 @@ def _rk_note(ok: bool, ms: float, code: str = "") -> None:
                 _rk["tripped_at"] = time.time()
                 print(f"[搜尋排序] 保險絲跳脫：連續 {_rk['strikes']} 次失敗或太慢（{_rk['last_code']}），"
                       f"{RERANK_COOLDOWN:.0f} 秒內不打重排序", flush=True)
-            _rk["open_until"] = time.time() + RERANK_COOLDOWN
+            _rk["open_until"] = time.monotonic() + RERANK_COOLDOWN  # 用單調時鐘：校時跳動不影響冷卻長短
 
 
 def _rk_allow() -> bool:
-    """保險絲沒跳、或冷卻到期（放這一次當試探，同時把冷卻延後，別的搜尋照樣跳過）就回 True。"""
+    """保險絲沒跳、或冷卻到期（放這一次當試探，試探回來前別的搜尋照樣跳過）就回 True。
+    「連續」是跨執行緒算的：跳脫前就出發、之後才成功的舊請求也會讓保險絲提早恢復，這是刻意的（它確實通了）。"""
     with _rk_lock:
         if _rk["strikes"] < RERANK_TRIP:
             return True
-        now = time.time()
-        if now >= _rk["open_until"]:
-            _rk["open_until"] = now + RERANK_TIMEOUT + 1  # 試探進行中：其他人先別打
+        now = time.monotonic()
+        if now >= _rk["open_until"] and now >= _rk["probe_until"]:
+            # 試探進行中：其他人先別打。httpx 的逾時是每個階段各算，整趟可能超過 RERANK_TIMEOUT，
+            # 所以靠 _rk_note 清掉旗標；這裡的期限只是萬一沒回報時的保底
+            _rk["probe_until"] = now + 3 * RERANK_TIMEOUT + 5
             return True
         _rk["skipped"] += 1
         return False
@@ -3777,7 +3781,7 @@ def rerank_breaker() -> dict:
     """給監控與 Home Assistant 看的保險絲狀態；state＝off（沒開重排序）／closed（正常）／open（跳脫中）。"""
     with _rk_lock:
         d = dict(_rk)
-    now = time.time()
+    now = time.monotonic()
     if not RERANK_ENABLED:
         state = "off"
     elif d["strikes"] >= RERANK_TRIP and now < d["open_until"]:
@@ -7495,6 +7499,9 @@ async def board_app(scope, receive, send):
                 data = await run_in_threadpool(_mon_monthly, request.query_params.get("month", "")[:7])
             except ValueError as e:
                 return await JSONResponse({"error": str(e)}, status_code=400)(scope, receive, send)
+            except Exception as e:  # 監控資料庫忙或壞：不回 500 原文
+                print(f"[監控] 月報出錯：{type(e).__name__}: {e}", flush=True)
+                return await JSONResponse({"error": "月報暫時讀不到，請稍後再試"}, status_code=503)(scope, receive, send)
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path.startswith("/board/api/review/"):
             data = await run_in_threadpool(_review_get, path[len("/board/api/review/"):])
@@ -7819,10 +7826,10 @@ class AuthMiddleware:
         if scope["path"] == "/board" or scope["path"].startswith("/board/"):
             return await board_app(scope, receive, send)
         if scope["path"] == "/ha/state":  # Home Assistant 拉監控數字：只認 RT_HA_TOKEN，MCP 權杖在這裡不算數
-            auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+            auth = dict(scope["headers"]).get(b"authorization", b"")
             if not RT_HA_TOKEN or scope.get("method") != "GET":
                 return await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
-            if not hmac.compare_digest(auth.encode("utf-8", "replace"), ("Bearer " + RT_HA_TOKEN).encode()):
+            if not hmac.compare_digest(auth, b"Bearer " + RT_HA_TOKEN.encode("utf-8")):
                 return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
             data = await run_in_threadpool(_ha_state)
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -7937,7 +7944,7 @@ def _mon_monthly(month: str) -> dict:
 
 
 # Home Assistant（2026-12-14）：公告欄有 CSP frame-ancestors 'self' 和 SameSite=strict，HA 不能直接 iframe。
-# 改成 HA 用 RESTful 感測器來拉 GET /ha/state（帶 RT_HA_TOKEN，唯讀、只有數字），警報交給 HA 的自動化發通知。
+# 改成 HA 用 RESTful 感測器來拉 GET /ha/state（帶 RT_HA_TOKEN，唯讀；數字加白話警報，警報裡會出現節點名稱），警報交給 HA 的自動化發通知。
 # 沒設 RT_HA_TOKEN 這條路就不存在（404）。
 RT_HA_TOKEN = os.environ.get("RT_HA_TOKEN", "").strip()
 

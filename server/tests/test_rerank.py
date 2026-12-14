@@ -164,8 +164,8 @@ def reset(enabled=True, mode="ok", advance_clock=True):
     FAKE.calls.clear(); FAKE.mode = mode; FAKE.scores = {}
     NEW.RERANK_ENABLED = enabled
     NEW.RERANK_TOPN = 20
-    NEW.RERANK_SLOW_MS = 1500.0
-    NEW._rk.update(strikes=0, open_until=0.0)  # 每個案例從保險絲沒跳的狀態開始
+    NEW.RERANK_SLOW_MS = 2500.0
+    NEW._rk.update(strikes=0, open_until=0.0, probe_until=0.0)  # 每個案例從保險絲沒跳的狀態開始
 
 
 def ids(res):
@@ -377,23 +377,30 @@ check("開關關掉：分數由高到低", [x["score"] for x in r] == sorted((x[
 check("開關關掉：沒有 log", log == "")
 
 # 5. 保險絲（2026-12-14）：連續 3 次失敗就跳脫，冷卻內直接用混合排序、完全不打；冷卻到期放一次試探
-check("保險絲預設：3 次跳、冷卻 60 秒、慢於 1500 ms 算一次警告",
-      NEW.RERANK_TRIP == 3 and NEW.RERANK_COOLDOWN == 60.0 and NEW.RERANK_SLOW_MS == 1500.0)
+check("保險絲預設：3 次跳、冷卻 60 秒、慢於 2500 ms 算一次警告",
+      NEW.RERANK_TRIP == 3 and NEW.RERANK_COOLDOWN == 60.0 and NEW.RERANK_SLOW_MS == 2500.0)
 reset(mode="timeout")
 setup_30()
 trips0 = NEW._rk["trips"]
 logs = [search("筆記")[1] for _ in range(3)]
 check("保險絲：連續 3 次逾時都有真的打過去", len(FAKE.calls) == 3)
-check("保險絲：第 3 次失敗時跳脫並記一行", "保險絲跳脫" in logs[2] and NEW._rk["trips"] == trips0 + 1)
+check("保險絲：第 3 次失敗時才跳脫、只記一行",
+      "保險絲跳脫" in logs[2] and "保險絲跳脫" not in logs[0] + logs[1] and NEW._rk["trips"] == trips0 + 1)
 check("保險絲：跳脫後狀態是 open", NEW.rerank_breaker()["state"] == "open")
 FAKE.calls.clear(); POOL.calls.clear()
 r, log = search("筆記")
 check("保險絲：跳脫中不打排序服務、不開連線池", FAKE.calls == [] and POOL.calls == [])
 check("保險絲：跳脫中照樣回混合排序", ids(r) == BASE)
 check("保險絲：跳脫中不洗 log", log == "")
+# 用假時鐘真的走過冷卻：59 秒還在跳脫，61 秒到期
+CLOCK.now += 59
+check("保險絲：冷卻 59 秒時還在跳脫", NEW._rk_allow() is False)
+CLOCK.now += 2
+check("保險絲：冷卻到期放第一個人去試探", NEW._rk_allow() is True)
+check("保險絲：試探還沒回來，第二個人照樣跳過", NEW._rk_allow() is False)
+NEW._rk["probe_until"] = 0.0  # 收掉上面手動放出去的試探
 # 冷卻到期：放一次試探；試探成功就恢復
 FAKE.mode = "ok"
-NEW._rk["open_until"] = 0.0
 r, log = search("筆記")
 check("保險絲：冷卻到期放一次試探", len(FAKE.calls) == 1)
 check("保險絲：試探成功就恢復（closed、警告歸零）", NEW.rerank_breaker()["state"] == "closed" and NEW._rk["strikes"] == 0)
@@ -402,7 +409,7 @@ check("保險絲：恢復後照重排序結果", ids(r)[:2] == ["n05", "n12"])
 FAKE.mode = "conn"
 for _ in range(3):
     search("筆記")
-NEW._rk["open_until"] = 0.0
+CLOCK.now += 61
 FAKE.calls.clear()
 search("筆記")
 check("保險絲：試探失敗只打 1 次就回到 open", len(FAKE.calls) == 1 and NEW.rerank_breaker()["state"] == "open")

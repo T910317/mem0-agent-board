@@ -135,3 +135,23 @@ def test_series_carries_alerts_and_breaker(monkeypatch):
     d = server._mon_series("7d")
     assert d["rerank"]["state"] in ("off", "closed", "open") and Fake.calls == ["7d", "24h"]
     assert any(a["key"] == "search_p50" for a in d["alerts"])
+
+
+def test_monthly_without_db_and_null_hit5(tmp_path):
+    col = monitor.Collector(db_path=str(tmp_path / "none" / "m.db"), now=lambda: NOW)
+    r = monitor.monthly("", col)
+    assert r["days_with_data"] == 0 and not (tmp_path / "none").exists()  # 讀月報不建檔
+    col2 = monitor.Collector(db_path=str(tmp_path / "m2.db"), now=lambda: NOW)
+    c = col2.db()
+    c.execute("INSERT INTO agg_1d (day, ts, data) VALUES ('2026-12-01', 0, ?)", (json.dumps(_blob(5, 100)),))
+    c.execute("INSERT INTO eval_daily (day, ts, hit1, hit5, finished) VALUES ('2026-12-01', 0, 0.8, NULL, 1)")
+    c.commit()
+    assert monitor.monthly("", col2)["eval"]["hit5_avg"] is None
+
+
+def test_board_monthly_db_error_is_503(monkeypatch):
+    def boom(m):
+        raise RuntimeError("database is locked /secret/path")
+    monkeypatch.setattr(server, "_mon_monthly", boom)
+    r = TestClient(server.app).get("/board/api/monitor/monthly", auth=AUTH)
+    assert r.status_code == 503 and "secret" not in r.text
