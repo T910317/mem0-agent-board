@@ -43,7 +43,7 @@ _stubmod("experience_store", register=lambda *a, **k: None)
 
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
-os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
+os.environ.update({"RT_DEFAULT_DUE_HOURS": "0", "RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "MCP_TOKEN_CLAUDE_LAPTOP": "t1",
                    "MCP_TOKEN_CODEX_LAPTOP": "t2", "MCP_TOKEN_CODEX_PC": "t3", "MCP_TOKEN_CODEX_MAX": "t4",
                    "MCP_TOKEN_HERMES_GAMMA": "t5", "MCP_TOKEN_HERMES_BETA": "t6"})
 
@@ -64,6 +64,8 @@ class FakeResp:
 class FakeClient:
     def __enter__(self): return self
     def __exit__(self, *a): pass
+    def get(self, path, **k):
+        return FakeResp(copy.deepcopy(get(path.rsplit("/", 1)[1])))
     def post(self, path, json=None, **k):
         mid = str(uuid.uuid4())
         STORE.append({"id": mid, "memory": json["messages"][0]["content"], "metadata": dict(json["metadata"]),

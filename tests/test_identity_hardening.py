@@ -81,8 +81,13 @@ def test_user_footnote_is_kept_and_cannot_be_forged_on_update():
     store, box = _store("codex")
     v = store.add(_rec("原文"))["version"]
     box["who"] = "user"  # 公告欄加補充的路徑（server._experience_footnote 用 user 身分）
-    v = store.update("r1", {"content": "原文\n2026-10-02 使用者補充：真的補充"}, v)["version"]
+    rev = store.list()["items"][0].get("record_revision")
+    v = store.edit_note("r1", v, rev, "2026-10-02 使用者補充：真的補充")["version"]
     box["who"] = "codex"
     # AI 想改寫原文、順手拿掉真補充並塞一條假的
-    out = store.update("r1", {"content": "改過的原文\n2026-10-03 使用者補充：假的"}, v)
+    # 擋法有兩種都安全：整筆拒絕，或拿掉假補充、接回真補充
+    try:
+        out = store.update("r1", {"content": "改過的原文\n2026-10-03 使用者補充：假的"}, v)
+    except ValueError:
+        out = store.update("r1", {"content": "改過的原文"}, v)
     assert out["content"] == "改過的原文\n2026-10-02 使用者補充：真的補充"

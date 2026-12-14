@@ -57,6 +57,14 @@ class OpLedger:
     def _tx(self):
         return self._Tx(self._conn())
 
+    def lookup(self, key: str, fingerprint: str):
+        """查操作狀態和原編號，不搶認領、不延長租期。"""
+        row = self._conn().execute("SELECT fingerprint, state, memory_id FROM op_claims WHERE op_key=?",
+                                   (key,)).fetchone()
+        if row and row[0] != fingerprint:
+            raise ValueError("operation_id 已用於另一項新增操作")
+        return row[1:] if row else None
+
     def claim(self, key: str, fingerprint: str, now=None) -> dict:
         """回 {"kind": "won"|"committed"|"pending"|"stale", "token", "memory_id", "claimed_at"}。
         同號不同內容直接丟 ValueError。won＝這次由你寫；其他三種都不准直接寫。"""

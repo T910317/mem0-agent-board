@@ -72,11 +72,12 @@ def test_review_do_then_revert_failure_does_not_leak(monkeypatch):
 def test_experience_footnote_does_not_leak(monkeypatch, capsys):
     monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
     monkeypatch.setattr(server, "_memory_busy", lambda: None)
-    monkeypatch.setattr(server, "_exp_find", lambda rid: {"content": "old", "version": "v1"})
+    monkeypatch.setattr(server, "_exp_find", lambda rid: {"record_id": rid, "content": "old", "version": "v1", "record_revision": 1})
 
     class St:
         def update(self, *a, **k):
             raise RuntimeError(SECRET)
+        edit_note = update
     monkeypatch.setattr(server, "_exp_store", lambda: St())
     rid = next(c for c in ("exp-20261127-abc", "exp_20261127_abc", "a" * 12, "0123456789abcdef", "abc") if server.EXP_ID_RE.match(c))
     r = client.post(f"/board/api/experience/{rid}/footnote", auth=AUTH, headers=ORIGIN, json={"text": "hi"})

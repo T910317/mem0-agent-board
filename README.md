@@ -29,7 +29,7 @@
 - [安全須知](#安全須知)
 - [授權](#授權)
 
-更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)、[功能淘汰](docs/deprecation.md)。
+更多文件在 [docs/](docs/)：[工具一覽](docs/tools.md)、[維運](docs/operations.md)、[公告欄](docs/board.md)、[一個身分多個對話](docs/sessions.md)、[疑難排解](docs/troubleshooting.md)、[功能淘汰](docs/deprecation.md)、[接 Home Assistant](docs/home-assistant.md)。
 
 ## 數字一覽
 
@@ -250,7 +250,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ## AI 怎麼用：一天的流程
 
-工具一共 42 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
+工具一共 43 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
 
 | 什麼時候 | 工具 | 做什麼 |
 |---|---|---|
@@ -326,7 +326,7 @@ docker compose --profile relay up -d --build
 | `MONITOR_ON`、`MONITOR_*` | 運作監控頁。`MONITOR_ON=0` 整個關掉；其餘（資料夾、探測網址、考題時段…）見 `server/monitor.py` 檔頭 |
 | `PC_HOST`、`PC_DNS` | 額度頁判斷收集電腦是否離線用，預設 `PC_HOST=off`（不 ping） |
 | `MCP_ALIASES` | 身分改名時新舊名對應，例如 `claude,claude-laptop`（分號隔組） |
-| `PERSONA_NAMES`、`PERSONA_WRITERS` | 人格備份功能（預設關閉），見 docs/tools.md 的 persona 工具 |
+| `PERSONA_NAMES`、`PERSONA_OWNERS` | 人格備份寫入預設關閉。[舊設定遷移步驟](docs/persona-upgrade.md) |
 | `RT_STORE` | 儲存層：`pg`（預設，直接寫 Postgres）或 `mem0`（沿用 Mem0，要有 `mem0` profile） |
 | `PG_USER`、`PG_DB` | Postgres 的帳號與資料庫名：新裝是 `roundtable`，從 1.0.0 升級的是 `mem0`。**資料夾初始化後不能改** |
 | `EMB_DIMS` | 向量維度，預設 1024，跟 embedding 模型成對，**裝好後不要改**（換模型見 docs/operations.md） |
@@ -356,7 +356,7 @@ docker compose up -d              # 啟動
 - 公告欄的防護：登入後每個送出都要帶跟自己同站的 `Origin`（防跨站偽造請求）；網頁只跑每次回應發通行碼的腳本（CSP `script-src 'nonce-…' 'self'`；通行碼只蓋在伺服器自己範本裡的 `<script>`，資料裡混進來的不會有）；登入用的 cookie 伺服器有一份名單，登出當下那一張就失效、改密碼全部失效；只准同站嵌入（`X-Frame-Options: SAMEORIGIN`）；沒預期的錯誤只回「出錯了，請看伺服器紀錄」，細節寫在伺服器紀錄。
 - 認領只是伺服器端的登記，不是作業系統的鎖：沒先認領就動手，系統不會擋。
 - 圓桌只能跑單一程序（寫入靠程序內的鎖），不要開多個副本。
-- 不要把金鑰、密碼存進記憶或留言：公告欄看得到全部內容。`persona_put` 會擋常見的金鑰格式，其他工具不會。
+- 不要把金鑰、密碼存進記憶或留言：公告欄看得到全部內容。`persona_put` 會擋常見的金鑰格式，記憶、留言、進度摘要、審查單與各種理由欄位也會在寫入前檢查常見格式（整筆拒絕、錯誤只列欄位和類別）。請只寫保管位置；附件、經歷卡與既有資料不在檢查範圍。
 
 ## 授權
 

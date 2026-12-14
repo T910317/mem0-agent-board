@@ -8,6 +8,10 @@ import datetime as dt
 import hashlib
 import json
 import re
+import unicodedata
+
+import secret_rules
+from collections import Counter
 
 PROFILE_UID = "profile"
 HISTORY_UID = "profile-history"
@@ -20,17 +24,92 @@ FIELDS = {
 }
 RECORD_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
 DATE = re.compile(r"^\d{4}(?:-\d{2}(?:-\d{2})?)?$")
-# 使用者在公告欄加的補充，一行一條接在最後（跟 server.py 的 FOOT_RE 同一個格式）；只有使用者（actor 是 user）能寫。
-FOOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} 使用者補充：")
-def _is_foot(line):
-    return bool(FOOT_RE.match(line.strip()))
-def _feet(text):
-    """最後面連續的補充行（第一行一定是原文）。"""
-    lines = (text or "").rstrip().split("\n")
-    i = len(lines)
-    while i > 1 and _is_foot(lines[i-1]):
-        i -= 1
-    return [x.strip() for x in lines[i:]]
+# 舊資料只認公告欄原本的格式。第一行是正文，後記中間也可能夾著補充。
+FOOT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) 使用者補充：(.*)$", re.S)
+NOTE_LABEL = re.compile(r"^[\W_]*\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:使用者|用戶|用户|本人)(?:補充|补充):")
+
+
+def experience_parts(text):
+    """畫面與寫入共用行號。只處理顯示用的副本，移除時仍逐字核對原行。"""
+    lines = text.split("\n")
+    notes, body = [], [lines[0]]
+    for pos, line in enumerate(lines[1:], 1):
+        match = FOOT_RE.match(line.strip())
+        if match:
+            notes.append({"position": pos, "line": line, "date": match[1], "text": match[2]})
+        else:
+            body.append(line)
+    return "\n".join(body).rstrip(), notes
+
+
+def _labels(text):
+    """新送進來的正文不能多出署名為使用者的補充。比較時容許常見日期與標點寫法。"""
+    labels = Counter()
+    for line in text.splitlines():
+        visible = "".join(c for c in unicodedata.normalize("NFKC", line)
+                          if not c.isspace() and unicodedata.category(c) not in {"Cf", "Cc", "Mn", "Me"})
+        visible = "".join("-" if unicodedata.category(c) == "Pd" else c for c in visible)
+        if NOTE_LABEL.match(visible):
+            labels[line.strip()] += 1
+    return labels
+
+
+def check_body(text, previous=""):
+    if _labels(text) - _labels(previous):
+        raise ValueError("使用者補充只能由本人從公告欄追加")
+
+
+def _compose(old, incoming):
+    """一般修改可送第一條補充前的正文，或連同完全相同的尾段一起送。"""
+    if not isinstance(incoming, str):
+        raise ValueError("Nonempty text required: content")
+    if incoming == old:
+        return old
+    display, notes = experience_parts(old)
+    if not notes:
+        check_body(incoming, old)
+        return incoming
+    lines = old.split("\n")
+    first = notes[0]["position"]
+    prefix = "\n".join(lines[:first]).removesuffix("\r")
+    tail = old[len(prefix):]
+    # 先辨識原樣重送。正文與後記可能剛好同一句，不能誤刪或重複附加。
+    if incoming in (prefix, display):
+        return old
+    if incoming.endswith(tail):
+        body = incoming[:-len(tail)]
+    else:
+        body = incoming
+        after = experience_parts(tail)[0]
+        if after and body.endswith(after):
+            raise ValueError("正文末行與舊後記相同，請連同完整補充與後記送回")
+    if not body.strip() or body.endswith("\r"):
+        raise ValueError("請保留非空的經歷正文和原有換行")
+    check_body(body, prefix)
+    result = body + tail
+    if len(experience_parts(result)[1]) != len(notes):
+        raise ValueError("補充與後記必須完整保留")
+    return result
+
+
+def _edit_note(text, line, index):
+    """只有公告欄會走這裡。拿掉一行，保留其他行原有的空白、順序和換行。"""
+    if index is None:
+        if "\n" in line or not FOOT_RE.match(line):
+            raise ValueError("補充格式不對")
+        # 移除末行時會連同 CRLF 一起拿掉。原文若剛好以單一 CR 結尾，另接完整換行。
+        return text + ("\r\n" if text.endswith("\r") else "\n") + line
+    _, notes = experience_parts(text)
+    if type(index) is not int or not 0 <= index < len(notes) or notes[index]["line"] != line:
+        raise ValueError("Note mismatch")
+    lines = text.split("\n")
+    pos = notes[index]["position"]
+    if pos == len(lines) - 1:
+        lines[pos - 1] = lines[pos - 1].removesuffix("\r")
+    del lines[pos]
+    return "\n".join(lines)
+
+
 FORBIDDEN = [
     ("identity_number",re.compile(r"(?<![A-Za-z0-9])[A-Z][12]\d{8}(?!\d)")),
     ("private_key",re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
@@ -39,6 +118,7 @@ FORBIDDEN = [
     ("credential_value",re.compile(r"(?i)(?:password|api[_ -]?key|token|密碼|密码)\s*[\"']?\s*(?:[:=：]|是|為|为)\s*[\"']?[A-Za-z0-9._~-]{8,}")),
     ("labelled_personal_data",re.compile(r"(?:我的全名|我的姓名|住家地址|住址|我家地址|我的本名)\s*(?:[:：]|是|為|为)")),
     ("street_address",re.compile(r"(?:新北|台北|臺北|基隆|桃園|台中|臺中|台南|臺南|高雄|新竹|宜蘭)[市縣].{0,50}(?:路|街).{0,20}\d+\s*號")),
+    ("credential_format",secret_rules.AsPattern()),
     ("father_financial",re.compile(r"(?s)\A(?=.*(?:我爸|爸爸|父親|父亲|老爸))(?=.*(?:持股|股票|房貸|房贷|貸款|贷款))")),
 ]
 def canonical(value):
@@ -65,7 +145,7 @@ def date_window(value):
     elif len(value) == 7: end = f"{day.year:04d}-{day.month:02d}-{calendar.monthrange(day.year,day.month)[1]:02d}"
     else: end = start
     return start,end
-def validate(record):
+def validate(record, *, preserve_blank=False):
     if not isinstance(record,dict) or set(record) - FIELDS:
         raise ValueError("Unknown experience fields")
     required = {"record_id","content","when","category","sensitivity","confidence","record_kind","source_refs"}
@@ -74,6 +154,8 @@ def validate(record):
     if not RECORD_ID.fullmatch(record["record_id"]):
         raise ValueError("Invalid record_id")
     for field in ["content","when","category","sensitivity","confidence","record_kind"]:
+        if field == "content" and preserve_blank and isinstance(record[field], str):
+            continue
         if not isinstance(record[field],str) or not record[field].strip():
             raise ValueError("Nonempty text required: " + field)
     if len(record["content"]) > 10000 or len(canonical(record)) > 100000:
@@ -134,14 +216,19 @@ class ExperienceStore:
         return record
     def _format(self,row):
         record = self._record(row)
-        return {**record,"memory_id":row["id"],"version":fingerprint(record),"record_revision":(row.get("metadata") or {}).get("record_revision",1),"updated_by":(row.get("metadata") or {}).get("updated_by"),"created_by":(row.get("metadata") or {}).get("created_by")}
+        md = row["metadata"]
+        revision = md.get("record_revision", 1)
+        # 舊列的版本保持可用。更新過的列即使復原成相同內容，也要能另存下一次歷史。
+        version = fingerprint([revision, record]) if md.get("revision_versioned") else fingerprint(record)
+        return {**record, "memory_id": row["id"], "version": version, "record_revision": revision,
+                "updated_by": md.get("updated_by"), "created_by": md.get("created_by")}
     def _post(self,uid,text,metadata):
         self.store.add(uid,self._actor(),text,metadata)
     def add(self,record):
         actor = self._actor()
         record = validate(record)
-        if actor != "user" and any(_is_foot(x) for x in record["content"].split("\n")):
-            raise ValueError("「YYYY-MM-DD 使用者補充：」只能由使用者在公告欄加，內文請換個寫法")
+        if actor != "user":
+            check_body(record["content"])
         with self.lock:
             rows = self._current()
             existing = next((r for r in rows if r["metadata"]["record_id"] == record["record_id"]),None)
@@ -201,6 +288,15 @@ class ExperienceStore:
                 matched.append({**self._format(r),"score":hit.get("score")})
         return {"items":matched[:limit],"mode":"semantic","namespace":PROFILE_UID}
     def update(self,record_id,patch,base_version):
+        return self._update(record_id, patch, base_version)
+
+    def edit_note(self, record_id, base_version, revision, line, index=None):
+        """供公告欄使用，不登記成 MCP 工具。"""
+        if self._actor() != "user":
+            raise PermissionError("只有公告欄使用者能修改本人補充")
+        return self._update(record_id, {}, base_version, (revision, line, index))
+
+    def _update(self, record_id, patch, base_version, edit=None):
         actor = self._actor()
         if not isinstance(patch,dict) or "record_id" in patch or set(patch)-FIELDS:
             raise ValueError("Invalid update fields")
@@ -208,16 +304,20 @@ class ExperienceStore:
             row = next((r for r in self._current() if r["metadata"]["record_id"] == record_id),None)
             if row is None: raise KeyError("Experience not found")
             old = self._record(row)
-            old_version = fingerprint(old)
-            if actor != "user" and "content" in patch:
-                # AI 不能新增、改寫或拿掉使用者的補充：先拿掉長得像補充的行，再把原本的補充原樣接回最後
-                if not isinstance(patch["content"],str):
-                    raise ValueError("Nonempty text required: content")
-                body = "\n".join(x for x in patch["content"].split("\n") if not _is_foot(x)).rstrip()
-                feet = _feet(old["content"])
-                patch = {**patch,"content":body + ("\n" + "\n".join(feet) if feet and body else "")}
-            new = validate({**old,**patch})
-            if fingerprint(new) == old_version: return {"changed":False,**self._format(row)}
+            current = self._format(row)
+            old_version, revision = current["version"], current["record_revision"]
+            if edit is not None:
+                expected, line, index = edit
+                if type(expected) is not int or expected != revision or old_version != base_version:
+                    raise ValueError("Version conflict; read latest first")
+                patch = {"content": _edit_note(old["content"], line, index)}
+            elif "content" in patch:
+                patch = {**patch, "content": _compose(old["content"], patch["content"])}
+            # 舊紀錄可能只有空白正文。僅容許保留該正文或精確移除既有補充。
+            unchanged = patch.get("content", old["content"]) == old["content"]
+            new = validate({**old, **patch}, preserve_blank=unchanged or edit is not None)
+            if canonical(new) == canonical(old):
+                return {"changed": False, **current}
             if old_version != base_version: raise ValueError("Version conflict; read latest first")
             # Preserve every old field before updating the current record.
             archive_text = canonical({"record":old,"record_revision":row["metadata"].get("record_revision",1),"created_by":row["metadata"].get("created_by"),"updated_by":row["metadata"].get("updated_by")})
@@ -230,10 +330,16 @@ class ExperienceStore:
             check = [a for a in self._list(HISTORY_UID) if (a.get("metadata") or {}).get("record_id") == record_id and a["metadata"].get("base_version") == old_version]
             if not check or any(a["memory"] != archive_text for a in check): raise RuntimeError("History read-back failed; current record unchanged")
             metadata = {k:v for k,v in new.items() if k != "content"}
-            metadata.update(type="experience",project="user-profile",record_revision=row["metadata"].get("record_revision",1)+1,created_by=row["metadata"].get("created_by",row.get("agent_id")),updated_by=actor)
+            metadata.update(type="experience", project="user-profile", record_revision=revision + 1,
+                            revision_versioned=True, created_by=row["metadata"].get("created_by",row.get("agent_id")),
+                            updated_by=actor)
             self.store.update(row["id"],new["content"],metadata)
             found = next((r for r in self._current() if r["id"] == row["id"]),None)
-            if not found or self._record(found) != new: raise RuntimeError("Update read-back mismatch; reconcile using preserved revision")
+            if (not found or canonical(self._record(found)) != canonical(new)
+                    or found["metadata"].get("record_revision") != revision + 1
+                    or found["metadata"].get("revision_versioned") is not True
+                    or found["metadata"].get("updated_by") != actor):
+                raise RuntimeError("Update read-back mismatch; reconcile using preserved revision")
             return {"changed":True,**self._format(found)}
     def history(self,record_id):
         self._actor()
@@ -244,6 +350,8 @@ def register(mcp,backend,actor,lock):
     @mcp.tool()
     def experience_add(record: dict) -> dict:
         """新增個人經歷。record 包含時間、排序日期、類別、敏感度、來源與可信度。原文明存，重跑同 record_id 不重複，身分由權杖決定。"""
+        if isinstance(record.get("content"), str):
+            check_body(record["content"])
         return store.add(record)
     @mcp.tool()
     def experience_list(category: str = "", after: str | None = None, before: str | None = None, limit: int = 50, cursor: str = "", include_unknown: bool = True) -> dict:
@@ -255,7 +363,7 @@ def register(mcp,backend,actor,lock):
         return store.search(query,category,limit)
     @mcp.tool()
     def experience_update(record_id: str, patch: dict, base_version: str) -> dict:
-        """修正一筆經歷，先讀回 version 再修改；完整舊版先保存，保留來源與修改者。"""
+        """修正經歷前先讀回 version。可只送第一條使用者補充前的正文，或逐字保留從第一條補充到文末的全部內容。只有本人能在公告欄追加或拿掉補充。修改前先保存舊版、來源與修改者。"""
         return store.update(record_id,patch,base_version)
     @mcp.tool()
     def experience_history(record_id: str) -> dict:

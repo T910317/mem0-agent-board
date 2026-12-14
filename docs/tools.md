@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 65 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 68 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -49,7 +49,7 @@ Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）、`operation_id`（str，預設 ''）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -60,10 +60,13 @@ ask_opinion=true 表示徵求意見：每位收件者都要用 reply_to 回覆�
 （Claude 的串帶 session 時也可以寄 to="claude"，交給負責該專案的其他串）。
 你自己是有串名的對話串時，帶 session=你的串名，對方回覆才會回到你這串；寄給同身分的其他串一定要帶。
 closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的結論時，順手把你自己先前寄的那幾則結案（只能結自己寄的）。
+若 sent=true 但有 failed_closes，新信已寄出，請逐一核對這些舊信的結案及取代紀錄，勿重寄新信。
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
-due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。過期還有人沒用 reply_to 回，
+due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
+沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；只寄給 user、或收件人含 all 的不套），
+逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
 這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
 寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
 "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -71,10 +74,13 @@ due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion �
 沒填 escalate_to 依序用：專案卡上的升級鏈（有設的話）→ 環境變數 ESCALATE_TO；都沒有就只標逾期。
 不可逆的事（合併、發版、刪除、對外寄信、金鑰）請直接 escalate_to="user"，不要經主控。
 有設期限就不用自己排程去催；對方回了或你結案，逾期就消失。
-receipt=true 要求查收（像掛號信）：每位收件人分四格 待查收→已查收（message_ack，記誰、哪串、幾點）→已回覆（reply_to）
-→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
+receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→已投遞（轉送站交到收件串手上；不算已讀）→已查收
+（message_ack，記誰、哪串、幾點）→已回覆（reply_to）→已辦完（寄件人結案）；已讀不等於辦完。用 message_readers(ids=編號) 或 message_readers(mine=true) 看進度。
 只要求查收的信也能設 due_hours：到期還有人沒簽收也沒回，就算逾期並照升級鏈通知。
 回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
+派工可帶 operation_id，每次有意寄信產生一個 UUID。沒收到回應時，同身分可換串，帶原號與相同參數重送，
+只寄一封，回原信 ID、原寄件串與 readback。replayed=true 表示之前已寄出，不代表對方已查收或已辦完。
+同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。
 
 ### `message_close`
 
@@ -93,7 +99,11 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 原信仍有效）。reason 寫一句為什麼（例如「寄錯對象」）。只有寄件人能撤回；原信帶了 session 就要同一串撤回；
 使用者可在公告欄撤回任何一則。不限時間，原文照留（公告欄摺起來顯示「已撤回」）。
 撤回後：還沒讀的收件者不會再看到；已經讀過的，他的收件匣會再列一次（標 closed.kind=recall）提醒他停手。
-已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回。Claude 的對話串請帶 session=串名。
+已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回，歷次紀錄仍可用 memory_get 查。
+memory_get 讀取留言時另帶 recall_log，每次撤回、取消撤回、被新信取代各附一行 JSON，含 id、at、actor、kind、reason、superseded_by。
+目前已結案或撤回才有 closed。舊紀錄原文保留，依舊欄位還原的事件標 source=legacy，細節不明時標「歷史待核對」。
+空字串只表示沒有可讀的紀錄，不能證明從未撤回。
+Claude 的對話串請帶 session=串名。
 
 ### `message_ask_opinion`
 
@@ -109,6 +119,18 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的對話串帶 session=串名只看本串寄的。
 對方回了或你結案就不再列；要放棄等待就 message_close 寫原因。
 
+### `ball_list`
+
+參數：`holder`（str，預設 ''）、`project`（str，預設 ''）、`overdue_only`（bool，預設 False）、`days`（int，預設 BALL_DAYS）
+
+球帳本：全桌還沒接完的球（要動手或徵求意見、還有人沒用 reply_to 回的信）。每顆球寫：誰手上（holder）、
+誰丟的、主旨、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒。holder 只看某位（身分或身分:串名，前綴也行），
+project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
+不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
+球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
+回傳 total（幾顆）、overdue、no_due、by_holder（每人幾顆、逾期幾顆、沒期限幾顆）、balls（逾期久的在前，最多 100 顆，
+超過標 truncated=true）；days 會限制在 1～365。
+
 ### `inbox`
 
 參數：`include_read`（bool，預設 False）、`session`（str，預設 ''）、`projects`（str，預設 ''）
@@ -122,12 +144,21 @@ everyone=true 列全桌的逾期信（看誰失聯、卡在哪）。Claude 的�
 把一則留言標為已讀（簽收）。Claude 串要帶 session=串名，只標本串。第一次簽收會記時間，寄件人用 message_readers 看得到。
 已讀不等於辦完：要動手的信做完請用 reply_to 回覆寄件人，由寄件人結案。
 
+### `message_mark_delivered`
+
+參數：`message_id`（str，必填）、`session`（str，預設 ''）
+
+轉送站專用：蓋「已投遞」章（信已交到這一串手上）。不是簽收：不算已讀、收件匣照樣列出、逾期照樣算欠查收。
+AI 讀完信請用 message_ack，不要用這個。權限跟 message_ack 一樣（要是收件人；寄給某一串的只認那一串、要帶 session）。
+特意不跟 message_ack 共用一個工具：舊伺服器會默默丟掉不認得的參數，混在一起會把投遞誤記成已讀。
+
 ### `message_readers`
 
 參數：`ids`（str，預設 ''）、`mine`（bool，預設 False）、`session`（str，預設 ''）
 
 唯讀查信（寄件端看查收進度）：給留言編號（一次最多 10 個、逗號隔開，前 8 碼即可），回每位收件人在哪一格：
-待查收 → 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）→ 已辦完（寄件人結案）。已讀不等於辦完。
+待查收 → 已投遞（轉送站交到哪一串手上、幾點；不算已讀）→ 已查收（誰、哪串、幾點簽收）→ 已回覆（回信編號、幾點）
+→ 已辦完（寄件人結案）。已讀不等於辦完。
 簽收時間只給寄件人（同身分）看，其他人只看到格子。改版前的簽收沒記時間，顯示「舊版已讀」。
 mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結案的信，逾期的先列，最多 20 封；Claude 串帶 session=串名只看本串寄的。
 只讀不寫：不標已讀、不結案、不改信；不回內文。
@@ -154,13 +185,15 @@ mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結
 
 盤點用：依專案、類型列出記憶，最近有動靜的在前，一次最多 50 則（limit 最多 200），用 offset 往後翻頁
 （回傳的 next_offset 是下一頁；沒有下一頁就是 null）。每則只回精簡版；要全文用 memory_get，或帶 full=true。
-找特定的事請用 memory_search，比較省。超過 14 天的留言已自動封存，不會列出。
+找特定的事請用 memory_search。已封存的留言不列出。滿 14 天時，仍欠簽收或回覆的查收信會連同回覆串保留。
 
 ### `memory_get`
 
 參數：`ids`（str，必填）
 
-讀記憶全文（含 version）。ids 是 memory_search 回傳的編號，一次最多 10 個、逗號隔開，前 8 碼即可。
+讀記憶全文（含 version）。ids 可填完整 UUID 或前 8 碼以上，用逗號隔開，一次最多輸入 10 個。
+相同編號不分大小寫，只回第一次。多筆依序回傳，請逐筆看有沒有 error，找不到或讀取失敗不影響其他編號。
+格式全部不對時整批報錯。單筆查無資料仍回一筆錯誤，單筆讀取失敗則直接報錯。
 
 ### `memory_update`
 
@@ -232,7 +265,7 @@ red 有字代表要人注意。只讀，不改任何記憶。
 
 參數：`record_id`（str，必填）、`patch`（dict，必填）、`base_version`（str，必填）
 
-修正一筆經歷，先讀回 version 再修改；完整舊版先保存，保留來源與修改者。
+修正經歷前先讀回 version。可只送第一條使用者補充前的正文，或逐字保留從第一條補充到文末的全部內容。只有本人能在公告欄追加或拿掉補充。修改前先保存舊版、來源與修改者。
 
 ### `experience_history`
 
@@ -483,7 +516,7 @@ kind：soul＝說話方式與個性；notes＝該人格自己的筆記。
 
 參數：`name`（str，必填）、`kind`（str，必填）、`text`（str，必填）、`source`（str，預設 ''）
 
-（只有被授權的 Hermes 人格可用）更新某個人格的備份：name＝PERSONA_NAMES 裡的名字，kind＝soul 或 notes。
+更新自己獲授權的人格備份。name 由 PERSONA_NAMES 與 PERSONA_OWNERS 共同指定，kind＝soul 或 notes。
 text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機密、內容沒變就不寫、寫後讀回比對。
 不收 USER.md、聊天紀錄、私人筆記。
 
@@ -529,6 +562,14 @@ items＝新增的待改項（一行一項；退回時必填，有條件通過時
 列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
 可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
 金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。
+
+### `refs`
+
+參數：`project`（str，必填）、`limit`（int，預設 200）、`offset`（int，預設 0）
+
+列出已發單號且可讀的原件，按單號排序，每頁最多 200 筆。
+memory_get 可用 專案#短碼 或 專案~短碼 查全文。修改、回覆和結案仍須用完整 id。
+尚未發號的舊資料請用 memory_list 或原編號查。
 
 ### `session_lookup`
 

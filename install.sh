@@ -91,7 +91,7 @@ write_env() {
     say "TZ_OFFSET_HOURS=${TZ_OFFSET_HOURS:-8}"
     say "MCP_ALIASES="
     say "PERSONA_NAMES="
-    say "PERSONA_WRITERS="
+    say "PERSONA_OWNERS="
     say "# 選配的容器（mem0、relay），由 --with-mem0、--with-relay 填；docker compose up -d 會自動帶上"
     say "COMPOSE_PROFILES="
   } >> .env
