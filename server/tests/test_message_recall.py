@@ -64,6 +64,8 @@ class FakeResp:
 class FakeClient:
     def __enter__(self): return self
     def __exit__(self, *a): pass
+    def get(self, path, **k):
+        return FakeResp(copy.deepcopy(get(path.rsplit("/", 1)[1])))
     def post(self, path, json=None, **k):
         mid = str(uuid.uuid4())
         STORE.append({"id": mid, "memory": json["messages"][0]["content"], "metadata": dict(json["metadata"]),

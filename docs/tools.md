@@ -60,6 +60,7 @@ ask_opinion=true 表示徵求意見：每位收件者都要用 reply_to 回覆�
 （Claude 的串帶 session 時也可以寄 to="claude"，交給負責該專案的其他串）。
 你自己是有串名的對話串時，帶 session=你的串名，對方回覆才會回到你這串；寄給同身分的其他串一定要帶。
 closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的結論時，順手把你自己先前寄的那幾則結案（只能結自己寄的）。
+若 sent=true 但有 failed_closes，新信已寄出，請逐一核對這些舊信的結案及取代紀錄，勿重寄新信。
 寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
 不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
 挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
@@ -95,7 +96,11 @@ undo=true 取消結案。Claude 的對話串請帶 session=串名，紀錄才看
 原信仍有效）。reason 寫一句為什麼（例如「寄錯對象」）。只有寄件人能撤回；原信帶了 session 就要同一串撤回；
 使用者可在公告欄撤回任何一則。不限時間，原文照留（公告欄摺起來顯示「已撤回」）。
 撤回後：還沒讀的收件者不會再看到；已經讀過的，他的收件匣會再列一次（標 closed.kind=recall）提醒他停手。
-已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回。Claude 的對話串請帶 session=串名。
+已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回，歷次紀錄仍可用 memory_get 查。
+memory_get 讀取留言時另帶 recall_log，每次撤回、取消撤回、被新信取代各附一行 JSON，含 id、at、actor、kind、reason、superseded_by。
+目前已結案或撤回才有 closed。舊紀錄原文保留，依舊欄位還原的事件標 source=legacy，細節不明時標「歷史待核對」。
+空字串只表示沒有可讀的紀錄，不能證明從未撤回。
+Claude 的對話串請帶 session=串名。
 
 ### `message_ask_opinion`
 

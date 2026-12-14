@@ -283,6 +283,10 @@ def _fmt(m: dict) -> dict:
     report = _report_from_metadata(md) if md.get("type") == "message" else None
     if report is not None:
         out["report"] = report
+    if md.get("type") == "message":
+        out["recall_log"] = _recall_history(m)
+        if closed := _closed(m):
+            out["closed"] = closed
     return out
 
 
@@ -1102,12 +1106,93 @@ def _closed(m: dict) -> dict | None:
         return None
     out = {"by": md.get("closed_by"), "at": md.get("closed_at") or "", "reason": md.get("closed_reason") or ""}
     if md.get("closed_kind") == "recall":  # 撤回只多這兩欄，一般結案的輸出不變
-        out.update(kind="recall", replies=int(md.get("recall_replies") or 0))
+        try:
+            replies = int(md.get("recall_replies") or 0)
+        except (ValueError, TypeError, OverflowError):
+            replies = None  # 舊欄位無法判讀，不能拖累整批留言的讀取
+        out.update(kind="recall", replies=replies)
     return out
 
 
 def _recalled(m: dict) -> bool:
     return (m.get("metadata") or {}).get("closed_kind") == "recall" and bool(_closed(m))
+
+
+def _recall_line(event: dict) -> str:
+    # 也跳脫 splitlines() 會當成斷行的 Unicode 字元，一次操作固定佔一行。
+    line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+    return line.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _recall_history(m: dict) -> str:
+    """讀取不回寫。舊信只按明確的欄位還原，不能拿最後修改時間或結案文案猜事件。"""
+    md = m.get("metadata") or {}
+    if md.get("recall_log") not in (None, ""):
+        return str(md["recall_log"])
+    if not (md.get("closed_kind") == "recall" or md.get("was_recalled") == "yes" or md.get("superseded_by")):
+        return ""
+    # 同一份舊資料在重讀、封存及首次取消時都給同一編號。不明的細節保留空值。
+    event = {"source": "legacy", "actor": "", "at": "", "kind": "歷史待核對",
+             "reason": "", "superseded_by": md.get("superseded_by") or ""}
+    if md.get("closed_kind") == "recall" and md.get("closed_by"):
+        event.update(kind="撤回", actor=md["closed_by"], at=md.get("closed_at") or "",
+                     reason=md.get("closed_reason") or "", superseded_by="")
+    event["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"roundtable:{m['id']}:{_recall_line(event)}"))
+    return _recall_line(event)
+
+
+RECALL_LOG_MAX = 100  # 撤回紀錄最多留幾筆（第一筆＋最近的）；反覆撤回／取消不會讓一封信的欄位無限長大
+
+
+def _append_recall(m: dict, md: dict, actor: str, kind: str, reason: str, replacement: str = "") -> None:
+    prior = _recall_history(m)
+    line = _recall_line({"id": str(uuid.uuid4()), "at": _now_tw(), "actor": actor, "kind": kind,
+                         "reason": reason, "superseded_by": replacement})
+    lines = (prior.split("\n") if prior else []) + [line]
+    if len(lines) > RECALL_LOG_MAX:  # 留第一筆（最早的原因）和最近的
+        lines = lines[:1] + lines[-(RECALL_LOG_MAX - 1):]
+    md["recall_log"] = "\n".join(lines)
+
+
+def _save_closed_state(m: dict, md: dict, *, restore_on_log_loss: bool = False) -> dict:
+    """呼叫端已持有寫入鎖。現況和事件同筆更新，核對完整歷史，不能只看現在是不是已撤回。"""
+    mid, text = m["id"], m.get("memory") or ""
+    _st_update(mid, text, md)
+    if not md.get("recall_log"):
+        return _find_message(mid)
+    try:
+        back = STORE.get(mid) or {}
+    except Exception as exc:
+        _list_invalidate()
+        raise ShownError("撤回紀錄尚未讀回，請先核對原信") from exc
+    saved = back.get("metadata") or {}
+    same_message = back.get("id") == mid and back.get("memory") == text
+    if same_message and all(k in saved and saved[k] == v for k, v in md.items()):
+        return back
+    _list_invalidate()
+    # 取消撤回／取代時，只有確定後端漏存或截短歷史、其餘欄位完全相同才退回原狀。
+    # 首次撤回仍留在撤回中。讀取失敗、出現陌生事件或其他欄位也變動時不覆寫。
+    observed = saved.get("recall_log") or ""
+    expected = str(md["recall_log"])
+    truncated = isinstance(observed, str) and (expected.startswith(observed) or expected.endswith(observed))
+    if (restore_on_log_loss and same_message and truncated
+            and {**saved, "recall_log": md["recall_log"]} == md):
+        original = m["metadata"]
+        # 同時相容整份取代和合併 metadata 的後端，清空這次才新增的欄位。
+        restore = dict.fromkeys(md.keys() - original.keys(), "")
+        restore.update(original)
+        restore["recall_log"] = _recall_history(m)
+        try:
+            _st_update(mid, text, restore)
+            result = STORE.get(mid) or {}
+            restored = result.get("metadata") or {}
+            if (result.get("id") != mid or result.get("memory") != text
+                    or any(restored.get(k) != v for k, v in restore.items())):
+                raise ShownError("復原結果不一致")
+        except Exception as exc:
+            _list_invalidate()
+            raise ShownError("撤回或取代紀錄未存妥，原狀也未能確認，請人工核對") from exc
+    raise ShownError("撤回或取代紀錄沒有存住或讀回不一致，請先核對原信")
 
 
 def _is_test(m: dict) -> bool:
@@ -1182,7 +1267,7 @@ def _active(items: list) -> set:
     return out
 
 
-def _close(actor: str, message_id: str, reason: str, undo: bool = False) -> dict:
+def _close(actor: str, message_id: str, reason: str, undo: bool = False, *, replacement: str = "") -> dict:
     """actor 是「身分」或「身分:串名」或 user。寄件人（比對身分，不比串名）與使用者可以結案或取消結案。"""
     with _write_lock:
         m = _find_message(message_id)
@@ -1196,8 +1281,10 @@ def _close(actor: str, message_id: str, reason: str, undo: bool = False) -> dict
         else:
             md.update(closed_by=actor, closed_reason=_clean(reason, "reason", 200),
                       closed_at=dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"))
-        _st_update(message_id, m.get("memory") or "", md)
-        readback = _closed(_find_message(message_id))
+            if replacement:
+                md["superseded_by"] = replacement
+                _append_recall(m, md, actor, "被取代", md["closed_reason"], replacement)
+        readback = _closed(_save_closed_state(m, md, restore_on_log_loss=bool(replacement)))
         if (readback or {}).get("by", "") != md["closed_by"]:
             raise ShownError("結案尚未讀回一致，請重新整理確認")
         return {"id": message_id, "closed": readback}
@@ -1222,8 +1309,11 @@ def _recall(actor: str, message_id: str, reason: str, undo: bool = False) -> dic
         if undo:
             if not _recalled(m):
                 raise ValueError("這則沒有撤回")
+            # 公告欄按「取消撤回」時沒有送出原因。
+            why = _clean(reason, "reason", 200) if (reason or "").strip() else ""
             md.update(closed_by="", closed_at="", closed_reason="", closed_kind="",
                       recall_notify="", recall_seen="", recall_replies="")
+            _append_recall(m, md, actor, "取消撤回", why)
         else:
             if _recalled(m):
                 raise ValueError("這則已經撤回了")
@@ -1233,8 +1323,9 @@ def _recall(actor: str, message_id: str, reason: str, undo: bool = False) -> dic
                       closed_at=dt.datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
                       recall_notify=",".join(sorted({_canon(r) for r in _readers(m)})), recall_seen="",
                       recall_replies=str(replies))
-        _st_update(message_id, m.get("memory") or "", md)
-        back = _find_message(message_id)
+            _append_recall(m, md, actor, "撤回", md["closed_reason"])
+        md["was_recalled"] = "yes"
+        back = _save_closed_state(m, md, restore_on_log_loss=undo)
         if _recalled(back) == bool(undo):
             raise ShownError("撤回尚未讀回一致，請重新整理確認")
         notified = [x for x in (md.get("recall_notify") or "").split(",") if x]
@@ -1607,6 +1698,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     （Claude 的串帶 session 時也可以寄 to="claude"，交給負責該專案的其他串）。
     你自己是有串名的對話串時，帶 session=你的串名，對方回覆才會回到你這串；寄給同身分的其他串一定要帶。
     closes="id1,id2"：這則是追問／合併／更正，或是你徵求意見的結論時，順手把你自己先前寄的那幾則結案（只能結自己寄的）。
+    若 sent=true 但有 failed_closes，新信已寄出，請逐一核對這些舊信的結案及取代紀錄，勿重寄新信。
     寄錯、整封作廢（對方不用看也不用做）請用 message_recall 撤回，不要再補寄一封「不用回了」。
     不知道寄給誰：to="auto"，伺服器用 project＋subject 比對路由表和專案卡挑最像的一位（同 session_lookup）；
     挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
@@ -1670,8 +1762,25 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     except Exception as e:
         print(f"[提醒] 寄信提醒失敗（信已寄出）：{e!r}", flush=True)
     if old:
-        new_id = next((r.get("id") for r in _items(res) if r.get("id")), "")
-        out["closed"] = [_close(by, mid, f"已由 {new_id or '新留言'} 取代：{_body(subject, 'subject')[:60]}")["id"] for mid in old]
+        # 信已寄出。新信無法核對或舊信寫入失敗時分開回報，避免呼叫端重寄。
+        new_id = _first_id(res)
+        out["closed"] = []
+        try:
+            target = _find_message(new_id)["metadata"]
+            if (new_id in old or target.get("from") != me or target.get("subject") != _body(subject, "subject")
+                    or (target.get("from_session") or "") != _label(session)):
+                raise ShownError("新留言讀回不一致")
+        except Exception:
+            out["failed_closes"] = list(dict.fromkeys(old))
+            return out
+        for mid in dict.fromkeys(old):
+            try:
+                # 新舊信的收件人可能不同，舊信只記新編號，不抄新主旨。
+                _close(by, mid, f"已由 {new_id} 取代", replacement=new_id)
+            except Exception:
+                out.setdefault("failed_closes", []).append(mid)
+            else:
+                out["closed"].append(mid)
     return out
 
 
@@ -1693,7 +1802,11 @@ def message_recall(message_id: str, reason: str, session: str = "", undo: bool =
     原信仍有效）。reason 寫一句為什麼（例如「寄錯對象」）。只有寄件人能撤回；原信帶了 session 就要同一串撤回；
     使用者可在公告欄撤回任何一則。不限時間，原文照留（公告欄摺起來顯示「已撤回」）。
     撤回後：還沒讀的收件者不會再看到；已經讀過的，他的收件匣會再列一次（標 closed.kind=recall）提醒他停手。
-    已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回。Claude 的對話串請帶 session=串名。"""
+    已經有人回覆也能撤回，回覆不動。內容要更正就撤回後重寄。undo=true 取消撤回，歷次紀錄仍可用 memory_get 查。
+    memory_get 讀取留言時另帶 recall_log，每次撤回、取消撤回、被新信取代各附一行 JSON，含 id、at、actor、kind、reason、superseded_by。
+    目前已結案或撤回才有 closed。舊紀錄原文保留，依舊欄位還原的事件標 source=legacy，細節不明時標「歷史待核對」。
+    空字串只表示沒有可讀的紀錄，不能證明從未撤回。
+    Claude 的對話串請帶 session=串名。"""
     me = current_agent.get()
     who = me + (f":{_label(session)}" if (session or "").strip() else "")
     _guard_msg(message_id)
@@ -4720,7 +4833,21 @@ def _archive_msg(m: dict) -> str:
         return ((a.get("memory") or "") == (m.get("memory") or "") and (a.get("agent_id") or "") == (m.get("agent_id") or "")
                 and all(am.get(k) == v for k, v in md.items() if k != "archived_at"))
 
-    ok = next((a for a in _archived_copies(oid) if same(a)), None)  # 上次搬到一半（副本存了、原留言沒刪）就不再存一份
+    copies = _archived_copies(oid)
+    # 依原編號查封存時會取最早副本。若上次複製後才撤回，不能讓舊副本蓋掉後來的紀錄。
+    cur = _recall_history(m)
+    stale = [a for a in copies if _recall_history(_unarchived(a)) != cur]
+    for a in stale:
+        old = _recall_history(_unarchived(a))
+        if old and not cur.startswith(old + "\n"):  # 不是「少了後來幾筆」的舊副本，不知道誰對，停下來給人看
+            raise ShownError("封存副本的撤回紀錄與原留言不一致，原留言沒刪")
+    for a in stale:  # 上次搬到一半之後才撤回：原留言還在，舊副本是過期的，刪掉重抄
+        _st_delete(a["id"])
+    if stale:
+        copies = _archived_copies(oid)
+        if any(_recall_history(_unarchived(a)) != cur for a in copies):
+            raise ShownError("過期的封存副本刪不掉，原留言沒刪")
+    ok = next((a for a in copies if same(a)), None)  # 上次搬到一半（副本存了、原留言沒刪）就不再存一份
     if ok is None:
         _st_add(MSG_ARCHIVE_UID, m.get("agent_id") or None, m.get("memory") or "", md)  # 舊留言沒作者就不帶
         ok = next((a for a in _archived_copies(oid) if same(a)), None)
