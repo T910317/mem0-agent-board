@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""3.5 同庫拆表的搬家／搬回工具：rt_memories（3.0 的一張大表）⇄ rt_mem（按種類拆開的分區表）。
+
+像搬辦公室：舊辦公室（rt_memories）不拆、不清空，新辦公室（rt_mem）照部門分好房間。
+  check      只比對兩邊，不寫：每區筆數、內容指紋一不一樣，新辦公室有沒有重複的告示牌（擋唯一鎖的那種）。
+  to-split   舊 → 新：讓 rt_mem 變成跟 rt_memories 一模一樣（多的刪、少的補、改過的蓋），向量照抄不重算。
+             之後 .env 設 RT_STORE=pg-split、重啟 roundtable。
+  to-single  新 → 舊（回滾）：讓 rt_memories 變成跟 rt_mem 一模一樣，把切過去之後寫的也帶回來。
+             之後 .env 改回 RT_STORE=pg、重啟 roundtable，就是 3.0 的樣子。
+兩個方向都在一個交易裡做完、做完再核對一次，對不上就整個回滾、結束碼 2。異動紀錄 rt_history 兩邊共用，不用搬。
+
+**搬的時候圓桌要停著**（docker compose stop roundtable），不然搬到一半有人寫入，核對會對不上（只會失敗回滾，不會弄壞資料）。
+舊資料裡同一個身分對同一個目標有兩張以上告示牌時，to-split 預設停下來列出來；加 --drop-dup-claims 只搬最新那張
+（舊的只是過期的開工標記；它們仍留在 rt_memories，搬回去不會少）。
+
+環境變數：DATABASE_URL（必要）、EMB_DIMS（預設 1024）、RT_SERVER_DIR（store.py 所在資料夾，通常不用設）。
+用法：python tools/pg_split.py check|to-split|to-single [--drop-dup-claims]
+結束碼：0 好了／一致；1 設定或連線問題；2 對不上或被擋下（沒有寫入）。
+"""
+import argparse
+import os
+import sys
+
+COLS = "id, user_id, agent_id, memory, metadata, embedding, created_at, updated_at"
+OLD, NEW = "rt_memories", "rt_mem"
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def load_store():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.environ.get("RT_SERVER_DIR"), "/app", os.path.join(os.path.dirname(here), "server")):
+        if d and os.path.isfile(os.path.join(d, "store.py")):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            import store
+            return store
+    sys.exit("找不到 store.py：請在 roundtable 容器裡跑，或設 RT_SERVER_DIR 指到 server/ 資料夾")
+
+
+def ensure_schema(store, dsn):
+    """兩邊的表都先建好（已經有就不動）。不算向量，embed 給一個不會被叫到的。"""
+    def no_embed(_):
+        raise RuntimeError("pg_split 不算向量")
+    os.environ.setdefault("RT_PG_HNSW", "")  # 搬家時先不建向量索引，搬完再建（一次建比邊搬邊更新快）
+    store.PgStore(dsn=dsn, embed=no_embed).start(wait=5)
+    s = store.PgSplitStore(dsn=dsn, embed=no_embed)
+    s.start(wait=5)
+    return s
+
+
+def digest(c, table, skip=()):
+    """每區：筆數＋內容指紋（編號、作者、內文、metadata、向量、時間全部串起來的 md5）。skip 裡的編號不算。"""
+    rows = c.execute(
+        f"SELECT user_id, count(*), md5(string_agg(md5(concat_ws('|', id::text, coalesce(agent_id, '<null>'), memory,"
+        f" metadata::text, coalesce(embedding::text, '<null>'), created_at::text, updated_at::text)), ',' ORDER BY id))"
+        f" FROM {table} WHERE NOT (id = ANY(%s::uuid[])) GROUP BY user_id", (list(skip),)).fetchall()
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def dup_claims(c, table, norm):
+    """同一個身分對同一個目標（正規化後）有兩張以上的告示牌：回 [(目標, 身分, [編號…新的在前])]。"""
+    rows = c.execute(
+        f"SELECT {norm}, agent_id, array_agg(id::text ORDER BY updated_at DESC, id DESC) FROM {table}"
+        " WHERE user_id = 'roundtable-ops' AND metadata->>'type' = 'claim'"
+        f" GROUP BY {norm}, agent_id HAVING count(*) > 1").fetchall()
+    return [(r[0], r[1], list(r[2])) for r in rows]
+
+
+def compare(c, src, dst, skip=()):
+    a, b = digest(c, src, skip), digest(c, dst)
+    bad = []
+    for uid in sorted(set(a) | set(b)):
+        if a.get(uid) != b.get(uid):
+            na, nb = (a.get(uid) or (0,))[0], (b.get(uid) or (0,))[0]
+            bad.append(f"{uid}：{src} {na} 筆、{dst} {nb} 筆" + ("（筆數一樣但內容不同）" if na == nb else ""))
+    return a, bad
+
+
+def mirror(c, src, dst, skip=()):
+    """讓 dst 變成跟 src 一樣：dst 多的刪、src 有的補或蓋。skip 裡的編號不搬（也會從 dst 刪掉）。"""
+    skip = list(skip)
+    deleted = c.execute(f"DELETE FROM {dst} d WHERE NOT EXISTS (SELECT 1 FROM {src} s WHERE s.id = d.id AND s.user_id = d.user_id)"
+                        " OR d.id = ANY(%s::uuid[])", (skip,)).rowcount
+    conflict = "(id)" if dst == OLD else "(user_id, id)"
+    upd = ", ".join(f"{k} = EXCLUDED.{k}" for k in ("agent_id", "memory", "metadata", "embedding", "created_at", "updated_at"))
+    n = c.execute(f"INSERT INTO {dst} ({COLS}) SELECT {COLS} FROM {src} WHERE NOT (id = ANY(%s::uuid[]))"
+                  f" ON CONFLICT {conflict} DO UPDATE SET {upd}", (skip,)).rowcount
+    return deleted, n
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="3.5 同庫拆表：rt_memories ⇄ rt_mem")
+    ap.add_argument("cmd", choices=("check", "to-split", "to-single"))
+    ap.add_argument("--drop-dup-claims", action="store_true", help="重複的告示牌只搬最新那張（只對 to-split 有用）")
+    args = ap.parse_args(argv)
+    dsn = os.environ.get("DATABASE_URL", "")
+    if not dsn:
+        say("要設 DATABASE_URL")
+        return 1
+    store = load_store()
+    import psycopg
+    try:
+        split = ensure_schema(store, dsn)
+        conn = psycopg.connect(dsn, connect_timeout=10)
+    except Exception as e:  # noqa: BLE001
+        say(f"連不上或建表失敗：{type(e).__name__}: {e}")
+        return 1
+    norm = store._CLAIM_NORM
+    with conn as c:
+        if args.cmd == "check":
+            a, bad = compare(c, OLD, NEW)
+            say("各區筆數（rt_memories）：" + "、".join(f"{u} {v[0]}" for u, v in sorted(a.items())) if a else "rt_memories 是空的")
+            for side in (OLD, NEW):
+                for t, ag, ids in dup_claims(c, side, norm):
+                    say(f"  {side} 有重複的告示牌：{ag} 對 {t} 有 {len(ids)} 張（最新 {ids[0][:8]}）")
+            say("兩邊一致" if not bad else "兩邊不一致：\n  " + "\n  ".join(bad))
+            return 0 if not bad else 2
+        src, dst = (OLD, NEW) if args.cmd == "to-split" else (NEW, OLD)
+        skip = []
+        if args.cmd == "to-split":
+            dups = dup_claims(c, OLD, norm)
+            if dups and not args.drop_dup_claims:
+                for t, ag, ids in dups:
+                    say(f"重複的告示牌：{ag} 對 {t} 有 {len(ids)} 張（{', '.join(i[:8] for i in ids)}，最新在前）")
+                say("新表有「同一個身分對同一個目標只能一張」的唯一鎖，這些搬不進去。加 --drop-dup-claims 只搬最新那張"
+                    "（舊的留在 rt_memories，不會不見）。這次沒有寫入。")
+                return 2
+            skip = [i for _, _, ids in dups for i in ids[1:]]
+        deleted, n = mirror(c, src, dst, skip)
+        a, bad = compare(c, src, dst, skip)
+        if bad:
+            c.rollback()
+            say("搬完核對不一致，整個回滾（沒有寫入）：\n  " + "\n  ".join(bad))
+            say("圓桌有停著嗎？搬的時候要 docker compose stop roundtable。")
+            return 2
+        c.commit()
+    say(f"{src} → {dst}：寫入 {n} 筆、刪掉 {deleted} 筆多出來的" + (f"、略過 {len(skip)} 張重複的舊告示牌" if skip else ""))
+    say("核對：各區筆數與內容指紋一致（" + "、".join(f"{u} {v[0]}" for u, v in sorted(a.items())) + "）")
+    if args.cmd == "to-split":
+        os.environ["RT_PG_HNSW"] = os.environ.get("RT_PG_HNSW_AFTER", store.SPLIT_HNSW_DEFAULT)
+        s = store.PgSplitStore(dsn=dsn, embed=split.embed)
+        s.start(wait=5)  # 搬完才建唯一鎖、每區向量索引
+        for note in s.notes:
+            say(f"提醒：{note}")
+        say("下一步：.env 設 RT_STORE=pg-split，docker compose up -d roundtable。要回滾：python tools/pg_split.py to-single，再改回 RT_STORE=pg。")
+    else:
+        say("下一步：.env 改回 RT_STORE=pg，docker compose up -d roundtable（就是 3.0 的樣子）。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

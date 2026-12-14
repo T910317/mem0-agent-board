@@ -325,6 +325,9 @@ def make_store_cases(dsn):
         s = store.make_store(embed=toy_embed, actor=lambda: "me")
         check("make_store：RT_STORE=pg → PgStore，讀 DATABASE_URL 與 EMB_DIMS",
               isinstance(s, store.PgStore) and s.dims == DIMS and s.dsn == os.environ["DATABASE_URL"] and s.name == "pg")
+        os.environ["RT_STORE"] = "pg-split"
+        s = store.make_store(embed=toy_embed)
+        check("make_store：RT_STORE=pg-split → PgSplitStore", isinstance(s, store.PgSplitStore) and s.name == "pg-split" and s.can_find)
         os.environ["RT_STORE"] = "foo"
         try:
             store.make_store()
@@ -351,10 +354,23 @@ def main():
             P.start()
             _, ids = contract(P, "pg", pg=True)
             pg_extra(dsn)
+            Q = store.PgSplitStore(dsn=dsn, embed=toy_embed, actor=lambda: ACTOR[0], dims=DIMS)
+            Q.start()
+            Q.start()
+            check("[pg-split] start 可重複呼叫", True)
+            u2, ids2 = contract(Q, "pg-split", pg=True)
+            allr = Q.list(u2)
+            notes = [m["id"] for m in allr if (m.get("metadata") or {}).get("type") == "note"]
+            future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)
+            check("[pg-split] find：不篩＝list、依種類篩、時間篩",
+                  [m["id"] for m in Q.find(u2)] == [m["id"] for m in allr] and bool(allr)
+                  and [m["id"] for m in Q.find(u2, types=("note",))] == notes and Q.find(u2, since=future) == [],
+                  repr((len(allr), notes)))
             import psycopg
             with psycopg.connect(dsn) as c:  # 用現成資料庫時不留垃圾：清掉這次造的列和它們的異動紀錄
-                c.execute("DELETE FROM rt_history WHERE memory_id = ANY(%s::uuid[])", (ids,))
+                c.execute("DELETE FROM rt_history WHERE memory_id = ANY(%s::uuid[])", (ids + ids2,))
                 c.execute("DELETE FROM rt_memories WHERE id = ANY(%s::uuid[])", (ids,))
+                c.execute("DELETE FROM rt_mem WHERE id = ANY(%s::uuid[])", (ids2,))
         finally:
             cleanup()
     print("\n" + ("全部通過" if not FAILS else f"{len(FAILS)} 項失敗：" + "、".join(FAILS)))

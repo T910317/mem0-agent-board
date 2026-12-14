@@ -238,6 +238,44 @@ docker compose restart roundtable   # 資料庫層的設定只對新連線生效
 - 建到一半失敗（例如逾時、記憶體不足）會留下一張「無效」索引，`if not exists` 會默默跳過它：先用 `select indexrelid::regclass from pg_index where not indisvalid` 查，有的話 `drop index` 掉再建。
 - 以前照舊版說明建過整表索引 `rt_memories_embedding_hnsw` 的：`drop index concurrently rt_memories_embedding_hnsw` 後照上面重建。
 
+### 3.5 按種類拆表（選用：`RT_STORE=pg-split`）
+
+同一個 Postgres 裡多一張分區表 `rt_mem`，照區拆成幾張實體表：`rt_mem_core`（決策、筆記、進度卡）、`rt_mem_ops`（留言、告示牌、審查單、公告）、
+`rt_mem_trash`（回收桶）、`rt_mem_msgarc`（舊留言封存）、`rt_mem_misc`（其他，例如人格）。舊表 `rt_memories` 不動、不刪。開了之後多三件事：
+
+- **收件匣直接問資料庫**：只拿留言和最近 7 天有動靜的，不再把兩層整批搬出來篩；原則記憶層再大，收件匣也不會跟著變慢。
+- **告示牌的資料庫鎖**：認領、放掉同一個目標時先拿資料庫鎖，兩台或兩個程序同時搶也只有一個成功；同一個身分對同一個目標
+  （`vm-101` 與 `VM101` 算同一個）在資料庫裡只能有一張（唯一索引）。
+- **每區一張向量索引**：`rt_mem_core`、`rt_mem_ops` 自動建 HNSW（`RT_PG_HNSW` 調，設成空的就不建），搜尋時程式自己開
+  `ef_search`、`iterative_scan`，不用改資料庫設定。要 pgvector 0.8 以上（一鍵全包已是）；舊版不建，照舊全掃。
+
+切換（**圓桌要停著搬**，大約幾秒到一分鐘）：
+
+```bash
+docker compose stop roundtable
+docker compose run --rm --no-deps -T -v "$PWD/tools:/tools:ro" roundtable python /tools/pg_split.py to-split
+# 改 .env：RT_STORE=pg-split
+docker compose up -d roundtable
+```
+
+- `to-split` 會讓 `rt_mem` 變得跟 `rt_memories` 一模一樣（向量照抄、不重算），搬完逐區比筆數和內容指紋，對不上就整個回滾。
+- 舊資料裡同一個身分對同一個目標有兩張以上告示牌時會停下來列出來；加 `--drop-dup-claims` 只搬最新那張（舊的仍留在 `rt_memories`）。
+- 只想比對、不寫：`pg_split.py check`。
+
+**退回 3.0 的樣子**（切過去之後寫的也要帶回）：
+
+```bash
+docker compose stop roundtable
+docker compose run --rm --no-deps -T -v "$PWD/tools:/tools:ro" roundtable python /tools/pg_split.py to-single
+# 改 .env：RT_STORE=pg
+docker compose up -d roundtable
+```
+
+異動紀錄 `rt_history` 兩邊共用，不用搬。確定不回頭之後 `rt_memories` 可以留著當備份，要清再自己 `DROP`。
+
+另外：以前圓桌搜尋的排序多排了一個編號（同分時固定順序），資料庫因此**完全不走向量索引**，照上一節建的部分索引其實沒被用到。
+3.5 起兩種後端都改成「先照距離取、再照編號排」，建了索引就會用上。
+
 ### 回收桶保存期限
 
 `memory_update` 的改版舊稿（`memory_revision`）和 `memory_delete` 的刪除紀錄（`memory_trash`）都存在回收桶（`roundtable-archive` 區），

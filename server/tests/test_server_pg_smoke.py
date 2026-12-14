@@ -68,26 +68,30 @@ def main():
         print(f"注意：pg 冒煙測試略過（{cleanup}）")
         return 0
     try:
-        return run(dsn)
+        rc = run(dsn, "pg")
+        FAILS_PG = list(FAILS)
+        print("\n── 同一套再用 RT_STORE=pg-split（3.5 按種類拆表）跑一次 ──")
+        rc2 = run(dsn, "pg-split")
+        return 1 if (rc or rc2 or FAILS_PG) else 0
     finally:
         cleanup()
 
 
-def run(dsn):
+def run(dsn, kind="pg"):
     for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "starlette.responses",
               "mcp", "mcp.server", "mcp.server.transport_security"]:
         _stubmod(n)
     _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
     _stubmod("experience_store", register=lambda *a, **k: None)
-    os.environ.update({"RT_STORE": "pg", "DATABASE_URL": dsn, "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "EMB_DIMS": str(DIMS), "MSG_ARCHIVE": "0",
+    os.environ.update({"RT_STORE": kind, "DATABASE_URL": dsn, "MCP_ALIASES": "claude,claude-laptop", "PERSONA_WRITERS": "hermes-gamma,claude", "PERSONA_NAMES": "alpha,beta,gamma", "EMB_DIMS": str(DIMS), "MSG_ARCHIVE": "0",
                        "MCP_TOKEN_CLAUDE": "t1", "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_HERMES": "t3"})
     os.environ.pop("MEM0_API_KEY", None)
     sys.path.insert(0, NEW_DIR)
-    spec = importlib.util.spec_from_file_location("srv_pg", os.path.join(NEW_DIR, "server.py"))
+    spec = importlib.util.spec_from_file_location("srv_" + kind.replace("-", "_"), os.path.join(NEW_DIR, "server.py"))
     S = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(S)
     S._embed_raw = toy_embed  # 不打 embedding 服務
-    check("RT_STORE=pg 時 STORE 是 PgStore", S.STORE.name == "pg")
+    check(f"RT_STORE={kind} 時 STORE.name 對", S.STORE.name == kind)
     S.STORE.start()
     check("start 後 ping 通", S.STORE.ping() is True)
     S.current_agent.set("claude-laptop")
@@ -169,8 +173,93 @@ def run(dsn):
     counts = {u: S.STORE.count(u) for u in (S.USER_ID, S.OPS_UID, S.ARCHIVE_UID, S.PERSONA_UID)}
     check("各區筆數：原則層 3（決策、還原的筆記、進度卡）、交流層 1（留言）、封存 2（舊版、刪除）、人格 1",
           counts == {S.USER_ID: 3, S.OPS_UID: 1, S.ARCHIVE_UID: 2, S.PERSONA_UID: 1}, repr(counts))
+    if kind == "pg-split":
+        split_checks(S)
     print("\n" + ("全部通過" if not FAILS else f"{len(FAILS)} 項失敗：" + "、".join(FAILS)))
     return 1 if FAILS else 0
+
+
+def split_checks(S):
+    """pg-split 才有的：資料真的放進對的那張表、收件匣直查資料庫、認領唯一鎖與資料庫鎖。"""
+    import threading
+    import psycopg
+    with psycopg.connect(S.STORE.dsn) as c:
+        per = dict(c.execute("SELECT tableoid::regclass::text, count(*) FROM rt_mem GROUP BY 1").fetchall())
+        old = c.execute("SELECT count(*) FROM rt_memories WHERE user_id = ANY(%s)",
+                        ([S.USER_ID, S.ARCHIVE_UID, S.PERSONA_UID],)).fetchone()[0]
+        idx = {r[0] for r in c.execute("SELECT indexname FROM pg_indexes WHERE tablename LIKE 'rt_mem%%'").fetchall()}
+    check("按種類放進各自的表：core 3、ops 1、trash 2、misc 1（人格）",
+          per == {"rt_mem_core": 3, "rt_mem_ops": 1, "rt_mem_trash": 2, "rt_mem_misc": 1}, repr(per))
+    check("舊表 rt_memories 這次沒被寫（只有上一輪 pg 留的 3＋2＋1）", old == 6, repr(old))
+    check("認領唯一鎖（唯一索引）有建", S.STORE.CLAIM_UNIQUE in idx, repr(sorted(idx)))
+    ver = S.STORE.iterative
+    check("向量索引：pgvector 有 iterative_scan 才建，沒有就留提醒、不建",
+          ("rt_mem_core_hnsw" in idx) == ver and (ver or any("iterative_scan" in n for n in S.STORE.notes)),
+          repr((ver, S.STORE.notes)))
+
+    # 收件匣：整批快取關掉，確認走直查、而且原則層再多都不會被撈進來
+    S.LIST_CACHE_S = 0
+    S.current_agent.set("claude-laptop")
+    for i in range(5):  # 原則層塞一些「很久以前」的筆記：收件匣不該拿到它們
+        S.STORE.add(S.USER_ID, "claude-laptop", f"舊筆記 {i}", {"type": "note", "project": "roundtable-mcp"})
+    with psycopg.connect(S.STORE.dsn) as c:
+        c.execute("UPDATE rt_mem_core SET created_at = now() - interval '30 days' WHERE memory LIKE '舊筆記%%'")
+    sent = S.message_send(to="codex-max", subject="拆表 測試", body="直查", project="roundtable-mcp")
+    mid = first_id(sent["result"])
+    S.current_agent.set("codex-max")
+    calls0, lists0 = S._find_stats["calls"], S._store_list_calls["n"]
+    ib = S.inbox()
+    check("inbox 收到新信", [x["id"] for x in ib] == [mid], repr(ib))
+    check("inbox 走資料庫直查、沒有整批撈", S._find_stats["calls"] > calls0 and S._store_list_calls["n"] == lists0,
+          repr((S._find_stats, S._store_list_calls)))
+    rows = S._inbox_rows()
+    check("inbox 直查不含 30 天前的舊筆記", not any("舊筆記" in (m.get("memory") or "") for m in rows))
+    S.LIST_CACHE_S = 5.0
+    S._list_invalidate()
+    a = S._inbox_rows()
+    f0 = S._find_stats["inbox_fetches"]
+    b = S._inbox_rows()
+    check("inbox 短快取：5 秒內第二次不再查", S._find_stats["inbox_fetches"] == f0 and {m["id"] for m in a} == {m["id"] for m in b})
+    S.message_ack(message_id=mid)
+    check("本程序寫入（已讀）後短快取作廢：馬上看到已讀", S._inbox_cache["gen"] != S._list_cache["gen"] and S.inbox() == [],
+          repr(S._find_stats))
+
+    # 認領：唯一鎖擋住同一身分同一目標的第二張（模擬兩個程序繞過本程序的鎖直接寫）
+    S.current_agent.set("claude-laptop")
+    S.claim_create(project="roundtable-mcp", target="vm-101", summary="拆表 認領")
+    check("資料庫唯一鎖：同身分同目標（VM101 與 vm-101 算同一個）第二張寫不進去",
+          raises(lambda: S.STORE.add(S.OPS_UID, "claude-laptop", "[進行中] 偷塞",
+                                     {"type": "claim", "project": "x", "target": "VM101"})))
+    S.claim_release(project="roundtable-mcp", target="vm-101")
+
+    # 資料庫鎖：兩個身分同時搶同一個目標，只有一個成功（不靠本程序的 _write_lock：換成假鎖模擬兩個程序）
+    import contextlib
+    S._write_lock = contextlib.nullcontext()
+    orig = S._claims
+    gate = threading.Barrier(2)
+
+    def slow_claims(t):  # 查完先停一下，讓另一個有機會插隊；有資料庫鎖時插不進來
+        rows = orig(t)
+        import time as _t
+        _t.sleep(0.3)
+        return rows
+    S._claims = slow_claims
+    res = {}
+
+    def grab(who):
+        S.current_agent.set(who)
+        gate.wait()
+        try:
+            S.claim_create(project="roundtable-mcp", target="race-host", summary=f"{who} 搶")
+            res[who] = "ok"
+        except (ValueError, RuntimeError) as e:
+            res[who] = str(e)
+    ts = [threading.Thread(target=grab, args=(w,)) for w in ("claude-laptop", "codex-max")]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    S._claims = orig
+    won = [w for w, r in res.items() if r == "ok"]
+    check("兩個程序同時搶同一個目標：資料庫鎖讓只有一個成功", len(won) == 1 and len(S.claim_check(target="race-host")) == 1, repr(res))
 
 
 def raises(fn):

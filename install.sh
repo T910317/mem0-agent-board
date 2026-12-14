@@ -30,7 +30,7 @@ base_url() {  # 有 RT_PUBLIC_URL 用它；只綁本機（預設）就給 127.0.
   elif [ "${b:-127.0.0.1}" = 0.0.0.0 ]; then printf 'http://%s:%s' "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(port)"
   else printf 'http://%s:%s' "${b:-127.0.0.1}" "$(port)"; fi
 }
-store_kind() { local s; s=$(envget RT_STORE); printf '%s' "${s:-pg}"; }        # pg（預設）或 mem0
+store_kind() { local s; s=$(envget RT_STORE); printf '%s' "${s:-pg}"; }        # pg（預設）、pg-split（3.5 按種類拆表）或 mem0
 pg_user() { local u; u=$(envget PG_USER); printf '%s' "${u:-roundtable}"; }
 pg_db() { local d; d=$(envget PG_DB); printf '%s' "${d:-roundtable}"; }
 has_profile() { case ",$(envget COMPOSE_PROFILES)," in *,"$1",*) return 0 ;; *) return 1 ;; esac; }
@@ -183,17 +183,18 @@ check() {
   else say "✗ /health 回的儲存層跟 .env 的 RT_STORE=$kind 不一致（改過 .env 要 docker compose up -d roundtable）：${resp:0:200}"; ok=0; fi
   if printf '%s' "$resp" | grep -q '"store_ok": *true'; then say "✓ 儲存層連得上（store_ok）"; else say "✗ 儲存層連不上（store_ok 不是 true）"; ok=0; fi
   case "$kind" in
-    pg)
-      if n=$(docker compose exec -T postgres psql -U "$(pg_user)" -d "$(pg_db)" -Atc "select count(*) from rt_memories" 2>/dev/null); then
-        say "✓ Postgres 可以查 rt_memories（$n 筆）"
-      else say "✗ Postgres 查不到 rt_memories（PG_USER=$(pg_user)、PG_DB=$(pg_db)；看 docker compose logs --tail 30 postgres roundtable）"; ok=0; fi
+    pg|pg-split)
+      tbl=$([ "$kind" = pg-split ] && printf rt_mem || printf rt_memories)
+      if n=$(docker compose exec -T postgres psql -U "$(pg_user)" -d "$(pg_db)" -Atc "select count(*) from $tbl" 2>/dev/null); then
+        say "✓ Postgres 可以查 $tbl（$n 筆）"
+      else say "✗ Postgres 查不到 $tbl（PG_USER=$(pg_user)、PG_DB=$(pg_db)；看 docker compose logs --tail 30 postgres roundtable）"; ok=0; fi
       ;;
     mem0)
       if docker compose exec -T mem0 python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=4)" >/dev/null 2>&1; then
         say "✓ Mem0 /docs 正常"
       else say "✗ Mem0 /docs 連不上（看 docker compose logs --tail 30 mem0）"; ok=0; fi
       ;;
-    *) say "✗ RT_STORE 只能是 pg 或 mem0，現在是 $kind"; ok=0 ;;
+    *) say "✗ RT_STORE 只能是 pg、pg-split 或 mem0，現在是 $kind"; ok=0 ;;
   esac
   resp=$(mcp_call "$tok" inbox '{}' || true)
   if ok_call "$resp"; then say "✓ MCP 讀取正常（inbox）"; else say "✗ MCP 讀取失敗：${resp:0:300}"; ok=0; fi
@@ -301,7 +302,7 @@ upgrade() {
   [ -f .env ] || die "找不到 .env：upgrade 是給已經裝好 1.0.0 的資料夾用的（新裝直接 ./install.sh）。"
   [ -d data/postgres ] || die "找不到 data/postgres，看起來不是裝好的資料夾。"
   need_docker
-  if [ "$(envget RT_STORE)" = pg ]; then die "RT_STORE 已經是 pg，不用升級。只想再搬一次資料用 ./install.sh migrate。"; fi
+  case "$(envget RT_STORE)" in pg|pg-split) die "RT_STORE 已經是 $(envget RT_STORE)，不用升級。只想再搬一次資料用 ./install.sh migrate。" ;; esac
   # 1.0.0 的資料庫是用 mem0／mem0 初始化的（資料夾建好後改 POSTGRES_USER／POSTGRES_DB 不會生效），所以沿用
   envdefault PG_USER mem0
   envdefault PG_DB mem0

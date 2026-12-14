@@ -4,7 +4,9 @@
 每一列統一長這樣：{id, memory, metadata, agent_id, user_id, created_at, updated_at[, score]}。
 - RT_STORE=pg（2.0.0 預設）：PgStore，psycopg 3 直連 Postgres＋pgvector，向量自己算，資料放 rt_memories／rt_history。
 - RT_STORE=mem0：Mem0Store，一比一包 1.0.0 原本的 httpx 呼叫（含 _items、/entities 核對、cap 分批撈），行為零改變。
+- RT_STORE=pg-split（3.5，選用）：PgSplitStore，同一個 Postgres 裡按種類拆表（rt_mem_*），多 find／claim_guard／每區向量索引。
 """
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -70,6 +72,18 @@ class Store:
     def history(self, memory_id: str) -> list:
         """一筆的異動紀錄（舊的在前），每列至少有 event（ADD／UPDATE／DELETE）、old_memory、new_memory、at、actor。"""
         raise NotImplementedError
+
+    # ---- 3.5 起的選配能力（只有 PgSplitStore 有；其他後端 server.py 照舊整批撈再篩）----
+    can_find = False
+
+    def find(self, uid: str, types=None, since=None) -> list:
+        """某一區裡 metadata.type 在 types 裡（None＝不限）、且（有給 since 時）created_at 不早於 since 的列，
+        舊的在前。跟 list 一樣一筆不漏；只是讓資料庫先篩，不用把整區搬出來。can_find 為 False 的後端不用實作。"""
+        raise NotImplementedError
+
+    def claim_guard(self, key: str):
+        """認領同一個目標時的跨程序鎖（with 區塊）。不支援的後端回一個什麼都不做的 with。"""
+        return contextlib.nullcontext()
 
 
 def _items(data) -> list:
@@ -433,6 +447,7 @@ class PgStore(Store):
     """直連 Postgres＋pgvector（2.0.0 預設）。向量用 embed(texts)->vectors 自己算；每次呼叫開一條連線、做完就關
     （圓桌是單一程序、量不大，不用連線池；資料庫重啟也不會留壞掉的連線）。psycopg 用到才 import，RT_STORE=mem0 的人不用裝。"""
     name = "pg"
+    T = "rt_memories"  # 記憶放哪張表（3.5 的 PgSplitStore 換成按種類拆開的 rt_mem）
 
     def __init__(self, dsn=None, embed=None, actor=None, dims=None):
         self.dsn = dsn or os.environ.get("DATABASE_URL", "")
@@ -466,9 +481,11 @@ class PgStore(Store):
         while True:
             try:
                 with self._connect() as c:
-                    for stmt in _SCHEMA:
+                    for stmt in self._schema():
                         c.execute(stmt.replace("{dims}", str(self.dims)))  # 不用 str.format：SQL 裡的 '{}' 會被當成佔位
-                    have = c.execute("SELECT atttypmod FROM pg_attribute WHERE attrelid = 'rt_memories'::regclass AND attname = 'embedding'").fetchone()
+                    have = c.execute("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass AND attname = 'embedding'",
+                                     (self.T,)).fetchone()
+                    self._after_schema(c)
                 break
             except Exception as e:
                 import psycopg
@@ -479,7 +496,13 @@ class PgStore(Store):
                 print(f"[store] 等 Postgres（{e}）", file=sys.stderr)
                 time.sleep(min(5, max(0.1, deadline - time.monotonic())))
         if have and have[0] > 0 and have[0] != self.dims:
-            raise RuntimeError(f"rt_memories 的向量是 {have[0]} 維，EMB_DIMS 設 {self.dims}；換 embedding 模型要重建表（見 docs/operations.md）")
+            raise RuntimeError(f"{self.T} 的向量是 {have[0]} 維，EMB_DIMS 設 {self.dims}；換 embedding 模型要重建表（見 docs/operations.md）")
+
+    def _schema(self):
+        return _SCHEMA
+
+    def _after_schema(self, c) -> None:
+        """建完表、同一條連線還開著時的額外工作（PgSplitStore 用來建唯一鎖、每區向量索引）。"""
 
     def ping(self) -> bool:
         try:
@@ -490,7 +513,7 @@ class PgStore(Store):
             return False
 
     def list(self, uid: str, agent_id=None) -> list:
-        sql, args = f"SELECT {_COLS} FROM rt_memories WHERE user_id = %s", [uid]
+        sql, args = f"SELECT {_COLS} FROM {self.T} WHERE user_id = %s", [uid]
         if agent_id is not None:
             sql += " AND agent_id = %s"
             args.append(agent_id)
@@ -499,12 +522,12 @@ class PgStore(Store):
 
     def count(self, uid: str):
         with self._connect() as c:
-            return c.execute("SELECT count(*) FROM rt_memories WHERE user_id = %s", (uid,)).fetchone()[0]
+            return c.execute(f"SELECT count(*) FROM {self.T} WHERE user_id = %s", (uid,)).fetchone()[0]
 
     def add(self, uid: str, agent_id, text: str, metadata: dict) -> dict:
         mid, md, vec = str(uuid.uuid4()), dict(metadata or {}), self._vec(text)
         with self._connect() as c:
-            r = c.execute(f"INSERT INTO rt_memories (id, user_id, agent_id, memory, metadata, embedding)"
+            r = c.execute(f"INSERT INTO {self.T} (id, user_id, agent_id, memory, metadata, embedding)"
                           f" VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector) RETURNING {_COLS}",
                           (mid, uid, agent_id, text, _jd(md), vec)).fetchone()
             c.execute("INSERT INTO rt_history (memory_id, event, new_memory, new_metadata, actor) VALUES (%s, 'ADD', %s, %s::jsonb, %s)",
@@ -522,7 +545,7 @@ class PgStore(Store):
         vec = self._vec(text)  # 先算向量，不在持鎖時打 embedding
         with self._connect() as c:
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
-            old = c.execute(f"SELECT {_COLS} FROM rt_memories WHERE user_id = %s AND metadata->>%s = %s"
+            old = c.execute(f"SELECT {_COLS} FROM {self.T} WHERE user_id = %s AND metadata->>%s = %s"
                             " ORDER BY created_at, id LIMIT 1", (uid, self.OP_KEY, key)).fetchone()
             if old:
                 row = _row(old)
@@ -530,7 +553,7 @@ class PgStore(Store):
                     raise ValueError("operation_id 已用於另一項新增操作")
                 return row, False
             mid = str(uuid.uuid4())
-            r = c.execute(f"INSERT INTO rt_memories (id, user_id, agent_id, memory, metadata, embedding)"
+            r = c.execute(f"INSERT INTO {self.T} (id, user_id, agent_id, memory, metadata, embedding)"
                           f" VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector) RETURNING {_COLS}",
                           (mid, uid, agent_id, text, _jd(md), vec)).fetchone()
             c.execute("INSERT INTO rt_history (memory_id, event, new_memory, new_metadata, actor) VALUES (%s, 'ADD', %s, %s::jsonb, %s)",
@@ -541,7 +564,7 @@ class PgStore(Store):
         if not _is_uuid(memory_id):
             return None
         with self._connect() as c:
-            r = c.execute(f"SELECT {_COLS} FROM rt_memories WHERE id = %s", (memory_id,)).fetchone()
+            r = c.execute(f"SELECT {_COLS} FROM {self.T} WHERE id = %s", (memory_id,)).fetchone()
         return _row(r) if r else None
 
     def update(self, memory_id: str, text: str, metadata: dict) -> None:
@@ -549,14 +572,14 @@ class PgStore(Store):
             raise KeyError(f"記憶編號格式不對：{memory_id}")
         md = dict(metadata or {})
         with self._connect() as c:
-            old = c.execute("SELECT memory, metadata FROM rt_memories WHERE id = %s FOR UPDATE", (memory_id,)).fetchone()
+            old = c.execute(f"SELECT memory, metadata FROM {self.T} WHERE id = %s FOR UPDATE", (memory_id,)).fetchone()
             if not old:
                 raise KeyError(f"記憶 {memory_id} 不存在，不能更新")
             if text != old[0]:  # 內文有改才重算向量；多數更新只改 metadata（已讀、狀態），不用打 embedding
-                c.execute("UPDATE rt_memories SET memory = %s, metadata = %s::jsonb, embedding = %s::vector, updated_at = now() WHERE id = %s",
+                c.execute(f"UPDATE {self.T} SET memory = %s, metadata = %s::jsonb, embedding = %s::vector, updated_at = now() WHERE id = %s",
                           (text, _jd(md), self._vec(text), memory_id))
             else:
-                c.execute("UPDATE rt_memories SET metadata = %s::jsonb, updated_at = now() WHERE id = %s", (_jd(md), memory_id))
+                c.execute(f"UPDATE {self.T} SET metadata = %s::jsonb, updated_at = now() WHERE id = %s", (_jd(md), memory_id))
             c.execute("INSERT INTO rt_history (memory_id, event, old_memory, new_memory, old_metadata, new_metadata, actor)"
                       " VALUES (%s, 'UPDATE', %s, %s, %s::jsonb, %s::jsonb, %s)",
                       (memory_id, old[0], text, _jd(old[1]), _jd(md), self._who()))
@@ -565,28 +588,31 @@ class PgStore(Store):
         if not _is_uuid(memory_id):
             return
         with self._connect() as c:
-            old = c.execute("SELECT memory, metadata FROM rt_memories WHERE id = %s FOR UPDATE", (memory_id,)).fetchone()
+            old = c.execute(f"SELECT memory, metadata FROM {self.T} WHERE id = %s FOR UPDATE", (memory_id,)).fetchone()
             if not old:
                 return  # 刪不存在的不算錯
             c.execute("INSERT INTO rt_history (memory_id, event, old_memory, old_metadata, actor) VALUES (%s, 'DELETE', %s, %s::jsonb, %s)",
                       (memory_id, old[0], _jd(old[1]), self._who()))
-            c.execute("DELETE FROM rt_memories WHERE id = %s", (memory_id,))
+            c.execute(f"DELETE FROM {self.T} WHERE id = %s", (memory_id,))
 
     def search(self, uid: str, query: str, filters: dict, top_k: int, threshold=None) -> list:
         vec, f = self._vec(query), dict(filters or {})
         agent = f.pop("agent_id", None)
-        sql = f"SELECT {_COLS}, 1 - (embedding <=> %s::vector) AS score FROM rt_memories WHERE user_id = %s AND embedding IS NOT NULL"
+        # 向量索引只在 ORDER BY「只有距離」時才用得上；以前多排一個 id（同分時固定順序），建了索引資料庫也不走。
+        # 現在內層只照距離取 top_k（有索引就走索引），外層再照「距離、id」排，同分照樣固定順序。沒索引時結果跟以前一樣。
+        inner = f"SELECT {_COLS}, embedding <=> %s::vector AS dist FROM {self.T} WHERE user_id = %s AND embedding IS NOT NULL"
         args = [vec, uid]
         if agent is not None:
-            sql += " AND agent_id = %s"
+            inner += " AND agent_id = %s"
             args.append(agent)
         if f:
-            sql += " AND metadata @> %s::jsonb"
+            inner += " AND metadata @> %s::jsonb"
             args.append(_jd(f))
-        sql += " ORDER BY embedding <=> %s::vector, id LIMIT %s"
+        inner += " ORDER BY embedding <=> %s::vector LIMIT %s"
         args += [vec, int(top_k)]
         with self._connect() as c:
-            rows = c.execute(sql, args).fetchall()
+            self._search_prep(c, top_k)
+            rows = c.execute(f"SELECT {_COLS}, 1 - dist AS score FROM ({inner}) t ORDER BY dist, id", args).fetchall()
         out = []
         for r in rows:
             score = max(0.0, float(r[7]))  # cosine 距離 0～2 → 分數 1～-1，負的視為 0（跟 Mem0 的 pgvector 後端一樣）
@@ -594,6 +620,9 @@ class PgStore(Store):
                 continue
             out.append({**_row(r), "score": score})
         return out
+
+    def _search_prep(self, c, top_k: int) -> None:
+        """搜尋前在同一個交易裡調參數（PgSplitStore 用來開 iterative_scan）；3.0 的表照資料庫上的設定。"""
 
     def history(self, memory_id: str) -> list:
         if not _is_uuid(memory_id):
@@ -606,6 +635,146 @@ class PgStore(Store):
                  "at": _iso(r[8]), "created_at": _iso(r[8])} for r in rows]
 
 
+# ---- 3.5：同一個 Postgres 裡按種類拆表（RT_STORE=pg-split）----
+# 一張分區表 rt_mem，照「區」（user_id）拆成幾張實體表；查詢寫法不變，資料庫自己只去翻該翻的那張：
+#   rt_mem_core   原則記憶層（決策、筆記、進度卡）  ← 會一直長，建向量索引
+#   rt_mem_ops    交流層（留言、認領、審查單、公告、鑰匙） ← 熱區，建向量索引＋認領唯一鎖
+#   rt_mem_trash  回收桶／改版舊稿（roundtable-archive）
+#   rt_mem_msgarc 舊留言封存區（roundtable-msg-archive）
+#   rt_mem_misc   其他區（人格、經歷……），之後要再拆一張出來也不用動程式
+# 舊表 rt_memories 不動、不刪：改回 RT_STORE=pg 就是 3.0 的樣子（搬回去用 tools/pg_split.py to-single）。
+SPLIT_TABLE = "rt_mem"
+SPLIT_PARTS = (("core", "roundtable"), ("ops", "roundtable-ops"),
+               ("trash", "roundtable-archive"), ("msgarc", "roundtable-msg-archive"))
+SPLIT_HNSW_DEFAULT = "core,ops"  # 哪幾張建向量索引（RT_PG_HNSW；設空字串＝都不建，全掃最準）
+# target 比對跟 server.py 的 _norm 一樣：小寫、去掉空白、dash、底線（vm101 與 VM-101 視為同一個）
+_CLAIM_NORM = "regexp_replace(lower(metadata->>'target'), '[[:space:]_-]', '', 'g')"
+
+
+def _split_schema():
+    yield "CREATE EXTENSION IF NOT EXISTS vector"
+    yield ("CREATE TABLE IF NOT EXISTS rt_mem ("
+           " id uuid NOT NULL,"
+           " user_id text NOT NULL,"
+           " agent_id text,"
+           " memory text NOT NULL,"
+           " metadata jsonb NOT NULL DEFAULT '{}'::jsonb,"
+           " embedding vector({dims}),"
+           " created_at timestamptz NOT NULL DEFAULT now(),"
+           " updated_at timestamptz NOT NULL DEFAULT now(),"
+           " PRIMARY KEY (user_id, id)"  # 分區表的主鍵必須含分區欄；編號本身是 uuid4，另有 rt_mem_id 索引給單筆讀
+           ") PARTITION BY LIST (user_id)")
+    for part, uid in SPLIT_PARTS:
+        yield f"CREATE TABLE IF NOT EXISTS rt_mem_{part} PARTITION OF rt_mem FOR VALUES IN ('{uid}')"
+    yield "CREATE TABLE IF NOT EXISTS rt_mem_misc PARTITION OF rt_mem DEFAULT"
+    yield "CREATE INDEX IF NOT EXISTS rt_mem_id ON rt_mem (id)"
+    yield "CREATE INDEX IF NOT EXISTS rt_mem_metadata ON rt_mem USING gin (metadata jsonb_path_ops)"
+    yield "CREATE INDEX IF NOT EXISTS rt_mem_type ON rt_mem ((metadata->>'type'), created_at)"
+    yield "CREATE INDEX IF NOT EXISTS rt_mem_created ON rt_mem (created_at)"
+    yield from _SCHEMA[-2:]  # rt_history 跟舊表共用（異動紀錄只認記憶編號，換表不用搬）
+
+
+class PgSplitStore(PgStore):
+    """3.5：同庫按種類拆表。讀寫介面跟 PgStore 一模一樣，多三件事：
+    1. find()：收件匣、認領直接叫資料庫篩（只拿留言／認領／最近幾天的），不再整批撈兩層；
+    2. 認領唯一鎖：同一個身分對同一個目標只能有一張牌（唯一索引），加上 claim_guard 的資料庫鎖，
+       兩個程序（或兩台）同時認領同一個目標也只會有一個先查完、寫完；
+    3. 每區一張向量索引（HNSW，只建 core、ops），搜尋時開 iterative_scan，帶專案篩選也不會默默少給。"""
+    name = "pg-split"
+    T = SPLIT_TABLE
+    can_find = True
+    CLAIM_UNIQUE = "rt_mem_ops_claim_one"
+    DUP_CLAIM = "同一個身分對同一個目標已經有一張告示牌（資料庫唯一鎖擋下）；請再呼叫一次 claim_create 續期那一張"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        raw = os.environ.get("RT_PG_HNSW", SPLIT_HNSW_DEFAULT)
+        known = {p for p, _ in SPLIT_PARTS} | {"misc"}
+        self.hnsw = [p for p in (x.strip() for x in raw.split(",")) if p in known]
+        self.iterative = False   # pgvector 0.8 以上才有 hnsw.iterative_scan
+        self.notes = []          # 啟動時的提醒（/health 可看）
+
+    def _schema(self):
+        return list(_split_schema())
+
+    def _after_schema(self, c) -> None:
+        ver = (c.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone() or [""])[0]
+        try:
+            self.iterative = tuple(int(x) for x in ver.split(".")[:2]) >= (0, 8)
+        except ValueError:
+            self.iterative = False
+        c.commit()  # 前面建表的先落地，下面個別失敗不會拖著一起回滾
+        try:
+            c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {self.CLAIM_UNIQUE} ON rt_mem_ops ({_CLAIM_NORM}, agent_id)"
+                      " WHERE metadata->>'type' = 'claim'")
+            c.commit()
+        except Exception as e:  # 舊資料裡已經有重複的牌：照常啟動（還有 claim_guard），提醒用工具清
+            c.rollback()
+            self.notes.append(f"認領唯一鎖沒建成（舊資料有重複的牌，用 tools/pg_split.py check 看）：{type(e).__name__}")
+        if self.hnsw and not self.iterative:
+            # 舊版 pgvector 沒有 iterative_scan，帶篩選的搜尋會默默少給（見 docs/operations.md），寧可不建、全掃
+            self.notes.append(f"pgvector {ver or '?'} 沒有 iterative_scan，不建向量索引（升到 0.8 以上才會建）")
+            return
+        for part in self.hnsw:
+            try:
+                c.execute(f"CREATE INDEX IF NOT EXISTS rt_mem_{part}_hnsw ON rt_mem_{part}"
+                          " USING hnsw (embedding vector_cosine_ops)")
+                c.commit()
+            except Exception as e:
+                c.rollback()
+                self.notes.append(f"rt_mem_{part} 向量索引沒建成，搜尋改全掃：{type(e).__name__}: {e}")
+        for n in self.notes:
+            print(f"[store] {n}", file=sys.stderr)
+
+    def add(self, uid: str, agent_id, text: str, metadata: dict) -> dict:
+        import psycopg
+        try:
+            return super().add(uid, agent_id, text, metadata)
+        except psycopg.errors.UniqueViolation as e:
+            if self.CLAIM_UNIQUE in str(e):
+                raise ValueError(self.DUP_CLAIM) from None
+            raise
+
+    def find(self, uid: str, types=None, since=None) -> list:
+        sql, args = f"SELECT {_COLS} FROM {self.T} WHERE user_id = %s", [uid]
+        if types is not None:
+            sql += " AND metadata->>'type' = ANY(%s)"
+            args.append(list(types))
+        if since is not None:
+            sql += " AND created_at >= %s"
+            args.append(since)
+        with self._connect() as c:
+            return [_row(r) for r in c.execute(sql + " ORDER BY created_at, id", args).fetchall()]
+
+    @contextlib.contextmanager
+    def claim_guard(self, key: str):
+        """資料庫的 advisory lock（同一個 key 同時只有一條連線拿得到）；最多等 lock_timeout（10 秒）。
+        用獨立連線、autocommit，區塊裡的寫入照舊各自開連線，不會卡在這條上。"""
+        import psycopg
+        c = self._connect()
+        try:
+            c.autocommit = True
+            try:
+                c.execute("SELECT pg_advisory_lock(hashtextextended(%s, 7))", ("rt-claim:" + key,))
+            except psycopg.errors.LockNotAvailable:
+                raise RuntimeError("同一個目標有人正在認領或放掉，等了 10 秒還沒好；請稍後再試") from None
+            try:
+                yield
+            finally:
+                try:
+                    c.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 7))", ("rt-claim:" + key,))
+                except Exception:  # noqa: BLE001 關連線時資料庫也會自己放掉
+                    pass
+        finally:
+            c.close()
+
+    def _search_prep(self, c, top_k: int) -> None:
+        if self.hnsw and self.iterative:
+            # 向量索引是「近似」：一次至少看 100 個候選，不夠（被專案、作者篩掉）就照順序繼續往下找，不會默默少給
+            c.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(max(100, int(top_k))),))
+            c.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
+
+
 def make_store(embed=None, actor=None) -> Store:
     """照 RT_STORE 挑後端。embed(texts)->vectors、actor()->agent 名稱 只有 PgStore 會用到。"""
     kind = os.environ.get("RT_STORE", "pg").strip().lower()
@@ -613,4 +782,6 @@ def make_store(embed=None, actor=None) -> Store:
         return Mem0Store(key=os.environ["MEM0_API_KEY"])  # 跟 1.0.0 一樣：沒給金鑰啟動就失敗
     if kind == "pg":
         return PgStore(embed=embed, actor=actor)
-    raise RuntimeError(f"RT_STORE 只能是 pg 或 mem0，不是 {kind!r}")
+    if kind == "pg-split":
+        return PgSplitStore(embed=embed, actor=actor)
+    raise RuntimeError(f"RT_STORE 只能是 pg、pg-split 或 mem0，不是 {kind!r}")
