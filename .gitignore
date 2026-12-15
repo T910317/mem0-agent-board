@@ -4,3 +4,5 @@ backup/
 *.bak*
 __pycache__/
 secrets/
+.update.lock
+.update.failed

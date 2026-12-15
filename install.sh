@@ -6,6 +6,7 @@
 #   ./install.sh check           自我檢查：各服務狀態、儲存層連不連得上、MCP 能不能讀寫、embedding 能不能用
 #   ./install.sh migrate [參數]   把 Mem0 裡的記憶搬進圓桌自己的表（rt_memories）並逐區核對；不會自動切換後端（參數見 tools/migrate_store.py）
 #   ./install.sh upgrade         1.0.0 升 2.0.0：備份 → 補 .env → 用 Mem0 後端起新版 → 搬資料 → 核對過才把 RT_STORE 切成 pg
+#   ./install.sh update          自動更新：遠端有新提交才拉下來、重建、驗收，沒過就退回原版；成功失敗都記到圓桌 versions 專案（排程用法見 docs/operations.md）
 #   ./install.sh --with-mem0     安裝時一起裝 Mem0 並用它當儲存層（RT_STORE=mem0，行為同 1.0.0）；已裝好的再跑一次只會補上 Mem0 容器
 #   ./install.sh --lan           新裝時讓區網其他電腦也連得到（RT_BIND=0.0.0.0）；不加只給本機與本機的反向代理連
 #   ./install.sh --with-relay    安裝時一起啟用轉送站（選用；已裝好的再跑一次也可以補上，見 relay/README.md）
@@ -218,6 +219,74 @@ check() {
   [ "$ok" = 1 ] && say "自我檢查全部通過。" || die "自我檢查有項目失敗，見上面。"
 }
 
+# ── 自動更新（./install.sh update）──────────────────────────────────────────
+# 給排程（systemd timer／cron）每幾分鐘叫一次：遠端分支沒新提交就安靜結束；有就拉下來、重建、驗收，
+# 驗收沒過自動退回原本的提交再重建一次。成功、退回、擋下都以 .env 第一個權杖的身分記一筆到圓桌 versions 專案。
+# 設定（放 .env 或環境變數）：RT_UPDATE_REMOTE（預設 origin）、RT_UPDATE_BRANCH（預設 main）、
+#   RT_UPDATE_NAME（登記用的服務名，預設「圓桌@主機名」）、RT_UPDATE_MAJOR=1（允許大版號跳號，預設擋下等人處理）
+rel_of() { git show "$1:server/server.py" 2>/dev/null | grep -m1 -E '^RT_RELEASE = ' | cut -d'"' -f2 || true; }
+
+note_version() {  # note_version 內文：記到圓桌 versions（失敗只印一行，不擋更新）
+  local tok body resp
+  tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
+  body=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  resp=$(mcp_call "$tok" memory_add "{\"type\":\"note\",\"project\":\"versions\",\"content\":\"$body\",\"session\":\"auto-update\"}" || true)
+  ok_call "$resp" && say "已登記到圓桌 versions。" || say "（登記到圓桌失敗：${resp:0:200}）"
+}
+
+update_gate() {  # 新版驗收：/health 帶權杖、提交編號對得上、儲存層通、MCP 讀與搜尋都正常；不碰公告欄密碼
+  local want="$1" tok resp i
+  tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
+  for i in $(seq 1 60); do
+    resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://127.0.0.1:$(port)/health" 2>/dev/null || true)
+    printf '%s' "$resp" | grep -q "\"commit\": *\"$want" && break
+    sleep 10
+  done
+  printf '%s' "$resp" | grep -q "\"commit\": *\"$want" || { say "✗ 10 分鐘內 /health 沒回新提交 $want"; return 1; }
+  printf '%s' "$resp" | grep -q '"store_ok": *true' || { say "✗ 儲存層連不上"; return 1; }
+  ok_call "$(mcp_call "$tok" inbox '{}' || true)" || { say "✗ MCP 讀取失敗"; return 1; }
+  ok_call "$(mcp_call "$tok" memory_search '{"query":"自動更新驗收"}' || true)" || { say "✗ 搜尋失敗"; return 1; }
+  say "✓ 新版驗收通過（$want）"
+}
+
+update() {
+  [ -f .env ] || die "還沒安裝（找不到 .env）。"
+  need_docker
+  command -v flock >/dev/null && { exec 9>.update.lock; flock -n 9 || { say "上一輪更新還在跑，這輪略過。"; return 0; }; }
+  local remote branch name old new oldrel newrel
+  remote=${RT_UPDATE_REMOTE:-$(envget RT_UPDATE_REMOTE)}; remote=${remote:-origin}
+  branch=${RT_UPDATE_BRANCH:-$(envget RT_UPDATE_BRANCH)}; branch=${branch:-main}
+  name=${RT_UPDATE_NAME:-$(envget RT_UPDATE_NAME)}; name=${name:-圓桌@$(hostname -s 2>/dev/null || hostname)}
+  git fetch -q "$remote" "$branch" || die "抓不到 $remote/$branch（網路或權限）。"
+  old=$(git rev-parse --short=12 HEAD); new=$(git rev-parse --short=12 FETCH_HEAD)
+  [ "$old" = "$new" ] && return 0                         # 沒新東西：安靜結束，排程不洗版
+  [ "$(cat .update.failed 2>/dev/null)" = "$new" ] && return 0   # 這個提交試過、驗收沒過也記過了：等遠端有更新的提交再試，不反覆重建
+  git merge-base --is-ancestor HEAD FETCH_HEAD || { note_version "版本更新被擋：$name 本機 $old 不在 $remote/$branch 的歷史裡（有人在本機改過或遠端改寫歷史），自動更新沒動，要人處理"; die "本機提交不在遠端歷史裡，不自動更新。"; }
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || { note_version "版本更新被擋：$name 本機有改過的檔案（git status 不乾淨），$old→$new 沒套用，要人處理"; die "本機有改過的檔案，不自動更新。"; }
+  oldrel=$(rel_of HEAD); newrel=$(rel_of FETCH_HEAD)
+  if [ "${oldrel%%.*}" != "${newrel%%.*}" ] && [ "${RT_UPDATE_MAJOR:-$(envget RT_UPDATE_MAJOR)}" != 1 ]; then
+    note_version "版本更新被擋：$name $oldrel→$newrel 是大版號跳號（可能要搬資料），自動更新不做；看 CHANGELOG 手動升級，或 .env 設 RT_UPDATE_MAJOR=1"
+    die "大版號跳號（$oldrel→$newrel），不自動更新。"
+  fi
+  say "更新 $old → $new（$oldrel → $newrel）…"
+  git merge -q --ff-only FETCH_HEAD
+  export RT_COMMIT=$new
+  if docker compose build && docker compose up -d && update_gate "$new"; then
+    note_version "版本更新：$name $oldrel($old)→$newrel($new)；自動更新（install.sh update，來源 $remote/$branch）；回滾：git reset --hard $old 後 RT_COMMIT=$old docker compose up -d --build。公告欄網頁要另外按採用才會換"
+    return 0
+  fi
+  say "新版驗收沒過，退回 $old…"
+  git reset -q --hard "$old"
+  printf '%s\n' "$new" > .update.failed
+  export RT_COMMIT=$old
+  if docker compose build && docker compose up -d && update_gate "$old"; then
+    note_version "版本更新失敗已退回：$name $newrel($new) 驗收沒過，已退回 $oldrel($old) 並驗收通過；$new 要人看（docker compose logs roundtable）。同一個提交不會再自動試，遠端有更新的提交才會再試"
+  else
+    note_version "版本更新失敗且退回也沒過：$name 現在停在 $old 但驗收失敗，要人馬上處理（docker compose logs roundtable）"
+  fi
+  die "自動更新失敗（詳見上面）。"
+}
+
 client() {
   local name="${1:-}" var tok url
   valid_name "$name" || die "用法：./install.sh client 名字"
@@ -405,5 +474,6 @@ case "${1:-install}" in
   check) need_docker; check ;;
   migrate) shift; migrate "$@" ;;
   upgrade) upgrade ;;
-  *) die "不認得的指令：$1（可用 install、add-agent、client、check、migrate、upgrade）" ;;
+  update) update ;;
+  *) die "不認得的指令：$1（可用 install、add-agent、client、check、migrate、upgrade、update）" ;;
 esac

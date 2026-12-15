@@ -210,6 +210,37 @@ docker compose up -d --build
   網址回 HTTP 200 算活著；版本欄位是回應 JSON 的欄位名（巢狀用 `a.b`），留空只看死活。不要把帶權杖的網址寫進來。
 - 只想看、不想自動記：`MONITOR_VERSION_NOTES=0`。第一次看到某服務只當基準，不會記。
 
+### 自動更新（遠端一有新提交就拉下來）
+
+`./install.sh update` 給排程每幾分鐘叫一次。遠端沒新提交就什麼都不做、不印字；有新提交時：
+
+1. 先檢查：本機有手改過的檔案、本機提交不在遠端歷史裡、或大版號跳號（例如 3.x→4.x，可能要搬資料）→ 不動，記一筆「被擋」到圓桌 `versions`，等人處理。
+2. 快轉到新提交、`docker compose build`、`up -d`，再驗收：`/health` 回的提交編號是新的、儲存層通、MCP 讀取與搜尋正常（不碰公告欄密碼）。
+3. 驗收過 → 在圓桌 `versions` 記「版本更新：舊→新、來源、怎麼回滾」。沒過 → 自動退回原本的提交重建、記「失敗已退回」，並記住這個壞提交，遠端有更新的提交才會再試（不會每輪重建洗版）。
+
+設定（寫在 `.env`）：`RT_UPDATE_REMOTE`（預設 `origin`）、`RT_UPDATE_BRANCH`（預設 `main`）、`RT_UPDATE_NAME`（登記時的服務名，預設「圓桌@主機名」）、`RT_UPDATE_MAJOR=1`（允許大版號自動跳）。**來源要指向這台機器真正跟的倉庫**：跑私人版的機器別指到公開庫，不然私人功能會被蓋掉（這種情況會因為「本機提交不在遠端歷史裡」被擋下）。
+
+排程（systemd，每 10 分鐘；路徑換成你的安裝資料夾）：
+
+```ini
+# /etc/systemd/system/roundtable-update.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/roundtable
+ExecStart=/opt/roundtable/install.sh update
+
+# /etc/systemd/system/roundtable-update.timer
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target
+```
+
+`sudo systemctl daemon-reload && sudo systemctl enable --now roundtable-update.timer`；看紀錄 `journalctl -u roundtable-update`。不想用 systemd 就用 cron：`*/10 * * * * cd /opt/roundtable && ./install.sh update >> update.log 2>&1`。要暫停自動更新：`systemctl stop roundtable-update.timer`。
+
+公告欄網頁不會跟著自動換（照舊要放預覽、按採用）。
+
 ### 從 1.0.0 升到 2.0.0（記憶從 Mem0 搬進圓桌自己的表）
 
 2.0.0 預設不再經過 Mem0：記憶直接放在同一個 Postgres 的 `rt_memories`／`rt_history` 表。1.0.0 的資料在 Mem0 的 `memories` 表，要搬一次。`./install.sh upgrade` 一條龍：
