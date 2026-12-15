@@ -1,0 +1,10 @@
+# 開機 3 分鐘後同步一次，之後每 10 分鐘一次。內容沒變只碰一下時間（轉送站 ROUTES_STALE_HOURS 警報＝同步停了）。
+[Unit]
+Description=Sync session-routes.json every 10 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 路由表同步給 macOS（例如 Mac mini）用：每 10 分鐘跑一次 relay/routes_sync.py。
+     裝法：把下面三個「你的…」改掉，複製到 ~/Library/LaunchAgents/，再
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.roundtable.routes-sync.plist
+     撤回：launchctl bootout gui/$(id -u)/com.roundtable.routes-sync
+     日誌：/tmp/roundtable-routes-sync.log -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.roundtable.routes-sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/你的帳號/mem0-agent-board/relay/routes_sync.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RT_ROUTES_SRC</key><string>/Users/你的帳號/路由表所在/session-routes.json</string>
+    <key>RT_ROUTES_DEST</key><string>agent@轉送站那台:/opt/mem0-mcp/ui/session-routes.json</string>
+    <key>RT_ROUTES_SSH_KEY</key><string>/Users/你的帳號/.ssh/routes_sync_ed25519</string>
+  </dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/tmp/roundtable-routes-sync.log</string>
+  <key>StandardErrorPath</key><string>/tmp/roundtable-routes-sync.log</string>
+</dict>
+</plist>

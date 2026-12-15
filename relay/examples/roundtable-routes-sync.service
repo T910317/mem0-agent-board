@@ -1,0 +1,20 @@
+# 路由表同步（relay/routes_sync.py）：把開串那台的 session-routes.json 推到轉送站那台。給 Linux 開串機用（Mac 見 .plist、Windows 見 relay/README.md）。
+# 裝法：
+#   mkdir -p ~/.config/systemd/user && cp roundtable-routes-sync.* ~/.config/systemd/user/
+#   設定寫進 ~/.config/roundtable-routes-sync.env（chmod 600），例如：
+#     RT_ROUTES_SRC=/home/你/路由表所在/session-routes.json
+#     RT_ROUTES_DEST=agent@轉送站那台:/opt/mem0-mcp/ui/session-routes.json
+#     RT_ROUTES_SSH_KEY=/home/你/.ssh/routes_sync_ed25519
+#   先手動試：python3 routes_sync.py --dry-run（讀得到 env 的話）
+#   systemctl --user daemon-reload && systemctl --user enable --now roundtable-routes-sync.timer
+#   loginctl enable-linger $USER   # 沒登入也照跑
+# 撤回：systemctl --user disable --now roundtable-routes-sync.timer；遠端換回上一份：python3 routes_sync.py --restore
+[Unit]
+Description=Push session-routes.json to the relay host
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/roundtable-routes-sync.env
+WorkingDirectory=%h/mem0-agent-board/relay
+ExecStart=/usr/bin/python3 routes_sync.py
+TimeoutStartSec=5min
