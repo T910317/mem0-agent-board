@@ -4,7 +4,7 @@
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.roundtable.routes-sync.plist
      撤回：launchctl bootout gui/$(id -u)/com.roundtable.routes-sync
      日誌：/tmp/roundtable-routes-sync.log
-     注意：/usr/bin/python3 要先裝 Command Line Tools（xcode-select --install）；路由表別放在 ~/Documents、~/Desktop、iCloud 底下（會被系統隱私權擋下）；只在一台開串機上裝。 -->
+     注意：/usr/bin/python3 要先裝 Command Line Tools（終端機跑 xcode-select 的 install 選項）；路由表別放在 ~/Documents、~/Desktop、iCloud 底下（會被系統隱私權擋下）；只在一台開串機上裝。 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
