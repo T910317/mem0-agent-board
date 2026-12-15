@@ -83,7 +83,18 @@ def count_routes(raw: bytes) -> int:
         raise ValueError(f"不是合法的 JSON：{e}") from None
     if not isinstance(data, dict):
         raise ValueError("最外層不是物件 {...}")
-    return sum(1 for k, v in data.items() if not k.startswith("_") and isinstance(v, dict) and v.get("label"))
+    n = 0
+    for k, v in data.items():
+        if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):
+            continue
+        # 轉送站會直接拿這幾欄來用：型別不對整輪都會出錯，寧可不推
+        if not isinstance(v["label"], str):
+            raise ValueError(f"{k} 的 label 不是文字")
+        projs = v.get("projects")
+        if projs is not None and not (isinstance(projs, list) and all(isinstance(p, str) for p in projs)):
+            raise ValueError(f"{k} 的 projects 要是文字清單")
+        n += 1
+    return n
 
 
 def nobom(raw: bytes) -> bytes:
@@ -290,6 +301,21 @@ class Target:
                 return n
         return None
 
+    def seed_daily(self) -> None:
+        """今天還沒有讀得懂的每日備份：先清掉讀不懂的那份，再用最新一份讀得懂的 .bak-sync 建（noclobber，不跟連結）。"""
+        name = self.name("bak-daily", today())
+        q = shlex.quote(name)
+        if name in self.backups("bak-daily"):
+            if self.count_of(name) is not None:
+                return
+            self.sh(f"rm -f -- {q}")
+        for b in self.backups()[:30]:
+            if self.count_of(b) is not None:
+                r = self.sh(f"set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")
+                if r.returncode != 0:
+                    log(f"用備份建今天的基準失敗（不影響這次同步）：{self._err(r)}")
+                return
+
     def daily_count(self) -> int | None:
         """今天（UTC）的 .bak-daily 有幾串；沒有或讀不懂回 None。"""
         name = self.name("bak-daily", today())
@@ -393,16 +419,23 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
             return 0
         try:
             target.touch()
+            if force:
+                target.retire_daily()  # 明講接受目前這份：今天的基準換掉（也能補救上次推完改名失敗）
         except ERRORS as e:
-            log(f"內容一樣但碰時間失敗：{e}")
+            log(f"內容一樣但碰時間／改名失敗：{e}")
             return 4
-        log(msg + "，已碰時間")
+        log(msg + "，已碰時間" + ("（--force，今天的每日備份已改名）" if force else ""))
         return 0
     # 筆數基準：遠端那份；它不見或讀不懂，改用最新一份讀得懂的 .bak-sync；
     # 再跟今天的 .bak-daily 取大的，一天內每輪少一點、累積少超過兩成也會擋下
     try:
         base = n_remote if n_remote is not None else (target.last_good_count() or 0)
-        base = max(base, target.daily_count() or 0)
+        daily = target.daily_count()
+        if n_remote is None and daily is None and not dry_run:
+            # 遠端那份壞了要修：今天的每日備份別拿壞檔做，改用最新一份讀得懂的備份當今天的基準
+            target.seed_daily()
+            daily = target.daily_count()
+        base = max(base, daily or 0)
     except ERRORS as e:
         log(f"讀不到遠端備份，無法做筆數檢查：{e}")
         return 4

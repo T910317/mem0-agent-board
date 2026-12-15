@@ -243,6 +243,10 @@ def load_routes(path: Path) -> dict:
     for k, v in data.items():
         if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):
             continue
+        projs = v.get("projects")
+        if not isinstance(v["label"], str) or (projs is not None and not (
+                isinstance(projs, list) and all(isinstance(p, str) for p in projs))):
+            continue  # 格式不對的一列跳過，不讓整輪出錯
         out[k] = v
     return out
 
