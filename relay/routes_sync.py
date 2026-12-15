@@ -303,7 +303,8 @@ class Target:
         if r.returncode != 0:
             raise RuntimeError(f"今天的每日備份改名失敗，下一輪可能還會擋下：{self._err(r)}")
 
-    def restore(self, pick: int = 1, keep: int = 20, name: str = "", dry_run: bool = False) -> str:
+    def restore(self, pick: int = 1, keep: int = 20, name: str = "", dry_run: bool = False,
+                force: bool = False, min_ratio: float = 0.8) -> tuple:
         """換回倒數第 pick 份 .bak-sync，或指定檔名（--list 列得到的任何一份）。
         先在本機驗證那份是合法路由表，再走跟推送一樣的暫存檔核對、把目前那份另存 .pre-restore、原地覆寫、讀回比對。"""
         if name:
@@ -324,8 +325,17 @@ class Target:
             n = count_routes(raw)
         except ValueError as e:
             raise RuntimeError(f"{b} 不是合法路由表，不換：{e}") from None
+        try:
+            cur = self.read()
+            n_cur = count_routes(nobom(cur)) if cur is not None else None
+        except ValueError:
+            n_cur = None
+        what = f"目前 {n_cur if n_cur is not None else '?'} 串 → 換回 {b}（{n} 串）"
+        if n_cur and n_cur - n > MIN_DROP and n < n_cur * min_ratio and not force:
+            raise RuntimeError(f"{what}：少太多，轉送站會丟掉少掉那些串排隊的信。確定請加 --force")
         if dry_run:
-            return f"{b}（{n} 串）"
+            return what, True
+        log("提醒：排程還開著的話，10 分鐘內會推回本機那份")
         self.write(raw, keep, kind="pre-restore")
         back = self.read()
         if back is None or md5(back) != md5(raw):
@@ -333,8 +343,8 @@ class Target:
         try:
             self.retire_daily()
         except ERRORS as e:
-            return f"{b}（{n} 串）；但今天的每日備份改名失敗，之後的推送可能被擋：{e}"
-        return f"{b}（{n} 串）"
+            return f"{what}；但今天的每日備份改名失敗，之後的推送可能被擋：{e}", False
+        return what, True
 
 
 def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
@@ -394,6 +404,9 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         log(f"讀不到遠端備份，無法做筆數檢查：{e}")
         return 4
     blocked = min_ratio > 0 and base - n_local > MIN_DROP and n_local < base * min_ratio
+    if n_local == 0 and base == 0 and n_remote is None and not force:
+        log("擋下：本機是空表，遠端又沒有檔案也沒有備份可以對照；推上去轉送站會把排隊的信全部丟掉。確定請加 --force。")
+        return 3
     if blocked and not force:
         log(f"擋下：本機 {n_local} 串比基準 {base} 串（遠端／今天第一份備份取大的）少太多（低於 {min_ratio:.0%}），"
             "可能是本機檔被誤刪。確定是故意的請加 --force。")
@@ -408,9 +421,9 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         log(f"推送失敗：{e}")
         return 4
     note = ""
-    if blocked:
+    if force:
         try:
-            target.retire_daily()  # --force 已寫入：今天的基準換成新內容，下一輪不會再擋
+            target.retire_daily()  # --force 已寫入：今天的基準一律換成新內容，下一輪不會再擋
         except ERRORS as e:
             note = f"；但今天的每日備份改名失敗，下一次改動可能又被擋：{e}"
     try:
@@ -481,15 +494,15 @@ def main(argv: list | None = None) -> int:
         return 0
     if a.restore:
         try:
-            b = target.restore(a.pick or 1, a.keep, a.from_name, a.dry_run)
+            b, ok = target.restore(a.pick or 1, a.keep, a.from_name, a.dry_run, a.force, a.min_ratio)
         except ERRORS as e:
             log(str(e))
             return 4
         if a.dry_run:
             log(f"會換回 {b}（只是預覽，沒有換）")
             return 0
-        log(f"已換回 {b}（換之前那份另存 .pre-restore-時間）。記得先停排程，或先修好本機那份。")
-        return 0
+        log(f"已換回：{b}（換之前那份另存 .pre-restore-時間）。記得先停排程，或先修好本機那份。")
+        return 0 if ok else 4
     return sync(Path(a.src), target, a.keep, a.min_ratio, a.force, a.dry_run, a.src_max_age_hours, a.ignore_age)
 
 

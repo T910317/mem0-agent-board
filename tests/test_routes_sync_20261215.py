@@ -136,7 +136,7 @@ def test_keep_rotates_and_restore(env, monkeypatch):
     assert [b.read_bytes() for b in baks(dest)] == [routes(12), routes(13), routes(14)]
     t = S.Target(str(dest))
     assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100012" in t.backups()[0]  # 每次寫入用三個名字（備份、暫存檔、每日備份暫存）
-    assert "100009" in t.restore(pick=2, keep=3)
+    assert "100009" in t.restore(pick=2, keep=3)[0]
     assert dest.read_bytes() == routes(13)
     pre = list(dest.parent.glob("routes.json.pre-restore-*"))
     assert len(pre) == 1 and pre[0].read_bytes() == routes(15)
@@ -206,7 +206,7 @@ def test_banner_on_remote_does_not_break_guard(env, tmp_path, monkeypatch):
     assert S.sync(src, t) == 3 and dest.read_bytes() == routes(100)
     src.write_bytes(routes(101))
     assert S.sync(src, t) == 0 and dest.read_bytes() == routes(101)
-    assert len(t.backups()) == 1 and t.restore().endswith("（100 串）")
+    assert len(t.backups()) == 1 and t.restore()[0].endswith("（100 串）")
     assert dest.read_bytes() == routes(100)
 
 
@@ -265,7 +265,7 @@ def test_ssh_mode_with_fake_ssh(env, tmp_path, monkeypatch):
     assert S.sync(src, t) == 0
     assert dest.read_bytes() == routes(3)
     src.write_bytes(routes(4))
-    assert S.sync(src, t) == 0 and len(baks(dest)) == 1 and t.restore().endswith("（3 串）")
+    assert S.sync(src, t) == 0 and len(baks(dest)) == 1 and t.restore()[0].endswith("（3 串）")
     assert (tmp_path / "hosts").read_text().strip().splitlines()[0] == "agent@vm219"
 
 
@@ -512,7 +512,7 @@ def test_future_stamps_ignored(env):
     t = S.Target(str(dest))
     assert S.sync(src, t, keep=1) == 0
     assert len(t.backups()) == 1 and "9999" not in t.backups()[0]
-    assert t.restore().endswith("（5 串）")
+    assert t.restore()[0].endswith("（5 串）")
 
 
 def test_relative_local_dest(env, monkeypatch):
@@ -557,3 +557,31 @@ def test_relay_load_routes_accepts_bom(tmp_path):
     f = tmp_path / "r.json"
     f.write_bytes(S.BOM + routes(4))
     assert len(R.load_routes(f)) == 4
+
+
+def test_empty_table_without_any_baseline_blocked(env):
+    src, dest = env
+    src.write_bytes(b'{"_x": 1}')
+    assert S.sync(src, S.Target(str(dest))) == 3 and not dest.exists()
+    assert S.sync(src, S.Target(str(dest)), force=True) == 0
+
+
+def test_force_without_block_still_resets_baseline(env):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    t = S.Target(str(dest))
+    src.write_bytes(routes(101))
+    assert S.sync(src, t) == 0  # 今天的每日備份＝100
+    src.write_bytes(routes(85))
+    assert S.sync(src, t, force=True) == 0  # 沒被擋也加了 --force：基準換掉
+    src.write_bytes(routes(78))
+    assert S.sync(src, t) == 0
+
+
+def test_restore_big_drop_needs_force(env):
+    src, dest = env
+    dest.write_bytes(routes(10))
+    src.write_bytes(routes(100))
+    assert S.sync(src, S.Target(str(dest))) == 0
+    assert S.main(["--dest", str(dest), "--restore", "--dry-run"]) == 4
+    assert S.main(["--dest", str(dest), "--restore", "--force"]) == 0 and dest.read_bytes() == routes(10)
