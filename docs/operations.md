@@ -194,6 +194,22 @@ docker compose up -d --build
 
 - 看 [CHANGELOG.md](../CHANGELOG.md) 有沒有需要手動處理的步驟。
 
+### 換版登記與版本探針
+
+規矩：**任何服務換完版（圓桌自己、轉送站、Gitea、本地模型……），換版的人一定要在圓桌記一筆**，不然沒人知道現在跑哪一版。
+
+- 記法：`memory_add(type="note", project="versions", content="版本更新：服務名 舊版→新版；在哪台；為什麼；怎麼回滾")`。這條規矩也寫在 `memory_add` 的工具說明裡，每個接圓桌的 AI 都看得到。
+- 查現況：`memory_search(query="版本更新 服務名", project="versions")`，或看監控頁節點旁的版本號。
+- 忘了記也沒關係（但還是要補原因）：監控每分鐘探一次，看到版本變了會自動以 `monitor` 身分在 `versions` 記一筆「版本探針自動記錄」，監控頁警報段也會出現 24 小時的灰色「換版告知」。圓桌自己的版本＝發行號＋`RT_COMMIT` 前 7 碼，所以重新部署也算一次。
+- 要探其他服務，在 `.env` 加 `MONITOR_PROBES`（一行一個或分號隔開，格式 `代號|名稱|網址|版本欄位`）：
+
+  ```bash
+  MONITOR_PROBES="gitea|Gitea|http://nas.lan:3000/api/v1/version|version;relay|轉送站|http://relay.lan:8899/health|version"
+  ```
+
+  網址回 HTTP 200 算活著；版本欄位是回應 JSON 的欄位名（巢狀用 `a.b`），留空只看死活。不要把帶權杖的網址寫進來。
+- 只想看、不想自動記：`MONITOR_VERSION_NOTES=0`。第一次看到某服務只當基準，不會記。
+
 ### 從 1.0.0 升到 2.0.0（記憶從 Mem0 搬進圓桌自己的表）
 
 2.0.0 預設不再經過 Mem0：記憶直接放在同一個 Postgres 的 `rt_memories`／`rt_history` 表。1.0.0 的資料在 Mem0 的 `memories` 表，要搬一次。`./install.sh upgrade` 一條龍：

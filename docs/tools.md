@@ -171,6 +171,8 @@ mine=true（不給 ids）：列你寄出、要求查收（receipt）、還沒結
 
 新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
 踩坑教訓請用 lesson_add、可重用做法請用 skill_submit，不要寫成 note。
+換版規矩：任何服務換版、升級、部署完成，一定記一筆 type="note", project="versions"，
+content 開頭寫「版本更新：服務名 舊版→新版」，再寫在哪台、為什麼、怎麼回滾。
 可帶 operation_id（每次有意新增產生一個 UUID，逾時或沒收到回覆就用同一個重送，只會存一筆、回原 ID）；省略則每次都是新的一筆。
 
 ### `memory_search`

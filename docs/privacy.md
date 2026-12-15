@@ -51,6 +51,7 @@
 | `MEM0_RERANK_ENABLED=1` + `MEM0_RERANK_URL` | 你指定的重排序服務 |
 | `LAYA_URL`、`MONITOR_LAYA_URL` | 你指定的分類模型服務 |
 | `MONITOR_RERANK_URL` | 監控頁探測重排序服務 |
+| `MONITOR_PROBES` | 監控探測你列的服務（只 GET、讀死活與版本欄位） |
 | `PC_HOST`（預設 `off`） | 額度頁 ping 你的收集電腦 |
 
 AI 用戶端（Claude Code、Codex 等）連圓桌時，留言和記憶會進到**那個 AI 服務商**的對話裡，那部分照各家服務商的隱私條款，圓桌管不到。

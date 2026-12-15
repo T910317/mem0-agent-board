@@ -350,6 +350,7 @@ SPEC = {
                 "eval_spot": {k: {"at": "", "hit1": 0, "hit5": 0, "scored": 0, "today_planned": 0, "today_done": 0, "today_skipped": 0}
                               for k in ("random", "idle")}},
     "nodes": [{"key": "", "label": "", "up": True, "ms": 0, "since": "", "state": "", "last_seen": "", "slow_ms": 0, "rps": 0, "req_1m": 0}],
+    "version_changes": [],  # 12/15 版本探針：近 7 天換版（測試資料沒有）
     "series": {"t": [], "writes": {"add": [], "update": [], "delete": []}, "calls": {"human": [], "poll": []},
                "calls_by_tool": {}, "calls_by_agent": {}, "tool_ms": {"p50": [], "p95": []}, "search_ms": {"p50": [], "p95": []},
                "emb": {"calls": [], "p50_ms": [], "p95_ms": [], "primary_share": []}, "errors": {"mcp": [], "tool": [], "emb": [], "mcp_proto": []},
@@ -786,6 +787,85 @@ rc.count_rps = _half_write
 rc.tick()
 rc.count_rps = _orig_cnt
 check("tick 某步半套寫入沒被 commit 進去", rc._state("half_write_probe") is None)
+
+# ── 版本探針（12/15）：探到版本、換版要通知、換版告知不算警報 ─────────────────
+check("pick_version 往下找、找不到回 None", monitor.pick_version({"a": {"b": "1.2"}}, "a.b") == "1.2"
+      and monitor.pick_version({"a": 1}, "a.b") is None and monitor.pick_version({"v": True}, "v") is None
+      and monitor.pick_version({"v": 3}, "v") == "3")
+_ep = monitor.parse_extra_probes("gitea|Gitea|http://nas:3000/api/v1/version|version; 壞|x|http://a\nrelay|轉送站|http://r/health\n#註解\nx|y|ftp://z\ngitea|重複|http://n")
+check("MONITOR_PROBES 解析：好的留、壞的與重複跳過", _ep == [("gitea", "Gitea", "http://nas:3000/api/v1/version", "version"),
+                                                     ("relay", "轉送站", "http://r/health", "")])
+vc = monitor.Collector(db_path=os.path.join(ROOT, "ver", "metrics.db"), emb_log_dir=os.path.join(ROOT, "沒有這個資料夾"), now=lambda: T)
+_ver = {"v": "1.0", "up": True}
+_got = []
+vc.on_version_change = _got.append
+vc.probes = [("gitea", "Gitea", lambda: (_ver["up"], 5.0, "HTTP 200", _ver["v"])), ("plain", "沒版本", lambda: (True, 1.0, ""))]
+vc.probe_nodes()
+vc._cache.clear()
+_s = vc.series()
+_n = {n["key"]: n for n in _s["nodes"]}
+check("第一次看到版本只當基準、不通知", _got == [] and _s["version_changes"] == [] and _n["gitea"]["version"] == "1.0"
+      and "version" not in _n["plain"])
+vc.now = lambda: T + 60
+_ver["v"] = "1.1"
+vc.probe_nodes()
+vc._cache.clear()
+_s = vc.series()
+check("換版通知一次、帶舊新版本", len(_got) == 1 and _got[0]["old"] == "1.0" and _got[0]["new"] == "1.1" and _got[0]["label"] == "Gitea")
+check("series 列出換版、節點顯示新版", [(x["old"], x["new"]) for x in _s["version_changes"]] == [("1.0", "1.1")]
+      and {n["key"]: n for n in _s["nodes"]}["gitea"]["version"] == "1.1")
+vc.now = lambda: T + 120
+vc.probe_nodes()
+_ver.update(up=False, v="9.9")
+vc.now = lambda: T + 180
+vc.probe_nodes()
+check("同版本不重複通知、不通時讀到的版本不算", len(_got) == 1)
+_al = monitor.alerts(_s, now=T + 120)
+check("換版告知是 info、排在最後", any(a["level"] == "info" and "Gitea 換版：1.0 → 1.1" in a["text"] for a in _al)
+      and _al[-1]["level"] == "info")
+check("換版告知超過 24 小時就不列", not any(a["level"] == "info" for a in monitor.alerts(_s, now=T + 60 + 86401)))
+check("Home Assistant 警報數不算換版告知", monitor.ha_state(_s, now=T + 120)["alerts_count"] == sum(1 for a in _al if a["level"] != "info"))
+def _boom(ch):
+    raise RuntimeError("記不進去")
+vc.on_version_change = _boom
+_ver.update(up=True, v="1.2")
+vc.now = lambda: T + 240
+vc.probe_nodes()
+check("通知失敗不影響探測與版本紀錄", vc._state("node_version:gitea")["v"] == "1.2")
+vc._pool.shutdown(wait=True)
+_seen2 = {}
+
+
+def _fake_probe_http2(url, timeout=3.0, ok_status=None, headers=None, version_field=""):
+    _seen2[url] = version_field
+    return lambda: (True, 1.0, "HTTP 200")
+
+
+monitor.probe_http = _fake_probe_http2
+os.environ["MONITOR_PROBES"] = "gitea|Gitea|http://nas:3000/api/v1/version|version;mem0-mcp|撞名|http://x"
+try:
+    dp3 = monitor.Collector(db_path=os.path.join(ROOT, "dp3", "metrics.db"), emb_conf=os.path.join(ROOT, "沒有.conf"))
+    _ps = monitor.default_probes(dp3, self_version="3.0.0-beta.2+abc1234")
+    _pk = {k: fn for k, _, fn in _ps}
+    check("MONITOR_PROBES 加進探測、撞名的跳過", _seen2.get("http://nas:3000/api/v1/version") == "version"
+          and [k for k, _, _ in _ps].count("mem0-mcp") == 1 and "http://x" not in _seen2)
+    check("圓桌自己的探測帶發行號", _pk["mem0-mcp"]() == (True, 1.0, "HTTP 200", "3.0.0-beta.2+abc1234"))
+finally:
+    os.environ.pop("MONITOR_PROBES", None)
+    monitor.probe_http = _orig_probe_http
+
+_vn = []
+_orig_madd = S.memory_add
+S.memory_add = lambda type, project, content, **kw: _vn.append((type, project, content, S.current_agent.get()))
+_tok = S.current_agent.set("someone")
+try:
+    S._mon_version_note({"key": "gitea", "label": "Gitea", "old": "1.0", "new": "1.1"})
+    check("換版自動記一筆：versions 專案、monitor 身分、寫舊→新", len(_vn) == 1 and _vn[0][:2] == ("note", "versions")
+          and _vn[0][2].startswith("版本更新：Gitea 1.0→1.1") and _vn[0][3] == "monitor" and S.current_agent.get() == "someone")
+    check("memory_add 說明寫了換版規矩", "project=\"versions\"" in (_orig_madd.__doc__ or ""))
+finally:
+    S.current_agent.reset(_tok)
+    S.memory_add = _orig_madd
 
 print("全部通過" if not FAILS else "有 %d 項失敗" % len(FAILS))
 sys.exit(1 if FAILS else 0)
