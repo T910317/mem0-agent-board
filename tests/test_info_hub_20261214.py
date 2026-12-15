@@ -628,3 +628,49 @@ def test_supergrok_collector(tmp_path, monkeypatch, db):
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "none"))
     monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
     assert g._pick("auto") == ""
+
+
+def test_supergrok_goldfish_round1(tmp_path, monkeypatch, capsys):
+    """金魚 12/15：401 不洩權杖、自動模式退回 API、只送 _NoRedirect、怪 JSON 不炸、0% 不卡。"""
+    import urllib.error
+    g = collect_grok_usage
+    tok = "SECRETtok_" + "x" * 30
+    (tmp_path / "auth.json").write_text(json.dumps({g.SG_SIGNIN: {"key": tok}, "other": {"key": "notme" * 3}}))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
+    got = {}
+
+    class O:
+        def open(s, req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 401, "no", {}, None)
+
+    def opener(*handlers):
+        got["h"] = handlers
+        return O()
+    monkeypatch.setattr(g.urllib.request, "build_opener", opener)
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run"])
+    assert g.main() == 1
+    out = capsys.readouterr()
+    assert "grok login" in out.err and tok not in out.err + out.out
+    assert any(isinstance(h, g._NoRedirect) for h in got["h"])
+    # 自動模式＋有管理金鑰 → 退回 API 預付餘額
+    monkeypatch.setenv("XAI_MANAGEMENT_KEY", "k")
+    monkeypatch.setenv("XAI_TEAM_ID", "t")
+    monkeypatch.setattr(g, "balance_usd", lambda k, t: 5.0)
+    assert g.main() == 0
+    assert '"balance": 5.0' in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run", "--source", "supergrok"])
+    assert g.main() == 1  # 指定訂閱就不偷換
+    # 只認 x.ai 登入那格
+    (tmp_path / "auth.json").write_text(json.dumps({"other": {"key": "notme" * 3}}))
+    with pytest.raises(ValueError):
+        g.read_token()
+    (tmp_path / "auth.json").write_text(json.dumps({g.SG_SIGNIN: ["list"]}))
+    with pytest.raises(ValueError):
+        g.read_token()
+    # 怪 JSON、0%、非每週
+    assert g.parse_billing({"config": {"currentPeriod": "x", "onDemandCap": {"val": 10}}})["used"] == 0.0
+    u = g.parse_billing({"config": {"creditUsagePercent": 5, "currentPeriod": {"start": "2026-12-01T00:00:00Z", "end": "2026-12-31T00:00:00Z"}}})
+    assert u["period"] != "weekly" and u["minutes"] == 30 * 24 * 60
+    with pytest.raises(ValueError):
+        g.parse_billing({"config": []})

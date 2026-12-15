@@ -32,6 +32,7 @@ import os
 import re
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.request
 
@@ -92,10 +93,8 @@ def read_token(path: str = None, now: float = None) -> str:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("auth.json 格式不對")
-    ent = data.get(SG_SIGNIN)
-    if not isinstance(ent, dict):  # 退而求其次：找第一個帶權杖的格子
-        ent = next((v for v in data.values() if isinstance(v, dict) and (v.get("key") or v.get("access_token"))), None)
-    tok = (ent or {}).get("key") or (ent or {}).get("access_token") if isinstance(ent, dict) else None
+    ent = data.get(SG_SIGNIN)  # 只認 x.ai 登入那一格，不拿別家的權杖去試
+    tok = (ent.get("key") or ent.get("access_token")) if isinstance(ent, dict) else None
     if not isinstance(tok, str) or not re.fullmatch(r"[\x21-\x7e]{10,8192}", tok):
         raise ValueError("auth.json 裡找不到登入權杖（先在這台電腦跑 grok login）")
     exp = _jwt_exp(tok)
@@ -148,16 +147,23 @@ def parse_billing(data) -> dict:
     used = _val(cfg.get("creditUsagePercent", cfg.get("credit_usage_percent")))
     if used is None:
         cap, spent = _val(cfg.get("onDemandCap")), _val(cfg.get("onDemandUsed"))
-        if cap and cap > 0 and spent is not None:
-            used = spent / cap * 100
+        if cap and cap > 0:
+            used = (spent or 0.0) / cap * 100  # proto3 的 JSON 會省略 0，有上限沒用量＝用了 0
     per = cfg.get("currentPeriod") if isinstance(cfg.get("currentPeriod"), dict) else {}
     if used is None:
-        raise ValueError("回應裡沒有「用了幾 %」（可能是週期剛開始、或 xAI 改了格式）")
+        raise ValueError("回應裡沒有「用了幾 %」（本週可能還沒用過、或 xAI 改了格式；先不送）")
     used = max(0.0, min(100.0, used))
     ptype = str(per.get("type") or "")
-    weekly = "WEEK" in ptype.upper() or not ptype
-    return {"used": round(used, 1), "resets_at": _when(per.get("end")) or _when(cfg.get("billingPeriodEnd")),
-            "minutes": 7 * 24 * 60 if weekly else 0, "period": "weekly" if weekly else ptype.lower()[:30]}
+    end, start = _when(per.get("end")), _when(per.get("start"))
+    minutes = 0
+    if end and start:
+        m = (dt.datetime.fromisoformat(end) - dt.datetime.fromisoformat(start)).total_seconds() / 60
+        minutes = int(m) if 0 < m <= 45 * 24 * 60 else 0
+    weekly = "WEEK" in ptype.upper() or (not ptype and minutes == 7 * 24 * 60)
+    if weekly and not minutes:
+        minutes = 7 * 24 * 60
+    return {"used": round(used, 1), "resets_at": end or _when(cfg.get("billingPeriodEnd")),
+            "minutes": minutes, "period": "weekly" if weekly else (ptype.lower()[:30] or "period")}
 
 
 def supergrok_usage(token: str, timeout: float = 20) -> dict:
@@ -187,6 +193,20 @@ def _pick(src: str) -> str:
     return ""
 
 
+def _supergrok():
+    """回 (報告, 一行結果) 或 (None, 錯誤訊息)。訊息裡不會有權杖。"""
+    try:
+        u = supergrok_usage(read_token())
+    except urllib.error.HTTPError as e:
+        hint = "（登入過期？在這台電腦跑 grok login）" if e.code in (401, 403) else ""
+        return None, f"讀 SuperGrok 用量失敗：HTTP {e.code}{hint}"
+    except ValueError as e:
+        return None, f"讀 SuperGrok 用量失敗：{e}"
+    except (urllib.error.URLError, OSError, TypeError, AttributeError, http.client.HTTPException, RecursionError) as e:
+        return None, f"讀 SuperGrok 用量失敗：{type(e).__name__}"
+    return report_supergrok(u), f"SuperGrok 每週用了 {u['used']}%（重置 {u['resets_at'] or '不明'}）"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Grok 額度 → 圓桌")
     ap.add_argument("--dry-run", action="store_true")
@@ -195,18 +215,15 @@ def main() -> int:
     a = ap.parse_args()
     src = _pick(a.source)
     if src == "supergrok":
-        try:
-            u = supergrok_usage(read_token())
-        except urllib.error.HTTPError as e:
-            hint = "（登入過期？在這台電腦跑 grok login）" if e.code in (401, 403) else ""
-            print(f"讀 SuperGrok 用量失敗：HTTP {e.code}{hint}", file=sys.stderr)
-            return 1
-        except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError) as e:
-            msg = str(e) if isinstance(e, ValueError) else type(e).__name__
-            print(f"讀 SuperGrok 用量失敗：{msg}", file=sys.stderr)
-            return 1
-        rep, done = report_supergrok(u), f"SuperGrok 每週用了 {u['used']}%（重置 {u['resets_at'] or '不明'}）"
-    elif src == "api":
+        rep, done = _supergrok()
+        if rep is None:
+            print(done, file=sys.stderr)
+            # 自動模式：訂閱讀不到、又有設管理金鑰，就退回 API 預付餘額（金魚 12/15：別讓裝了 CLI 的 API 用戶整個斷掉）
+            if a.source == "auto" and os.environ.get("XAI_MANAGEMENT_KEY", "").strip():
+                src = "api"
+            else:
+                return 1
+    if src == "api":
         key, team = os.environ.get("XAI_MANAGEMENT_KEY", "").strip(), os.environ.get("XAI_TEAM_ID", "").strip()
         if not key or not team:
             print("沒設 XAI_MANAGEMENT_KEY 或 XAI_TEAM_ID", file=sys.stderr)
@@ -217,7 +234,7 @@ def main() -> int:
             print(f"讀 xAI 餘額失敗：{type(e).__name__}", file=sys.stderr)
             return 1
         rep, done = report(usd), f"Grok 餘額 ${usd:.2f}"
-    else:
+    elif src != "supergrok":
         print("找不到 Grok 登入：SuperGrok 訂閱請先在這台電腦跑 grok login（裝 Grok Build CLI）；"
               "API 預付請設 XAI_MANAGEMENT_KEY＋XAI_TEAM_ID", file=sys.stderr)
         return 2
