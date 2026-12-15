@@ -274,7 +274,7 @@ Windows 沒有自動測試涵蓋，裝好先手動跑 `--dry-run`、`--list` 確
 
 **整個拿掉**：停排程並刪掉排程檔（`systemctl --user disable --now roundtable-routes-sync.timer`、刪 unit 與 env 檔、`systemctl --user daemon-reload`；只為它開的 `loginctl enable-linger` 可用 `disable-linger` 關掉；`launchctl bootout gui/$(id -u)/com.roundtable.routes-sync` 並刪 plist；
 Windows 刪掉那個工作）；到轉送站那台的 `authorized_keys` 刪掉同步用的公鑰；需要的話清掉遠端的 `*.bak-sync-*`、`*.bak-daily-*`、`*.bak-preforce-*`、`*.pre-restore-*`、`*.tmp-sync-*`。
-停掉之後過 `ROUTES_STALE_HOURS` 小時過期警報會響，而且每 `WATCHDOG_REPEAT_SECONDS` 再寄一次；不再自動同步的話，把 `.env` 的 `RELAY_ROUTES_STALE_HOURS` 改回 48 或設 0，再 `docker compose --profile relay up -d`。
+停掉之後過 `ROUTES_STALE_HOURS` 小時過期警報會響，而且每 `WATCHDOG_REPEAT_SECONDS` 再寄一次；不再自動同步的話，把 `.env` 的 `RELAY_ROUTES_STALE_HOURS` 設 0 關掉過期檢查（改回 48 只會晚一點響、之後照樣重複寄），再 `docker compose --profile relay up -d`。
 
 轉送站 `load_routes` 也改成接受開頭有 BOM 的路由表（以前整份讀不進來）。
 

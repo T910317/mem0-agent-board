@@ -9,7 +9,9 @@
     推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份），有改動的日子第一次改動前另留 .bak-daily-日期（留最近 14 份）。
   - 只能有一台開串機在推：兩台都裝會互相蓋掉，過期警報也不會響。
   - 本機這份壞掉（結束碼 2）或筆數少太多（結束碼 3）：不推、不碰時間。連續擋下就等於同步停了，轉送站的過期警報會響。
-  - 少 5 串以內不擋（小表偶爾刪幾串不用每次 --force）。故意刪一大批：--force 推一次。成功後今天的 .bak-daily 改名成 .bak-preforce-時間（還留著可換回），之後照常同步。
+  - 少 5 串以內不擋（小表偶爾刪幾串不用每次 --force）。故意刪一大批：--force 推一次。
+    帶 --force 推成功，今天的 .bak-daily 一律改名成 .bak-preforce-時間（還留著可換回），之後照常同步。
+  - 本機是空表、遠端又沒有可對照的檔案和備份：擋下，要 --force。
   - 開頭有 BOM（Windows 記事本存的）：拿掉再推，轉送站才讀得進來。
 寫入先傳到暫存檔、核對大小，才「原地覆寫」正式檔（同一個 inode，docker 單檔掛載也看得到新內容）；寫完讀回來比對指紋。
 遠端正式檔是符號連結就停；新建的備份檔用「已存在就失敗」的方式建立，不會跟著連結寫；覆寫正式檔前一刻再檢查一次。
@@ -27,6 +29,7 @@
   python routes_sync.py --restore       把遠端換回最近一份 .bak-sync（先停排程，不然下一輪又推回本機這份）
   python routes_sync.py --restore --pick 3          換回倒數第 3 份 .bak-sync
   python routes_sync.py --restore --from <完整路徑>  換回 --list 列出的任何一份；加 --dry-run 只預覽
+                                        （換回後比目前少超過兩成又多於 5 串，要另加 --force）
   python routes_sync.py --force         筆數少太多也照推（確定是故意刪的才用；不略過年齡檢查）
   python routes_sync.py --ignore-age    本機檔太久沒改也照推（換機後第一次之類；筆數檢查照做）
 
@@ -405,7 +408,7 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         return 4
     blocked = min_ratio > 0 and base - n_local > MIN_DROP and n_local < base * min_ratio
     if n_local == 0 and base == 0 and n_remote is None and not force:
-        log("擋下：本機是空表，遠端又沒有檔案也沒有備份可以對照；推上去轉送站會把排隊的信全部丟掉。確定請加 --force。")
+        log(f"擋下：本機是空表，遠端{shown}也沒有備份可以對照；推上去轉送站會把排隊的信全部丟掉。確定請加 --force。")
         return 3
     if blocked and not force:
         log(f"擋下：本機 {n_local} 串比基準 {base} 串（遠端／今天第一份備份取大的）少太多（低於 {min_ratio:.0%}），"
@@ -434,7 +437,7 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     if back is None or md5(back) != md5(local):
         log(f"推完讀回來指紋對不上，請手動檢查（遠端有 .bak-sync 備份可用 --restore 換回）{note}")
         return 4
-    log(f"已推：{what}" + ("（--force）" if blocked else "") + note)
+    log(f"已推：{what}" + ("（--force，今天的每日備份已改名成 .bak-preforce）" if force else "") + note)
     return 4 if note else 0
 
 
@@ -499,7 +502,7 @@ def main(argv: list | None = None) -> int:
             log(str(e))
             return 4
         if a.dry_run:
-            log(f"會換回 {b}（只是預覽，沒有換）")
+            log(f"預覽：{b}（只是預覽，沒有換）")
             return 0
         log(f"已換回：{b}（換之前那份另存 .pre-restore-時間）。記得先停排程，或先修好本機那份。")
         return 0 if ok else 4
