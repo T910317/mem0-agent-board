@@ -83,18 +83,8 @@ def count_routes(raw: bytes) -> int:
         raise ValueError(f"不是合法的 JSON：{e}") from None
     if not isinstance(data, dict):
         raise ValueError("最外層不是物件 {...}")
-    n = 0
-    for k, v in data.items():
-        if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):
-            continue
-        # 轉送站會直接拿這幾欄來用：型別不對整輪都會出錯，寧可不推
-        if not isinstance(v["label"], str):
-            raise ValueError(f"{k} 的 label 不是文字")
-        projs = v.get("projects")
-        if projs is not None and not (isinstance(projs, list) and all(isinstance(p, str) for p in projs)):
-            raise ValueError(f"{k} 的 projects 要是文字清單")
-        n += 1
-    return n
+    # 欄位型別不對的列（projects 寫成字串或數字）轉送站會自己整理成可用的樣子，照樣算一串
+    return sum(1 for k, v in data.items() if not k.startswith("_") and isinstance(v, dict) and v.get("label"))
 
 
 def nobom(raw: bytes) -> bytes:
@@ -288,9 +278,10 @@ class Target:
         return self._between(r.stdout)
 
     def count_of(self, path: str) -> int | None:
+        """那份有幾串；讀得到但讀不懂回 None。讀不到（斷線、權限）照樣丟出去，不當成「讀不懂」，免得筆數檢查被一次斷線放鬆。"""
         try:
             return count_routes(nobom(self.read_file(path)))
-        except (ValueError, RuntimeError):
+        except ValueError:
             return None
 
     def last_good_count(self, limit: int = 30) -> int | None:
@@ -306,9 +297,11 @@ class Target:
         name = self.name("bak-daily", today())
         q = shlex.quote(name)
         if name in self.backups("bak-daily"):
-            if self.count_of(name) is not None:
+            try:  # 讀不到（斷線）直接往外丟，這輪不推；讀得到但讀不懂，才把它挪開（不刪）
+                count_routes(nobom(self.read_file(name)))
                 return
-            self.sh(f"rm -f -- {q}")
+            except ValueError:
+                self.retire_daily()
         for b in self.backups()[:30]:
             if self.count_of(b) is not None:
                 r = self.sh(f"set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")

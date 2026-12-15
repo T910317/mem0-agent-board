@@ -243,11 +243,16 @@ def load_routes(path: Path) -> dict:
     for k, v in data.items():
         if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):
             continue
+        # 型別整理成可用的樣子，不跳過（跳過那串排隊的信會被丟掉）也不讓整輪出錯：
+        # projects 寫成字串當一個專案、清單裡不是文字的轉成文字、其他型別當沒訂
         projs = v.get("projects")
-        if not isinstance(v["label"], str) or (projs is not None and not (
-                isinstance(projs, list) and all(isinstance(p, str) for p in projs))):
-            continue  # 格式不對的一列跳過，不讓整輪出錯
-        out[k] = v
+        if isinstance(projs, str):
+            projs = [projs]
+        elif isinstance(projs, list):
+            projs = [p if isinstance(p, str) else str(p) for p in projs]
+        else:
+            projs = []
+        out[k] = dict(v, label=str(v["label"]), projects=projs)
     return out
 
 

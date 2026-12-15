@@ -595,20 +595,39 @@ def test_restore_big_drop_needs_force(env):
     assert S.main(["--dest", str(dest), "--restore", "--force"]) == 0 and dest.read_bytes() == routes(10)
 
 
-def test_bad_field_types_rejected(env):
+def test_bad_field_types_normalized(env):
     src, dest = env
-    dest.write_bytes(routes(3))
     bad = json.loads(routes(3))
     bad["sid-0"]["projects"] = 42
+    bad["sid-1"]["projects"] = "*"
+    bad["sid-2"]["label"] = 7
     src.write_bytes(json.dumps(bad).encode())
-    assert S.sync(src, S.Target(str(dest))) == 2 and dest.read_bytes() == routes(3)
-    bad["sid-0"]["projects"] = ["ok"]
-    bad["sid-1"]["label"] = 7
-    src.write_bytes(json.dumps(bad).encode())
-    assert S.sync(src, S.Target(str(dest))) == 2
-    f = dest.parent / "relay-view.json"
-    f.write_bytes(json.dumps({"a": {"label": "x", "projects": 42}, "b": {"label": "y"}}).encode())
-    assert list(R.load_routes(f)) == ["b"]  # 轉送站跳過壞列，不整輪出錯
+    assert S.sync(src, S.Target(str(dest))) == 0  # 照推，轉送站會整理
+    got = R.load_routes(dest)
+    assert len(got) == 3 == S.count_routes(dest.read_bytes())
+    assert got["sid-0"]["projects"] == [] and got["sid-1"]["projects"] == ["*"] and got["sid-2"]["label"] == "7"
+    assert R.projects_of(got, got["sid-1"])  # 不會 TypeError
+
+
+def test_seed_daily_read_error_keeps_good_baseline(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(b"{corrupt")
+    (dest.parent / f"routes.json.bak-daily-{S.today()}").write_bytes(routes(100))
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-aaaaaa").write_bytes(routes(60))
+    src.write_bytes(routes(55))
+    t = S.Target(str(dest))
+    real = t.read_file
+    fails = {"n": 2}
+
+    def flaky(path):
+        if ".bak-daily-" in path and fails["n"]:
+            fails["n"] -= 1
+            raise RuntimeError("ssh 斷線")
+        return real(path)
+    monkeypatch.setattr(t, "read_file", flaky)
+    assert S.sync(src, t) in (3, 4)
+    assert dest.read_bytes() == b"{corrupt"
+    assert (dest.parent / f"routes.json.bak-daily-{S.today()}").read_bytes() == routes(100)
 
 
 def test_force_on_unchanged_resets_baseline(env):
