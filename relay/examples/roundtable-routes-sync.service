@@ -8,10 +8,10 @@
 #     RT_ROUTES_SRC_MAX_AGE_HOURS=72
 #   （env 檔不能在行尾寫註解，systemd 會把註解當成值；最後一行是說明：本機檔三天沒改就不推、不碰時間，讓轉送站過期警報響）
 #   （DEST 要跟轉送站 ROUTES_FILE 掛載的是同一份；下面 WorkingDirectory 改成你的倉庫位置；只在一台開串機上裝）
-#   先手動試：set -a; . ~/.config/roundtable-routes-sync.env; set +a; python3 routes_sync.py --dry-run
+#   先手動試：set -a; . ~/.config/roundtable-routes-sync.env; set +a; python3 ~/mem0-agent-board/relay/routes_sync.py --dry-run
 #   systemctl --user daemon-reload && systemctl --user enable --now roundtable-routes-sync.timer
 #   loginctl enable-linger $USER   # 沒登入也照跑
-# 撤回：systemctl --user disable --now roundtable-routes-sync.timer；遠端換回上一份：（同上先讀 env）python3 routes_sync.py --restore
+# 撤回：systemctl --user disable --now roundtable-routes-sync.timer；遠端換回上一份：（同上先讀 env）python3 ~/mem0-agent-board/relay/routes_sync.py --restore
 [Unit]
 Description=Push session-routes.json to the relay host
 

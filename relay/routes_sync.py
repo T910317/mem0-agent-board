@@ -9,7 +9,7 @@
     推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份），有改動的日子第一次改動前另留 .bak-daily-日期（留最近 14 份）。
   - 只能有一台開串機在推：兩台都裝會互相蓋掉，過期警報也不會響。
   - 本機這份壞掉（結束碼 2）或筆數少太多（結束碼 3）：不推、不碰時間。連續擋下就等於同步停了，轉送站的過期警報會響。
-  - 故意刪一大批：--force 推一次。成功後今天的 .bak-daily 改名成 .bak-preforce-時間（還留著可換回），之後照常同步。
+  - 少 5 串以內不擋（小表偶爾刪幾串不用每次 --force）。故意刪一大批：--force 推一次。成功後今天的 .bak-daily 改名成 .bak-preforce-時間（還留著可換回），之後照常同步。
   - 開頭有 BOM（Windows 記事本存的）：拿掉再推，轉送站才讀得進來。
 寫入先傳到暫存檔、核對大小，才「原地覆寫」正式檔（同一個 inode，docker 單檔掛載也看得到新內容）；寫完讀回來比對指紋。
 遠端正式檔是符號連結就停；新建的備份檔用「已存在就失敗」的方式建立，不會跟著連結寫；覆寫正式檔前一刻再檢查一次。
@@ -27,7 +27,8 @@
   python routes_sync.py --restore       把遠端換回最近一份 .bak-sync（先停排程，不然下一輪又推回本機這份）
   python routes_sync.py --restore --pick 3          換回倒數第 3 份 .bak-sync
   python routes_sync.py --restore --from <完整路徑>  換回 --list 列出的任何一份；加 --dry-run 只預覽
-  python routes_sync.py --force         筆數少太多也照推（確定是故意刪的才用）
+  python routes_sync.py --force         筆數少太多也照推（確定是故意刪的才用；不略過年齡檢查）
+  python routes_sync.py --ignore-age    本機檔太久沒改也照推（換機後第一次之類；筆數檢查照做）
 
 環境變數（也可用參數）
   RT_ROUTES_SRC      本機路由表（必填）                         --src
@@ -60,6 +61,7 @@ STAMP_RE = r"\d{8}T\d{9}Z-[0-9a-f]{6}"
 # 只認自己產生的檔名；別的檔（手動留的、被放進來的怪檔名）列不到、也不會被刪
 KINDS = {"bak-sync": STAMP_RE, "bak-daily": r"\d{8}", "bak-preforce": STAMP_RE, "pre-restore": STAMP_RE}
 DAILY_KEEP = 14
+MIN_DROP = 5  # 少這麼多串以內不擋
 BOM = b"\xef\xbb\xbf"
 BEGIN, END = b"\n@@RTSYNC-BEGIN@@\n", b"\n@@RTSYNC-END@@\n"  # 遠端登入時 .bashrc／motd 印的字不會混進檔案內容
 SSH_TIMEOUT = 60
@@ -151,10 +153,12 @@ class Target:
 
     def read(self) -> bytes | None:
         p = shlex.quote(self.path)
-        r = self.sh(self._guard(p) + f"if [ -f {p} ]; then printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {p}; "
+        r = self.sh(self._guard(p) + f"if [ -f {p} ]; then printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {p} || exit 11; "
                     f"printf '\\n@@RTSYNC-END@@\\n'; else exit 10; fi")
         if r.returncode == 10:
             return None
+        if r.returncode == 11:
+            raise RuntimeError(f"遠端 {self.path} 讀不出來（權限或 I/O 錯）：{self._err(r)}")
         self._check13(r)
         if r.returncode != 0:
             raise RuntimeError(f"讀遠端失敗（{r.returncode}）：{self._err(r)}")
@@ -201,7 +205,7 @@ class Target:
             # 每天（UTC）第一次改動前另留 .bak-daily-日期：好的那份不會被頻繁改動輪替掉，也是當天筆數檢查的基準。
             # 先寫到暫存名，完整了才用 ln 掛上正式名（已有就失敗、不跟連結），寫不完整就丟掉
             + f"if [ -f {p} ] && [ ! -e {qd} ] && [ ! -L {qd} ]; then "
-            + f"if cat -- {p} > {qdt} 2>/dev/null; then ln -- {qdt} {qd} 2>/dev/null || true; fi; rm -f -- {qdt}; fi; "
+            + f"if cat -- {p} > {qdt} 2>/dev/null; then ln -- {qdt} {qd} 2>/dev/null || {{ [ -e {qd} ] || [ -L {qd} ] || mv -- {qdt} {qd}; }} || true; fi; rm -f -- {qdt}; fi; "
             + f"if [ -f {p} ]; then if [ -e {qb} ] || [ -L {qb} ]; then rm -f -- {qt}; exit 14; fi; "
             + f"if ! cat -- {p} > {qb}; then rm -f -- {qb} {qt}; exit 17; fi; "
             + self._guard(p) + f"set +C; cat -- {qt} > {p}; rm -f -- {qt}; "
@@ -264,7 +268,7 @@ class Target:
 
     def read_file(self, path: str) -> bytes:
         q = shlex.quote(path)
-        r = self.sh(f"if [ -L {q} ]; then exit 13; fi; printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {q}; printf '\\n@@RTSYNC-END@@\\n'")
+        r = self.sh(f"if [ -L {q} ]; then exit 13; fi; printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {q} || exit 11; printf '\\n@@RTSYNC-END@@\\n'")
         if r.returncode != 0:
             raise RuntimeError(f"讀 {path} 失敗（{r.returncode}）：{self._err(r)}")
         return self._between(r.stdout)
@@ -334,7 +338,8 @@ class Target:
 
 
 def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
-         force: bool = False, dry_run: bool = False, max_age_hours: float = 0) -> int:
+         force: bool = False, dry_run: bool = False, max_age_hours: float = 0, ignore_age: bool = False) -> int:
+    """force 只略過筆數檢查；ignore_age 只略過「本機檔太久沒改」。兩道保險分開，免得為了一道關掉另一道。"""
     try:
         local = nobom(src.read_bytes())  # 推上去的一律不帶 BOM
         age_h = (time.time() - src.stat().st_mtime) / 3600
@@ -351,14 +356,24 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except ERRORS as e:
         log(f"連不到遠端：{e}")
         return 4
+    n_remote = None
     if remote is not None:
-        remote = nobom(remote)  # 轉送站接受 BOM，帶 BOM 的遠端檔不是壞檔
-    if max_age_hours and age_h > max_age_hours and not force:
+        try:
+            n_remote = count_routes(nobom(remote))  # 轉送站接受 BOM，帶 BOM 的遠端檔不是壞檔
+        except ValueError:
+            n_remote = None
+    same = remote is not None and md5(remote) == md5(local)  # 原始位元組比：遠端帶 BOM 就推一份不帶的
+    shown = "沒有檔案" if remote is None else (f"{n_remote} 串" if n_remote is not None else "壞檔")
+    if max_age_hours and age_h > max_age_hours and not ignore_age:
         # 不管內容一不一樣都停：一樣時不碰時間（讓過期警報響），不一樣時不推（舊機忘了拆、指錯檔時不會把舊表蓋上去）
-        log(f"本機路由表 {age_h:.1f} 小時沒改（超過 {max_age_hours:g}），可能指錯檔、舊機忘了拆或開串程式改寫到別處了；"
-            "不推、不碰時間（讓過期警報響）。確定要推請加 --force。")
+        if same:
+            hint = "內容跟遠端一樣；真的這麼久沒開新串，就開一個新串或把 RT_ROUTES_SRC_MAX_AGE_HOURS 調大"
+        else:
+            hint = (f"內容跟遠端不一樣（遠端 {shown}、本機 {n_local} 串），可能指錯檔或舊機忘了拆；"
+                    "確定這份才是對的，再用 --ignore-age 推一次（筆數檢查照做）")
+        log(f"本機路由表 {age_h:.1f} 小時沒改（超過 {max_age_hours:g}），不推、不碰時間（讓過期警報響）。{hint}")
         return 5
-    if remote is not None and md5(remote) == md5(local):
+    if same:
         msg = f"一樣（{n_local} 串，md5 {md5(local)[:8]}，本機檔 {age_h:.1f} 小時前改過）"
         if dry_run:
             log(msg + "，只會碰一下時間")
@@ -370,26 +385,19 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
             return 4
         log(msg + "，已碰時間")
         return 0
-    n_remote = None
-    if remote is not None:
-        try:
-            n_remote = count_routes(remote)
-        except ValueError:
-            n_remote = None
-    # 筆數基準：遠端那份；它不見、壞了或是空的，改用最新一份讀得懂的 .bak-sync；
+    # 筆數基準：遠端那份；它不見或讀不懂，改用最新一份讀得懂的 .bak-sync；
     # 再跟今天的 .bak-daily 取大的，一天內每輪少一點、累積少超過兩成也會擋下
     try:
-        base = n_remote if n_remote else (target.last_good_count() or 0)
+        base = n_remote if n_remote is not None else (target.last_good_count() or 0)
         base = max(base, target.daily_count() or 0)
     except ERRORS as e:
         log(f"讀不到遠端備份，無法做筆數檢查：{e}")
         return 4
-    blocked = min_ratio > 0 and base > 0 and n_local < base * min_ratio
+    blocked = min_ratio > 0 and base - n_local > MIN_DROP and n_local < base * min_ratio
     if blocked and not force:
         log(f"擋下：本機 {n_local} 串比基準 {base} 串（遠端／今天第一份備份取大的）少太多（低於 {min_ratio:.0%}），"
             "可能是本機檔被誤刪。確定是故意的請加 --force。")
         return 3
-    shown = "沒有檔案" if remote is None else (f"{n_remote} 串" if n_remote is not None else "壞檔")
     what = f"遠端 {shown} → 本機 {n_local} 串（md5 {md5(local)[:8]}）"
     if dry_run:
         log(f"會推：{what}；本機檔 {age_h:.1f} 小時前改過")
@@ -399,22 +407,22 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except ERRORS as e:
         log(f"推送失敗：{e}")
         return 4
+    note = ""
+    if blocked:
+        try:
+            target.retire_daily()  # --force 已寫入：今天的基準換成新內容，下一輪不會再擋
+        except ERRORS as e:
+            note = f"；但今天的每日備份改名失敗，下一次改動可能又被擋：{e}"
     try:
         back = target.read()
     except ERRORS as e:
-        log(f"已寫入，但讀回來驗證失敗：{e}（下一輪會再比對）")
+        log(f"已寫入，但讀回來驗證失敗：{e}（下一輪會再比對）{note}")
         return 4
     if back is None or md5(back) != md5(local):
-        log("推完讀回來指紋對不上，請手動檢查（遠端有 .bak-sync 備份可用 --restore 換回）")
+        log(f"推完讀回來指紋對不上，請手動檢查（遠端有 .bak-sync 備份可用 --restore 換回）{note}")
         return 4
-    if blocked:
-        try:
-            target.retire_daily()  # --force：今天的基準換成新內容，下一輪不會再擋
-        except ERRORS as e:
-            log(f"已推（--force）：{what}；但今天的每日備份改名失敗，下一次改動可能又被擋：{e}")
-            return 4
-    log(f"已推：{what}" + ("（--force）" if blocked else ""))
-    return 0
+    log(f"已推：{what}" + ("（--force）" if blocked else "") + note)
+    return 4 if note else 0
 
 
 def main(argv: list | None = None) -> int:
@@ -432,7 +440,8 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--keep", type=int, default=env.get("RT_ROUTES_KEEP") or "20")
     ap.add_argument("--min-ratio", type=float, default=env.get("RT_ROUTES_MIN_RATIO") or "0.8")
     ap.add_argument("--src-max-age-hours", type=float, default=env.get("RT_ROUTES_SRC_MAX_AGE_HOURS") or "0")
-    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--force", action="store_true", help="筆數少太多也照推（不略過年齡檢查）")
+    ap.add_argument("--ignore-age", action="store_true", help="本機檔太久沒改也照推（筆數檢查照做）")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--restore", action="store_true")
     ap.add_argument("--pick", type=int, default=None, help="--restore 換回倒數第幾份 .bak-sync，預設 1")
@@ -481,7 +490,7 @@ def main(argv: list | None = None) -> int:
             return 0
         log(f"已換回 {b}（換之前那份另存 .pre-restore-時間）。記得先停排程，或先修好本機那份。")
         return 0
-    return sync(Path(a.src), target, a.keep, a.min_ratio, a.force, a.dry_run, a.src_max_age_hours)
+    return sync(Path(a.src), target, a.keep, a.min_ratio, a.force, a.dry_run, a.src_max_age_hours, a.ignore_age)
 
 
 if __name__ == "__main__":

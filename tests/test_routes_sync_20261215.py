@@ -82,17 +82,21 @@ def test_change_writes_in_place_with_backup(env):
 
 def test_guard_blocks_big_drop(env):
     src, dest = env
-    dest.write_bytes(routes(10))
-    src.write_bytes(routes(7))
+    dest.write_bytes(routes(100))
+    src.write_bytes(routes(70))
     old = time.time() - 3600
     os.utime(dest, (old, old))
     assert S.sync(src, S.Target(str(dest))) == 3
-    assert dest.read_bytes() == routes(10)
+    assert dest.read_bytes() == routes(100)
     assert dest.stat().st_mtime < old + 10  # 擋下時不碰時間，過期警報才會響
     assert S.sync(src, S.Target(str(dest)), force=True) == 0
-    assert dest.read_bytes() == routes(7)
-    src.write_bytes(routes(6))
+    assert dest.read_bytes() == routes(70)
+    src.write_bytes(routes(40))
     assert S.sync(src, S.Target(str(dest)), min_ratio=0) == 0
+    small = dest.parent / "small.json"
+    small.write_bytes(routes(8))
+    src.write_bytes(routes(4))  # 小表少 4 串（5 串以內）不擋
+    assert S.sync(src, S.Target(str(small))) == 0
 
 
 def test_bad_local_never_pushed(env):
@@ -290,7 +294,8 @@ def test_remote_bom_is_not_broken(env):
     assert S.sync(src, S.Target(str(dest))) == 3
     assert dest.read_bytes() == S.BOM + routes(100)
     src.write_bytes(routes(100))
-    assert S.sync(src, S.Target(str(dest))) == 0 and baks(dest) == []  # 去掉 BOM 後一樣，只碰時間
+    assert S.sync(src, S.Target(str(dest))) == 0 and dest.read_bytes() == routes(100)  # 推一份不帶 BOM 的（伺服器讀得進來）
+    assert S.sync(src, S.Target(str(dest))) == 0 and len(baks(dest)) == 1  # 之後一樣，只碰時間
 
 
 def test_missing_or_empty_remote_guarded_by_backup(env):
@@ -298,8 +303,10 @@ def test_missing_or_empty_remote_guarded_by_backup(env):
     (dest.parent / "routes.json.bak-sync-20261215T100000000Z-dddddd").write_bytes(routes(100))
     src.write_bytes(routes(3))
     assert S.sync(src, S.Target(str(dest))) == 3 and not dest.exists()
-    dest.write_bytes(b"{}")
-    assert S.sync(src, S.Target(str(dest))) == 3 and dest.read_bytes() == b"{}"
+    dest.write_bytes(b"{half")  # 讀不懂才用備份當基準
+    assert S.sync(src, S.Target(str(dest))) == 3 and dest.read_bytes() == b"{half"
+    dest.write_bytes(b"{}")  # 合法的空表（故意清空後）：照它算 0 串，不回頭拿舊備份擋
+    assert S.sync(src, S.Target(str(dest))) == 0 and dest.read_bytes() == routes(3)
 
 
 def test_gradual_drift_blocked_by_daily(env):
@@ -404,7 +411,10 @@ def test_src_max_age(env):
     assert S.sync(src, S.Target(str(dest)), max_age_hours=0) == 0
     dest.write_bytes(routes(4))  # 內容不同（舊機忘了拆）：也不推
     assert S.sync(src, S.Target(str(dest)), max_age_hours=6) == 5 and dest.read_bytes() == routes(4)
-    assert S.sync(src, S.Target(str(dest)), max_age_hours=6, force=True) == 0 and dest.read_bytes() == routes(3)
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6, force=True) == 5  # --force 不略過年齡
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6, ignore_age=True) == 0 and dest.read_bytes() == routes(3)
+    dest.write_bytes(routes(100))  # --ignore-age 筆數檢查照做
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6, ignore_age=True) == 3 and dest.read_bytes() == routes(100)
 
 
 def test_windows_command_line_round_trip():
@@ -541,3 +551,9 @@ def test_service_env_example_has_no_trailing_comments():
     for ln in p.read_text(encoding="utf-8").splitlines():
         if ln.startswith("#     RT_ROUTES_"):
             assert "#" not in ln[len("#     "):], ln
+
+
+def test_relay_load_routes_accepts_bom(tmp_path):
+    f = tmp_path / "r.json"
+    f.write_bytes(S.BOM + routes(4))
+    assert len(R.load_routes(f)) == 4
