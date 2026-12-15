@@ -1117,6 +1117,8 @@ def _replay_text(mid: str, tag: str, original: str, stamped: bool) -> str | None
 def memory_add(type: str, project: str, content: str, session: str = "", operation_id: str = "") -> dict:
     """新增 decision（已定案的決定與原因）或 note（值得記的事實）。不要放密碼或金鑰；Claude 串帶 session=串名。
     踩坑教訓請用 lesson_add、可重用做法請用 skill_submit，不要寫成 note。
+    換版規矩：任何服務換版、升級、部署完成，一定記一筆 type="note", project="versions"，
+    content 開頭寫「版本更新：服務名 舊版→新版」，再寫在哪台、為什麼、怎麼回滾。
     可帶 operation_id（每次有意新增產生一個 UUID，逾時或沒收到回覆就用同一個重送，只會存一筆、回原 ID）；省略則每次都是新的一筆。"""
     sess = _label(session)
     if type not in TYPES_ADD:
@@ -9221,12 +9223,29 @@ def laya_classify(text: str) -> dict:
     return data
 
 
+VERSION_PROJECT = "versions"  # 換版紀錄放哪個專案（memory_add 說明裡的換版規矩也寫這個）
+
+
+def _mon_version_note(ch: dict) -> None:
+    """版本探針看到某服務換版：以 monitor 身分在 versions 專案記一筆，沒人登記也查得到。"""
+    token = current_agent.set("monitor")
+    try:
+        memory_add("note", VERSION_PROJECT,
+                   f"版本更新：{ch.get('label') or ch.get('key')} {ch.get('old')}→{ch.get('new')}"
+                   f"（版本探針自動記錄；代號 {ch.get('key')}。誰換的、為什麼、怎麼回滾請換版的人補記）")
+    finally:
+        current_agent.reset(token)
+
+
 def _mon_start():
     if _monitor is None or os.environ.get("MONITOR_ON", "1") == "0":
         return
+    self_ver = RT_RELEASE + (f"+{RT_COMMIT[:7]}" if RT_COMMIT and RT_COMMIT != "unknown" else "")
+    notes_on = os.environ.get("MONITOR_VERSION_NOTES", "1").strip().lower() not in ("0", "false", "no", "off")
     _monitor.start(search_fn=_mon_eval_search, eval_setup_fn=_mon_eval_setup, snapshot_fn=_mon_snapshot,
                    emb_url=EMB_URL, emb_model=EMB_MODEL, mem0_url=getattr(STORE, "url", "") or "",
-                   pg_dsn=os.environ.get("DATABASE_URL", ""))
+                   pg_dsn=os.environ.get("DATABASE_URL", ""), self_version=self_ver,
+                   on_version_change=_mon_version_note if notes_on else None)
 
 
 app = AuthMiddleware(mcp.streamable_http_app())

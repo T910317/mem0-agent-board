@@ -36,6 +36,10 @@
   MONITOR_PG_ADDR        資料庫探測的 host:port（沒有 DATABASE_URL 時才看；不設就不探）
   MONITOR_LAYA_URL       LAYA 客服分類的網址（沒設就不探；設 off 也不探）；探 /health，逾時 3 秒
   MONITOR_LAYA_SLOW_MS   LAYA /health 回應超過幾毫秒算「慢」（預設 500；設 0 不分慢）
+  MONITOR_PROBES         多探幾個服務（版本探針）：一行一個（或用分號隔開），格式「代號|名稱|網址|版本欄位」，
+                         例如「gitea|Gitea|http://nas:3000/api/v1/version|version」「relay|轉送站|http://relay:8899/health|version」。
+                         網址回 HTTP 200 算活著；版本欄位是回應 JSON 的欄位名（可用 a.b 往下找），留空就只看死活
+  MONITOR_VERSION_NOTES  探針看到某個服務的版本變了，要不要自動在圓桌 versions 專案記一筆（預設 1；設 0 只在監控頁顯示）
   MONITOR_ON             設 0 整個不啟動（server.py 看的）
   TZ_OFFSET_HOURS        當地時區（預設 8）
 """
@@ -357,7 +361,8 @@ class Collector:
         self.emb_log_dir = emb_log_dir or EMB_LOG_DIR
         self.emb_conf = emb_conf or EMB_CONF
         self.now = now or time.time          # 測試可以換成假時鐘
-        self.probes: list = []               # [(key, label, fn)]，fn() -> (up, ms, note)
+        self.probes: list = []               # [(key, label, fn)]，fn() -> (up, ms, note) 或 (up, ms, note, version)
+        self.on_version_change = None        # 探到版本變了要做什麼（server.py 接成「在圓桌記一筆」）；fn(change_dict)
         self.slow_ms: dict = {}              # 節點 key -> 在線但回應超過幾毫秒算「慢」（沒列的節點不分慢）
         self.snapshot_fn = None              # () -> {"totals": {...}, "inbox": {...}}
         self.search_fn = None                # 每晚考題用的搜尋函式：search_fn(query, user_id, limit) -> list[dict]
@@ -602,11 +607,20 @@ class Collector:
         now = self.now()
         futures = [(key, label, self._pool.submit(fn)) for key, label, fn in self.probes]
         c = self.db()
+        changes = []
         for key, label, fut in futures:
+            version = None
             try:
-                up, ms, note = fut.result(timeout=8)
+                res = fut.result(timeout=8)
+                up, ms, note = res[:3]
+                if len(res) > 3 and up and res[3]:
+                    version = str(res[3]).strip()[:60]
             except Exception as e:
                 up, ms, note = False, None, type(e).__name__
+            if version:
+                ch = self._note_version(key, label, version, now)
+                if ch:
+                    changes.append(ch)
             c.execute("INSERT INTO node_1m (ts, node, up, ms) VALUES (?, ?, ?, ?)", (int(now // 60) * 60, key, 1 if up else 0, ms))
             prev = c.execute("SELECT up, since, ts FROM node_state WHERE node = ?", (key,)).fetchone()
             # 沿用既有 state 表，保留最後成功時間；失敗不能把它改成這次的 ts。
@@ -621,6 +635,28 @@ class Collector:
             c.execute("INSERT OR REPLACE INTO node_state (node, label, up, since, ms, ts, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
                       (key, label, 1 if up else 0, since, ms, now, note or ""))
         c.commit()
+        # 版本變了：交易提交後才通知（通知失敗只記 log，不影響探測）
+        for ch in changes:
+            _log(f"版本變了：{ch['label']} {ch['old']} → {ch['new']}")
+            if self.on_version_change:
+                try:
+                    self.on_version_change(ch)
+                except Exception as e:
+                    _log(f"版本變更登記失敗：{type(e).__name__}: {e}")
+
+    def _note_version(self, key, label, version, now):
+        """記下這個節點現在的版本；跟上次不同就回一筆變更（第一次看到只當基準，不算變更）。"""
+        prev = self._state("node_version:" + key)
+        if prev and prev.get("v") == version:
+            return None
+        self._set_state("node_version:" + key, {"v": version, "since": now})
+        if not prev:
+            return None
+        ch = {"key": key, "label": label, "old": prev.get("v"), "new": version, "ts": now}
+        log = (self._state("version_changes") or [])[-49:]
+        log.append(ch)
+        self._set_state("version_changes", log)
+        return ch
 
     # ---- 節點每秒請求數（近 1 分鐘） ----
     def count_rps(self):
@@ -1028,6 +1064,7 @@ class Collector:
                 "eval": {"date": None, "hit1": None, "hit5": None, "p50_ms": None, "scored": None},  # 還沒考過就全是 null
             },
             "nodes": [],
+            "version_changes": [],  # 近 7 天探針看到的換版：[{key, label, old, new, ts}]
             "series": {
                 "t": t,
                 "writes": {"add": nulls(), "update": nulls(), "delete": nulls()},
@@ -1154,6 +1191,18 @@ class Collector:
             req = (rr.get("n") or {}).get(key)
             return (round(req / win, 2), req) if req is not None else (None, None)
 
+        versions = {}
+        for k, v in c.execute("SELECT k, v FROM state WHERE k LIKE 'node_version:%'").fetchall():
+            try:
+                versions[k.split(":", 1)[1]] = json.loads(v) or {}
+            except ValueError:
+                pass
+        vc = c.execute("SELECT v FROM state WHERE k = 'version_changes'").fetchone()
+        try:
+            vc = json.loads(vc[0]) if vc else []
+        except ValueError:
+            vc = []
+        out["version_changes"] = [{**x, "ts": _utc(x["ts"])} for x in vc if isinstance(x, dict) and x.get("ts") and now - x["ts"] <= 7 * 86400]
         for key, label, up, since, ms, ts, note in c.execute("SELECT node, label, up, since, ms, ts, note FROM node_state ORDER BY rowid").fetchall():
             last_seen = self._node_last_seen(c, key, up, ts)
             state = "unknown" if ts is None or now - ts > 3 * PROBE_INTERVAL or up is None else ("up" if up else "down")
@@ -1164,6 +1213,9 @@ class Collector:
             out["nodes"].append({"key": key, "label": label, "up": bool(up), "ms": ms, "since": _utc(since) if since else None,
                                  "state": state, "last_seen": _utc(last_seen) if last_seen is not None else None,
                                  "slow_ms": slow, "rps": r, "req_1m": req})
+            ver = versions.get(key)
+            if ver:  # 有版本探針的節點才多這兩欄
+                out["nodes"][-1].update(version=ver.get("v"), version_since=_utc(ver["since"]) if ver.get("since") else None)
         known = {node["key"] for node in out["nodes"]}
         for key, label, _ in self.probes:
             if key not in known:
@@ -1264,8 +1316,20 @@ def _merge(blobs: list) -> dict:
 
 # ───────────────────────── 節點探測函式 ─────────────────────────
 
-def probe_http(url: str, timeout: float = 3.0, ok_status=None, headers=None):
-    """GET 一個網址；回 (up, ms, note)。ok_status 不給就只要有回應（<500）都算活著。"""
+def pick_version(data, field: str):
+    """從回應 JSON 照「a.b」一層層往下拿版本字串；拿不到回 None。"""
+    for part in (field or "").split("."):
+        if not isinstance(data, dict) or part not in data:
+            return None
+        data = data[part]
+    if isinstance(data, (str, int, float)) and not isinstance(data, bool) and str(data).strip():
+        return str(data).strip()[:60]
+    return None
+
+
+def probe_http(url: str, timeout: float = 3.0, ok_status=None, headers=None, version_field: str = ""):
+    """GET 一個網址；回 (up, ms, note)。ok_status 不給就只要有回應（<500）都算活著。
+    給 version_field 時多回第四個值：回應 JSON 裡那個欄位（版本號），讀不到是 None。"""
     def fn():
         if httpx is None:
             return False, None, "沒有 httpx"
@@ -1273,8 +1337,32 @@ def probe_http(url: str, timeout: float = 3.0, ok_status=None, headers=None):
         r = httpx.get(url, timeout=timeout, headers=headers or {})
         ms = round((time.perf_counter() - t0) * 1000, 1)
         up = (r.status_code == ok_status) if ok_status else r.status_code < 500
-        return up, ms, f"HTTP {r.status_code}"
+        if not version_field:
+            return up, ms, f"HTTP {r.status_code}"
+        try:
+            ver = pick_version(r.json(), version_field)
+        except Exception:
+            ver = None
+        return up, ms, f"HTTP {r.status_code}", ver
     return fn
+
+
+def parse_extra_probes(text: str) -> list:
+    """MONITOR_PROBES →[(代號, 名稱, 網址, 版本欄位)]；格式錯的那一行只印 log 跳過。"""
+    out, seen = [], set()
+    for line in re.split(r"[;\n]", text or ""):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        key, label, url = (parts + ["", "", ""])[:3]
+        field = parts[3] if len(parts) > 3 else ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,39}", key or "") or not url.startswith(("http://", "https://")) or key in seen:
+            _log(f"MONITOR_PROBES 這行看不懂，跳過：{line[:80]}")
+            continue
+        seen.add(key)
+        out.append((key, label or key, url, field))
+    return out
 
 
 def probe_embedding(url: str, model: str, timeout: float = 8.0):
@@ -1323,7 +1411,8 @@ def emb_probe_keys(servers: list) -> list:
     return out
 
 
-def default_probes(collector: "Collector", emb_url: str = "", emb_model: str = "", mem0_url: str = "", pg_dsn: str = "") -> list:
+def default_probes(collector: "Collector", emb_url: str = "", emb_model: str = "", mem0_url: str = "", pg_dsn: str = "",
+                   self_version: str = "") -> list:
     """照環境組出探測清單：EMB 閘道、emb.conf 裡每個上游、mem0-api、資料庫、自己。"""
     probes = []
     if emb_url:
@@ -1353,7 +1442,18 @@ def default_probes(collector: "Collector", emb_url: str = "", emb_model: str = "
         laya_slow = 500.0
     if laya_slow > 0 and any(p[0] == "laya" for p in probes):
         collector.slow_ms["laya"] = laya_slow
-    probes.append(("mem0-mcp", "圓桌 MCP", probe_http(SELF_URL + "/health", ok_status=200)))
+    self_fn = probe_http(SELF_URL + "/health", ok_status=200)
+    if self_version:  # 自己的版本不從 /health 拿（不帶權杖看不到），直接用程式裡的發行號
+        base_fn = self_fn
+        self_fn = lambda: (*base_fn()[:3], self_version)
+    probes.append(("mem0-mcp", "圓桌 MCP", self_fn))
+    # 版本探針：使用者在 MONITOR_PROBES 列的其他服務（Gitea、轉送站……），HTTP 200 算活著，順便讀版本
+    known = {p[0] for p in probes}
+    for key, label, url, field in parse_extra_probes(os.environ.get("MONITOR_PROBES", "")):
+        if key in known:
+            _log(f"MONITOR_PROBES 的代號 {key} 跟內建節點撞名，跳過")
+            continue
+        probes.append((key, label, probe_http(url, timeout=3.0, ok_status=200, version_field=field)))
     return probes
 
 
@@ -1363,13 +1463,14 @@ COLLECTOR = Collector()
 
 
 def start(search_fn=None, snapshot_fn=None, emb_url: str = "", emb_model: str = "", mem0_url: str = "", pg_dsn: str = "",
-          eval_setup_fn=None):
+          eval_setup_fn=None, self_version: str = "", on_version_change=None):
     """啟動背景執行緒（server.py 的 __main__ 呼叫）。任何錯都只記 log、回 None。"""
     try:
         COLLECTOR.search_fn = search_fn
         COLLECTOR.eval_setup_fn = eval_setup_fn
         COLLECTOR.snapshot_fn = snapshot_fn
-        COLLECTOR.probes = default_probes(COLLECTOR, emb_url, emb_model, mem0_url, pg_dsn)
+        COLLECTOR.on_version_change = on_version_change
+        COLLECTOR.probes = default_probes(COLLECTOR, emb_url, emb_model, mem0_url, pg_dsn, self_version)
         return COLLECTOR.start()
     except Exception as e:
         _log(f"啟動失敗，監控停用：{type(e).__name__}: {e}")
@@ -1407,7 +1508,8 @@ def _hm(iso) -> str:
 
 
 def alerts(data: dict, breaker: dict = None, now: float = None) -> list:
-    """從 series() 的結果（加上重排序保險絲狀態）整理成白話警報：[{key, level: crit|warn, text}]，嚴重的排前面。"""
+    """從 series() 的結果（加上重排序保險絲狀態）整理成白話警報：[{key, level: crit|warn|info, text}]，嚴重的排前面。
+    info 只是告知（例如近 24 小時有服務換版），不算出事。"""
     now = time.time() if now is None else now
     sm = (data or {}).get("summary") or {}
     out = []
@@ -1431,6 +1533,14 @@ def alerts(data: dict, breaker: dict = None, now: float = None) -> list:
     if breaker and breaker.get("state") == "open":
         add("rerank_open", "warn", f"重排序保險絲跳脫中（{breaker.get('last_code') or '失敗'}）：搜尋先不重排，"
                                    f"約 {breaker.get('reopen_in_s') or 0} 秒後再試")
+    for ch in (data or {}).get("version_changes") or []:  # 近 24 小時換過版：只是告知，不算出事
+        try:
+            age = now - dt.datetime.fromisoformat(str(ch["ts"]).replace("Z", "+00:00")).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if age <= 86400:
+            add(f"version:{ch.get('key')}:{ch.get('new')}", "info",
+                f"{ch.get('label') or ch.get('key')} 換版：{ch.get('old')} → {ch.get('new')}（{_hm(ch['ts'])}）")
     e = sm.get("errors_24h") or {}
     if (e.get("tool") or 0) >= _envf("MONITOR_ALERT_TOOL_ERR", 20):
         add("tool_err", "warn", f"24 小時工具出錯 {e.get('tool')} 次")
@@ -1450,7 +1560,7 @@ def alerts(data: dict, breaker: dict = None, now: float = None) -> list:
             age = 0
         if age > _envf("MONITOR_ALERT_EVAL_DAYS", 2):
             add("eval_stale", "warn", f"每晚考題 {age} 天沒考完（最後一次 {ev['date']}）")
-    out.sort(key=lambda a: a["level"] != "crit")
+    out.sort(key=lambda a: {"crit": 0, "warn": 1}.get(a["level"], 2))
     return out
 
 
@@ -1458,7 +1568,7 @@ def ha_state(data: dict, breaker: dict = None, now: float = None) -> dict:
     """給 Home Assistant 的扁平數字（RESTful 感測器一個欄位一顆）；alert_text 截在 250 字內（HA 狀態上限 255）。"""
     sm = (data or {}).get("summary") or {}
     nodes = (data or {}).get("nodes") or []
-    al = alerts(data, breaker, now)
+    al = [a for a in alerts(data, breaker, now) if a["level"] != "info"]  # 換版告知不算警報
     pick = lambda d, k: (d or {}).get(k)
     text = "；".join(a["text"] for a in al) or "正常"
     return {
