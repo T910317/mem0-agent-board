@@ -310,7 +310,13 @@ class Target:
                 count_routes(nobom(self.read_file(name)))
                 return
             except (ValueError, Unreadable):
-                self.retire_daily()
+                try:
+                    self.retire_daily()
+                except ConnectionError:
+                    raise
+                except RuntimeError as e:  # 挪不動（例如別的帳號的檔）：不建基準，回去走原本的筆數檢查
+                    log(f"今天的每日備份讀不懂又挪不動，這輪不用它當基準：{e}")
+                    return
         for b in self.backups()[:30]:
             if self.count_of(b) is not None:
                 r = self.sh(f"umask 077; set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")
@@ -331,6 +337,8 @@ class Target:
             return
         new = self.name("bak-preforce", self._stamp())
         r = self.sh(self._new(new) + f"mv -- {shlex.quote(d)} {shlex.quote(new)}")
+        if r.returncode == 255:
+            raise ConnectionError(f"連不上遠端：{self._err(r)}")
         if r.returncode != 0:
             raise RuntimeError(f"今天的每日備份改名失敗，下一輪可能還會擋下：{self._err(r)}")
 
@@ -394,7 +402,8 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         return 2
     odd = [k for k, v in json.loads(local.decode("utf-8")).items()
            if not k.startswith("_") and isinstance(v, dict) and v.get("label")
-           and (not isinstance(v["label"], str) or not isinstance(v.get("projects", []), list))]
+           and (not isinstance(v["label"], str) or not isinstance(v.get("projects") or [], list)
+                or any(not isinstance(p, str) for p in (v.get("projects") or [] if isinstance(v.get("projects"), list) else [])))]
     if odd:
         log(f"注意：這幾串的 label／projects 型別不對（轉送站會自己整理，但圓桌伺服器可能讀錯），請修本機那份：{', '.join(odd[:10])}")
     try:
