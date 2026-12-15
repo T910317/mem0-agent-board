@@ -674,3 +674,16 @@ def test_supergrok_goldfish_round1(tmp_path, monkeypatch, capsys):
     assert u["period"] != "weekly" and u["minutes"] == 30 * 24 * 60
     with pytest.raises(ValueError):
         g.parse_billing({"config": []})
+
+
+def test_supergrok_codex_review(db):
+    """Codex 審查 PR 65：壞掉的 onDemandUsed 不當 0%；從 API 換成訂閱，舊預付餘額要清掉。"""
+    g = collect_grok_usage
+    for bad in ({"val": "NaN"}, {"amount": 50}):
+        with pytest.raises(ValueError):
+            g.parse_billing({"config": {"onDemandCap": {"val": 200}, "onDemandUsed": bad}})
+    now = time.time()
+    usage.put(g.report(42.0), "pc", now=now)
+    usage.put(g.report_supergrok({"used": 10.0, "resets_at": None, "minutes": 10080, "period": "weekly"}), "pc", now=now + 60)
+    p = next(x for x in usage.overview(now + 120)["providers"] if x["id"] == "grok")
+    assert "credits_balance" not in p and p["windows"]

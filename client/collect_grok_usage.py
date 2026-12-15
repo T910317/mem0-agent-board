@@ -148,7 +148,9 @@ def parse_billing(data) -> dict:
     if used is None:
         cap, spent = _val(cfg.get("onDemandCap")), _val(cfg.get("onDemandUsed"))
         if cap and cap > 0:
-            used = (spent or 0.0) / cap * 100  # proto3 的 JSON 會省略 0，有上限沒用量＝用了 0
+            if spent is None and cfg.get("onDemandUsed") is not None:
+                raise ValueError("onDemandUsed 看不懂（先不送）")  # 有給但壞掉≠0（Codex 審查）
+            used = (spent or 0.0) / cap * 100  # proto3 的 JSON 會省略 0，完全沒給＝用了 0
     per = cfg.get("currentPeriod") if isinstance(cfg.get("currentPeriod"), dict) else {}
     if used is None:
         raise ValueError("回應裡沒有「用了幾 %」（本週可能還沒用過、或 xAI 改了格式；先不送）")
@@ -179,6 +181,8 @@ def report_supergrok(u: dict) -> dict:
     label = "每週" if u["period"] == "weekly" else "本期"
     return {"source": "grok-collector", "providers": [{
         "id": "grok", "name": "Grok", "plan": os.environ.get("GROK_PLAN", "SuperGrok 訂閱"), "billing": "訂閱",
+        # 明確清掉以前 API 模式留下的預付餘額，免得訂閱卡片一直掛著舊的錢（Codex 審查）
+        "credits": {"balance": None},
         "windows": [{"key": "7d" if u["period"] == "weekly" else "period", "label": label, "used": u["used"],
                      "resets_at": u["resets_at"], "minutes": u["minutes"]}]}]}
 
