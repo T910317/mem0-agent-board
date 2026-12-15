@@ -5,7 +5,9 @@
 
 給排程每 10 分鐘叫一次 `python routes_sync.py`：
   - 兩邊內容一樣：只把遠端檔案的時間碰一下（touch），讓轉送站的 ROUTES_STALE_HOURS 警報＝「同步停了」。
-  - 不一樣：先檢查本機這份是合法的路由表、筆數沒有突然少一大截，才推上去；推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份）。
+  - 不一樣：先檢查本機這份是合法的路由表、筆數沒有突然少一大截（跟遠端、跟今天第一份備份比），才推上去；
+    推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份），每天第一次改動另留 .bak-daily-日期（留 14 天）。
+  - 只能有一台開串機在推：兩台都裝會互相蓋掉，過期警報也不會響。
   - 本機這份壞掉（結束碼 2）或筆數少太多（結束碼 3）：不推、不碰時間。連續擋下就等於同步停了，轉送站的過期警報會響。
   - 開頭有 BOM（Windows 記事本存的）：拿掉再推，轉送站才讀得進來。
 寫入先傳到暫存檔、核對大小，才「原地覆寫」正式檔（同一個 inode，docker 單檔掛載也看得到新內容）；寫完讀回來比對指紋。
@@ -19,7 +21,8 @@
   python routes_sync.py                 同步一次（給排程用）
   python routes_sync.py --dry-run       只比對、說會做什麼，不寫
   python routes_sync.py --restore       把遠端換回最近一份 .bak-sync（先停排程，不然下一輪又推回本機這份）
-  python routes_sync.py --restore --pick 3   換回倒數第 3 份；--list 列出遠端有哪些備份
+  python routes_sync.py --restore --pick 3   換回倒數第 3 份 .bak-sync；--list 列出遠端所有備份
+  python routes_sync.py --restore --from <完整路徑>   換回指定的一份（.bak-daily、.pre-restore 也行）；加 --dry-run 只預覽
   python routes_sync.py --force         筆數少太多也照推（確定是故意刪的才用）
 
 環境變數（也可用參數）
@@ -47,6 +50,8 @@ import time
 from pathlib import Path
 
 VERSION = "0.1.0"
+KINDS = ("bak-sync", "bak-daily", "pre-restore")
+DAILY_KEEP = 14
 BOM = b"\xef\xbb\xbf"
 BEGIN, END = b"\n@@RTSYNC-BEGIN@@\n", b"\n@@RTSYNC-END@@\n"  # 遠端登入時 .bashrc／motd 印的字不會混進檔案內容
 SSH_TIMEOUT = 60
@@ -59,12 +64,17 @@ def log(msg: str) -> None:
 def count_routes(raw: bytes) -> int:
     """跟轉送站 load_routes 同一套算法：底線開頭的鍵跳過，值要是有 label 的物件。不是合法路由表就丟 ValueError。"""
     try:
-        data = json.loads(raw.decode("utf-8"))  # 跟轉送站一樣用嚴格 utf-8；BOM 由 sync() 先拿掉
+        data = json.loads(raw.decode("utf-8"))  # 呼叫的人先用 nobom() 拿掉 BOM（轉送站讀檔也接受 BOM）
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ValueError(f"不是合法的 JSON：{e}") from None
     if not isinstance(data, dict):
         raise ValueError("最外層不是物件 {...}")
     return sum(1 for k, v in data.items() if not k.startswith("_") and isinstance(v, dict) and v.get("label"))
+
+
+def nobom(raw: bytes) -> bytes:
+    """拿掉開頭的 BOM（Windows 記事本存的檔會有）。不用 removeprefix，Python 3.8 也能跑。"""
+    return raw[len(BOM):] if raw.startswith(BOM) else raw
 
 
 def md5(raw: bytes) -> str:
@@ -126,7 +136,9 @@ class Target:
 
     @staticmethod
     def _stamp() -> str:
-        return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)
+        now = time.time()
+        ms = int(now * 1000) % 1000  # 到毫秒，同一秒內的兩份也照時間排；亂數放最後只為了不撞名
+        return time.strftime("%Y%m%dT%H%M%S", time.gmtime(now)) + f"{ms:03d}Z-" + secrets.token_hex(3)
 
     def write(self, raw: bytes, keep: int, kind: str = "bak-sync") -> None:
         """先傳到暫存檔、核對大小，再把正式檔另存 .<kind>-時間、原地覆寫。"""
@@ -134,12 +146,15 @@ class Target:
         stamp = self._stamp()
         bak = shlex.quote(f"{self.path}.{kind}-{stamp}")
         tmp = shlex.quote(f"{self.path}.tmp-sync-{stamp}")
+        # 每天（UTC）第一次改動前另留一份 .bak-daily-日期，留 DAILY_KEEP 天：好的那份不會被頻繁改動輪替掉，筆數檢查也拿它當當天的基準
+        daily = shlex.quote(f"{self.path}.bak-daily-{time.strftime('%Y%m%d', time.gmtime())}")
         script = (
             "set -e; umask 077; "
             f"if [ -e {p} ] && [ ! -f {p} ]; then exit 13; fi; "
             f"cat > {tmp}; "
             # 傳到一半斷線時 cat 也會正常結束：大小不對就丟掉暫存檔，正式檔不動
             f'n=$(wc -c < {tmp} | tr -d " "); if [ "$n" != {len(raw)} ]; then rm -f -- {tmp}; exit 12; fi; '
+            f"if [ -f {p} ] && [ ! -e {daily} ]; then cp -p -- {p} {daily}; fi; "
             f"if [ -f {p} ]; then cp -p -- {p} {bak}; cat -- {tmp} > {p}; rm -f -- {tmp}; "
             f"else chmod 644 -- {tmp}; mv -- {tmp} {p}; fi; "
             + self._prune_script(keep)
@@ -156,21 +171,31 @@ class Target:
         """只留最近 keep 份 .bak-sync 與 .pre-restore（檔名開頭是 UTC 時間，字典序＝時間序），順便清掉留下來的舊暫存檔。"""
         p = shlex.quote(self.path)
         out = ""
-        for kind in ("bak-sync", "pre-restore"):
-            out += (f"ls -1 -- {p}.{kind}-* 2>/dev/null | sort -r | tail -n +{int(keep) + 1} | "
+        for kind, n in (("bak-sync", keep), ("pre-restore", keep), ("bak-daily", DAILY_KEEP)):
+            out += (f"ls -1 -- {p}.{kind}-* 2>/dev/null | sort -r | tail -n +{int(n) + 1} | "
                     "while IFS= read -r f; do rm -f -- \"$f\"; done; ")
         out += f"find {shlex.quote(posixpath.dirname(self.path) or '.')} -maxdepth 1 -name {shlex.quote(posixpath.basename(self.path) + '.tmp-sync-*')} -mmin +60 -exec rm -f {{}} + 2>/dev/null || true"
         return out
 
-    def backups(self) -> list[str]:
-        """遠端的 .bak-sync，新的在前。"""
+    def backups(self, kind: str = "bak-sync") -> list[str]:
+        """遠端某一種備份（bak-sync／bak-daily／pre-restore），新的在前。"""
         p = shlex.quote(self.path)
-        r = self.sh(f"printf '\\n@@RTSYNC-BEGIN@@\\n'; ls -1 -- {p}.bak-sync-* 2>/dev/null | sort -r; "
+        r = self.sh(f"printf '\\n@@RTSYNC-BEGIN@@\\n'; ls -1 -- {p}.{kind}-* 2>/dev/null | sort -r; "
                     "printf '\\n@@RTSYNC-END@@\\n'")
         if r.returncode != 0:
             raise RuntimeError(f"列備份失敗：{r.stderr.decode(errors='replace').strip()[:300]}")
-        pre = self.path + ".bak-sync-"
+        pre = f"{self.path}.{kind}-"
         return [ln for ln in self._between(r.stdout).decode(errors="replace").splitlines() if ln.startswith(pre)]
+
+    def daily_count(self) -> int | None:
+        """今天（UTC）的 .bak-daily 有幾串；沒有或讀不懂回 None。"""
+        name = f"{self.path}.bak-daily-{time.strftime('%Y%m%d', time.gmtime())}"
+        if name not in self.backups("bak-daily"):
+            return None
+        try:
+            return count_routes(nobom(self.read_file(name)))
+        except (ValueError, RuntimeError):
+            return None
 
     def read_file(self, path: str) -> bytes:
         r = self.sh(self._cat(shlex.quote(path)))
@@ -182,24 +207,33 @@ class Target:
         """最新一份讀得懂的 .bak-sync 有幾串；一份都沒有就回 None。"""
         for b in self.backups()[:limit]:
             try:
-                return count_routes(self.read_file(b).removeprefix(BOM))
+                return count_routes(nobom(self.read_file(b)))
             except (ValueError, RuntimeError):
                 continue
         return None
 
-    def restore(self, pick: int = 1, keep: int = 20) -> str:
-        """換回倒數第 pick 份備份：先在本機驗證那份是合法路由表，再把目前那份另存 .pre-restore，原地覆寫。"""
-        baks = self.backups()
-        if not baks:
-            raise RuntimeError("遠端沒有 .bak-sync 備份可以換回")
-        if not 1 <= pick <= len(baks):
-            raise RuntimeError(f"只有 {len(baks)} 份備份，--pick 要在 1 到 {len(baks)} 之間")
-        b = baks[pick - 1]
-        raw = self.read_file(b)
+    def restore(self, pick: int = 1, keep: int = 20, name: str = "", dry_run: bool = False) -> str:
+        """換回倒數第 pick 份 .bak-sync，或指定檔名（任何一種備份，--list 列得到的）。
+        先在本機驗證那份是合法路由表，再走跟推送一樣的暫存檔核對、把目前那份另存 .pre-restore、原地覆寫、讀回比對。"""
+        if name:
+            every = [b for k in KINDS for b in self.backups(k)]
+            if name not in every:
+                raise RuntimeError(f"遠端沒有 {name}（用 --list 看有哪些，要寫完整路徑）")
+            b = name
+        else:
+            baks = self.backups()
+            if not baks:
+                raise RuntimeError("遠端沒有 .bak-sync 備份可以換回（--list 看看有沒有 .bak-daily 或 .pre-restore，用 --from 指定）")
+            if not 1 <= pick <= len(baks):
+                raise RuntimeError(f"只有 {len(baks)} 份 .bak-sync，--pick 要在 1 到 {len(baks)} 之間")
+            b = baks[pick - 1]
+        raw = nobom(self.read_file(b))
         try:
-            n = count_routes(raw.removeprefix(BOM))
+            n = count_routes(raw)
         except ValueError as e:
             raise RuntimeError(f"{b} 不是合法路由表，不換：{e}") from None
+        if dry_run:
+            return f"{b}（{n} 串）——只是預覽，沒有換"
         self.write(raw, keep, kind="pre-restore")
         back = self.read()
         if back is None or md5(back) != md5(raw):
@@ -214,7 +248,7 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except OSError as e:
         log(f"讀不到本機路由表 {src}：{e}")
         return 2
-    local = local.removeprefix(BOM)  # 轉送站用嚴格 utf-8 讀，有 BOM 會整份讀不進來
+    local = nobom(local)  # 推上去的一律不帶 BOM
     try:
         n_local = count_routes(local)
     except ValueError as e:
@@ -225,6 +259,8 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
         log(f"連不到遠端：{e}")
         return 4
+    if remote is not None:
+        remote = nobom(remote)  # 轉送站接受 BOM，帶 BOM 的遠端檔不是壞檔
     if remote is not None and md5(remote) == md5(local):
         if dry_run:
             log(f"一樣（{n_local} 串，md5 {md5(local)[:8]}），只會碰一下時間")
@@ -236,24 +272,28 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
             return 4
         log(f"一樣（{n_local} 串，md5 {md5(local)[:8]}），已碰時間")
         return 0
-    n_remote = 0
+    n_remote = None
     if remote is not None:
         try:
             n_remote = count_routes(remote)
         except ValueError:
-            # 遠端那份壞了：蓋過去就是在修它，但筆數檢查改跟最新一份讀得懂的備份比，不能就此放行
-            try:
-                n_remote = target.last_good_count() or 0
-            except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
-                log(f"遠端那份壞了、也讀不到備份：{e}")
-                return 4
-    if min_ratio > 0 and n_remote > 0 and n_local < n_remote * min_ratio and not force:
-        log(f"擋下：本機 {n_local} 串比遠端 {n_remote} 串少太多（低於 {min_ratio:.0%}），"
+            n_remote = None
+    # 筆數基準：遠端那份；它不見、壞了或是空的，改用最新一份讀得懂的 .bak-sync；
+    # 再跟今天的 .bak-daily 取大的，一天內每輪少一點、累積少超過兩成也會擋下
+    try:
+        base = n_remote if n_remote else (target.last_good_count() or 0)
+        base = max(base, target.daily_count() or 0)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+        log(f"讀不到遠端備份，無法做筆數檢查：{e}")
+        return 4
+    if min_ratio > 0 and base > 0 and n_local < base * min_ratio and not force:
+        log(f"擋下：本機 {n_local} 串比基準 {base} 串（遠端／今天第一份備份取大的）少太多（低於 {min_ratio:.0%}），"
             "可能是本機檔被誤刪。確定是故意的請加 --force。")
         return 3
-    what = f"遠端 {n_remote if remote is not None else '沒有檔案'} 串 → 本機 {n_local} 串（md5 {md5(local)[:8]}）"
+    shown = "沒有檔案" if remote is None else (f"{n_remote} 串" if n_remote is not None else "壞檔")
+    what = f"遠端 {shown} → 本機 {n_local} 串（md5 {md5(local)[:8]}）"
     if dry_run:
-        log(f"會推：{what}")
+        log(f"會推：{what}；本機檔最後修改 {time.strftime('%Y-%m-%d %H:%M', time.localtime(src.stat().st_mtime))}")
         return 0
     try:
         target.write(local, keep)
@@ -285,12 +325,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--restore", action="store_true")
-    ap.add_argument("--pick", type=int, default=1, help="--restore 換回倒數第幾份，預設 1")
+    ap.add_argument("--pick", type=int, default=0, help="--restore 換回倒數第幾份 .bak-sync，預設 1")
+    ap.add_argument("--from", dest="from_name", default="", help="--restore 換回這一份（--list 列出的完整路徑）")
     ap.add_argument("--list", action="store_true", help="列出遠端的備份")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args(argv)
     if not a.dest or (not a.src and not (a.restore or a.list)):
         log("要設 RT_ROUTES_SRC 與 RT_ROUTES_DEST（或 --src、--dest）")
+        return 2
+    if (a.pick or a.from_name) and not a.restore:
+        log("--pick、--from 只能跟 --restore 一起用（單獨用會變成一般推送）")
+        return 2
+    if a.pick and a.from_name:
+        log("--pick 和 --from 擇一")
         return 2
     if a.keep < 1 or not (0 <= a.min_ratio <= 1):
         log("--keep 至少 1；--min-ratio 要在 0 到 1 之間")
@@ -302,18 +349,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if a.list:
         try:
-            for i, b in enumerate(target.backups(), 1):
-                print(i, b)
+            for k in KINDS:
+                for i, b in enumerate(target.backups(k), 1):
+                    print(k, i, b)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             log(str(e))
             return 4
         return 0
     if a.restore:
         try:
-            b = target.restore(a.pick, a.keep)
+            b = target.restore(a.pick or 1, a.keep, a.from_name, a.dry_run)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
             log(str(e))
             return 4
+        if a.dry_run:
+            log(f"會換回 {b}")
+            return 0
         log(f"已換回 {b}（換之前那份另存 .pre-restore-時間）。記得先停排程，或先修好本機那份。")
         return 0
     return sync(Path(a.src), target, a.keep, a.min_ratio, a.force, a.dry_run)

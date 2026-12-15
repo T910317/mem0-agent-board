@@ -175,7 +175,7 @@ def test_truncated_upload_leaves_file_alone(env, monkeypatch):
 def test_unique_tmp_names():
     import re
     a, b = S.Target._stamp(), S.Target._stamp()
-    assert a != b and re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{6}", a)
+    assert a != b and re.fullmatch(r"\d{8}T\d{9}Z-[0-9a-f]{6}", a)
 
 
 def fake_ssh(tmp_path, monkeypatch, banner=""):
@@ -281,3 +281,59 @@ def test_target_parsing():
     with pytest.raises(ValueError):
         S.Target("host:relative/path")
     assert S.main(["--dest", "/x"]) == 2
+
+
+def test_remote_bom_is_not_broken(env):
+    src, dest = env
+    dest.write_bytes(S.BOM + routes(100))
+    src.write_bytes(routes(3))
+    assert S.sync(src, S.Target(str(dest))) == 3
+    assert dest.read_bytes() == S.BOM + routes(100)
+    src.write_bytes(routes(100))
+    assert S.sync(src, S.Target(str(dest))) == 0 and baks(dest) == []  # 去掉 BOM 後一樣，只碰時間
+
+
+def test_missing_or_empty_remote_guarded_by_backup(env):
+    src, dest = env
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-dddddd").write_bytes(routes(100))
+    src.write_bytes(routes(3))
+    assert S.sync(src, S.Target(str(dest))) == 3 and not dest.exists()
+    dest.write_bytes(b"{}")
+    assert S.sync(src, S.Target(str(dest))) == 3 and dest.read_bytes() == b"{}"
+
+
+def test_gradual_drift_blocked_by_daily(env):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    t = S.Target(str(dest))
+    for n, rc in ((85, 0), (75, 3), (81, 0)):  # 第二輪對遠端只少 12%，但比今天第一份（100）少 25%
+        src.write_bytes(routes(n))
+        assert S.sync(src, t) == rc, n
+    daily = list(dest.parent.glob("routes.json.bak-daily-*"))
+    assert len(daily) == 1 and daily[0].read_bytes() == routes(100)
+
+
+def test_restore_dry_run_from_and_pick_alone(env, capsys):
+    src, dest = env
+    dest.write_bytes(routes(5))
+    src.write_bytes(routes(6))
+    assert S.main(["--src", str(src), "--dest", str(dest)]) == 0
+    assert S.main(["--dest", str(dest), "--restore", "--dry-run"]) == 0
+    assert dest.read_bytes() == routes(6)
+    assert S.main(["--src", str(src), "--dest", str(dest), "--pick", "1"]) == 2
+    assert S.main(["--dest", str(dest), "--restore", "--pick", "1", "--from", "x"]) == 2
+    assert S.main(["--dest", str(dest), "--restore"]) == 0 and dest.read_bytes() == routes(5)
+    pre = str(next(dest.parent.glob("routes.json.pre-restore-*")))
+    capsys.readouterr()
+    assert S.main(["--dest", str(dest), "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "pre-restore" in out and "bak-daily" in out
+    assert S.main(["--dest", str(dest), "--restore", "--from", pre]) == 0 and dest.read_bytes() == routes(6)
+    assert S.main(["--dest", str(dest), "--restore", "--from", str(dest.parent / "nope")]) == 4
+
+
+def test_stamps_sort_by_time_within_one_second(monkeypatch):
+    seq = iter([1765800000.001, 1765800000.002, 1765800000.010])
+    monkeypatch.setattr(S.time, "time", lambda: next(seq))
+    a = [S.Target._stamp() for _ in range(3)]
+    assert sorted(a) == a

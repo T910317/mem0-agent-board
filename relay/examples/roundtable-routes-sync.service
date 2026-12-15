@@ -3,12 +3,13 @@
 #   mkdir -p ~/.config/systemd/user && cp roundtable-routes-sync.* ~/.config/systemd/user/
 #   設定寫進 ~/.config/roundtable-routes-sync.env（chmod 600），例如：
 #     RT_ROUTES_SRC=/home/你/路由表所在/session-routes.json
-#     RT_ROUTES_DEST=agent@轉送站那台:/opt/mem0-mcp/ui/session-routes.json
+#     RT_ROUTES_DEST=agent@轉送站那台:/你的圓桌目錄/data/ui/session-routes.json
 #     RT_ROUTES_SSH_KEY=/home/你/.ssh/routes_sync_ed25519
-#   先手動試：python3 routes_sync.py --dry-run（讀得到 env 的話）
+#   （DEST 要跟轉送站 ROUTES_FILE 掛載的是同一份；下面 WorkingDirectory 改成你的倉庫位置；只在一台開串機上裝）
+#   先手動試：set -a; . ~/.config/roundtable-routes-sync.env; set +a; python3 routes_sync.py --dry-run
 #   systemctl --user daemon-reload && systemctl --user enable --now roundtable-routes-sync.timer
 #   loginctl enable-linger $USER   # 沒登入也照跑
-# 撤回：systemctl --user disable --now roundtable-routes-sync.timer；遠端換回上一份：python3 routes_sync.py --restore
+# 撤回：systemctl --user disable --now roundtable-routes-sync.timer；遠端換回上一份：（同上先讀 env）python3 routes_sync.py --restore
 [Unit]
 Description=Push session-routes.json to the relay host
 
