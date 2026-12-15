@@ -38,7 +38,7 @@
   RT_ROUTES_MIN_RATIO  本機筆數少於基準的幾成就擋下，預設 0.8；0 = 不擋  --min-ratio
   RT_ROUTES_SRC_MAX_AGE_HOURS  本機檔超過幾小時沒改就不再碰遠端時間（讓過期警報響），預設 0 = 不查；範例設 72  --src-max-age-hours
 
-結束碼：0 成功（或沒變）、2 設定錯／本機檔壞、3 安全檢查擋下、4 遠端出錯（含遠端路徑是資料夾或符號連結）、5 本機檔太久沒改。
+結束碼：0 成功（或沒變）、2 設定錯／本機檔壞、3 安全檢查擋下、4 遠端出錯（含遠端路徑是資料夾、符號連結或不可寫）、5 本機檔太久沒改（不推也不碰時間）。
 """
 from __future__ import annotations
 
@@ -103,7 +103,8 @@ class Target:
     def __init__(self, dest: str, key: str = "", port: str = ""):
         self.ssh = None
         self.path = dest
-        if ":" in dest and not (len(dest) > 1 and dest[1] == ":" and dest[0].isalpha()):
+        drive = os.name == "nt" and len(dest) > 1 and dest[1] == ":" and dest[0].isalpha()  # Windows 的 C:\ 不是主機
+        if ":" in dest and not drive:
             host, path = dest.split(":", 1)
             if not host or not path.startswith("/"):
                 raise ValueError("RT_ROUTES_DEST 要寫成 user@host:/絕對路徑")
@@ -188,15 +189,21 @@ class Target:
         bak, tmp = self.name(kind, self._stamp()), self.name("tmp-sync", self._stamp())
         daily = self.name("bak-daily", today())
         qd, qb, qt = shlex.quote(daily), shlex.quote(bak), shlex.quote(tmp)
+        qdt = shlex.quote(self.name("tmp-sync", self._stamp()))
         script = (
             "set -e; umask 077; " + self._guard(p)
             + f"set -C; cat > {qt}; "  # noclobber：暫存檔名被人先放了東西（含連結）就失敗
             # 傳到一半斷線時 cat 也會正常結束：大小不對就丟掉暫存檔，正式檔不動
             + f'n=$(wc -c < {qt} | tr -d " "); if [ "$n" != {len(raw)} ]; then rm -f -- {qt}; exit 12; fi; '
             + self._guard(p)
-            # 每天（UTC）第一次改動前另留 .bak-daily-日期：好的那份不會被頻繁改動輪替掉，也是當天筆數檢查的基準；已有就略過
-            + f"if [ -f {p} ]; then (cat -- {p} > {qd}) 2>/dev/null || true; "
-            + f"if ! cat -- {p} > {qb}; then rm -f -- {qt}; exit 14; fi; "
+            # 正式檔本身不可寫：先停，不要每輪白白多一份備份把歷史輪替掉
+            + f"if [ -f {p} ] && [ ! -w {p} ]; then rm -f -- {qt}; exit 16; fi; "
+            # 每天（UTC）第一次改動前另留 .bak-daily-日期：好的那份不會被頻繁改動輪替掉，也是當天筆數檢查的基準。
+            # 先寫到暫存名，完整了才用 ln 掛上正式名（已有就失敗、不跟連結），寫不完整就丟掉
+            + f"if [ -f {p} ] && [ ! -e {qd} ] && [ ! -L {qd} ]; then "
+            + f"if cat -- {p} > {qdt} 2>/dev/null; then ln -- {qdt} {qd} 2>/dev/null || true; fi; rm -f -- {qdt}; fi; "
+            + f"if [ -f {p} ]; then if [ -e {qb} ] || [ -L {qb} ]; then rm -f -- {qt}; exit 14; fi; "
+            + f"if ! cat -- {p} > {qb}; then rm -f -- {qb} {qt}; exit 17; fi; "
             + self._guard(p) + f"set +C; cat -- {qt} > {p}; rm -f -- {qt}; "
             + f"else chmod 644 -- {qt}; mv -- {qt} {p}; fi"
         )
@@ -205,7 +212,11 @@ class Target:
             raise RuntimeError("傳到遠端的大小不對（可能中途斷線），沒有動正式檔")
         self._check13(r)
         if r.returncode == 14:
-            raise RuntimeError("遠端備份檔建不起來（名字已經存在或是連結），沒有動正式檔")
+            raise RuntimeError("遠端備份檔名已經存在或是連結，沒有動正式檔")
+        if r.returncode == 16:
+            raise RuntimeError(f"遠端 {self.path} 本身不可寫（要讓同步帳號能寫這個檔），沒有動正式檔")
+        if r.returncode == 17:
+            raise RuntimeError(f"遠端備份寫不進去（磁碟滿或資料夾沒寫入權？）：{self._err(r)}；沒有動正式檔")
         if r.returncode != 0:
             raise RuntimeError(f"寫遠端失敗（{r.returncode}）：{self._err(r)}")
         try:
@@ -342,11 +353,13 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         return 4
     if remote is not None:
         remote = nobom(remote)  # 轉送站接受 BOM，帶 BOM 的遠端檔不是壞檔
+    if max_age_hours and age_h > max_age_hours and not force:
+        # 不管內容一不一樣都停：一樣時不碰時間（讓過期警報響），不一樣時不推（舊機忘了拆、指錯檔時不會把舊表蓋上去）
+        log(f"本機路由表 {age_h:.1f} 小時沒改（超過 {max_age_hours:g}），可能指錯檔、舊機忘了拆或開串程式改寫到別處了；"
+            "不推、不碰時間（讓過期警報響）。確定要推請加 --force。")
+        return 5
     if remote is not None and md5(remote) == md5(local):
         msg = f"一樣（{n_local} 串，md5 {md5(local)[:8]}，本機檔 {age_h:.1f} 小時前改過）"
-        if max_age_hours and age_h > max_age_hours:
-            log(f"{msg}；超過 {max_age_hours:g} 小時沒改，可能指錯檔或開串程式改寫到別處了，不碰時間（讓過期警報響）")
-            return 5
         if dry_run:
             log(msg + "，只會碰一下時間")
             return 0
@@ -422,7 +435,7 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--restore", action="store_true")
-    ap.add_argument("--pick", type=int, default=0, help="--restore 換回倒數第幾份 .bak-sync，預設 1")
+    ap.add_argument("--pick", type=int, default=None, help="--restore 換回倒數第幾份 .bak-sync，預設 1")
     ap.add_argument("--from", dest="from_name", default="", help="--restore 換回這一份（--list 列出的完整路徑）")
     ap.add_argument("--list", action="store_true", help="列出遠端的備份")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -430,10 +443,13 @@ def main(argv: list | None = None) -> int:
     if not a.dest or (not a.src and not (a.restore or a.list)):
         log("要設 RT_ROUTES_SRC 與 RT_ROUTES_DEST（或 --src、--dest）")
         return 2
-    if (a.pick or a.from_name) and not a.restore:
+    if a.pick is not None and a.pick < 1:
+        log("--pick 要 1 以上")
+        return 2
+    if (a.pick is not None or a.from_name) and not a.restore:
         log("--pick、--from 只能跟 --restore 一起用（單獨用會變成一般推送）")
         return 2
-    if a.pick and a.from_name:
+    if a.pick is not None and a.from_name:
         log("--pick 和 --from 擇一")
         return 2
     if a.keep < 1 or not (0 <= a.min_ratio <= 1) or a.src_max_age_hours < 0:

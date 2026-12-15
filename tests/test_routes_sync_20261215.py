@@ -131,8 +131,8 @@ def test_keep_rotates_and_restore(env, monkeypatch):
     assert len(baks(dest)) == 3
     assert [b.read_bytes() for b in baks(dest)] == [routes(12), routes(13), routes(14)]
     t = S.Target(str(dest))
-    assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100008" in t.backups()[0]  # 每次寫入用兩個名字（備份、暫存檔）
-    assert "100006" in t.restore(pick=2, keep=3)
+    assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100012" in t.backups()[0]  # 每次寫入用三個名字（備份、暫存檔、每日備份暫存）
+    assert "100009" in t.restore(pick=2, keep=3)
     assert dest.read_bytes() == routes(13)
     pre = list(dest.parent.glob("routes.json.pre-restore-*"))
     assert len(pre) == 1 and pre[0].read_bytes() == routes(15)
@@ -276,7 +276,7 @@ def test_path_with_spaces_and_quotes(tmp_path):
 
 
 def test_target_parsing():
-    assert S.Target(r"C:\x\r.json").ssh is None
+    assert S.Target("h:/srv/r.json").ssh is not None  # Linux/macOS 上單字母是 ssh 別名
     assert S.Target("/mnt/nfs/r.json").ssh is None
     with pytest.raises(ValueError):
         S.Target("host:relative/path")
@@ -402,6 +402,9 @@ def test_src_max_age(env):
     os.utime(src, (old, old))
     assert S.sync(src, S.Target(str(dest)), max_age_hours=6) == 5
     assert S.sync(src, S.Target(str(dest)), max_age_hours=0) == 0
+    dest.write_bytes(routes(4))  # 內容不同（舊機忘了拆）：也不推
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6) == 5 and dest.read_bytes() == routes(4)
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6, force=True) == 0 and dest.read_bytes() == routes(3)
 
 
 def test_windows_command_line_round_trip():
@@ -476,7 +479,7 @@ def test_symlink_planted_during_upload(env, tmp_path, monkeypatch):
     dest.write_bytes(routes(5))
     src.write_bytes(routes(6))
     t = S.Target(str(dest))
-    names = iter(["20261215T100000000Z-111111", "20261215T100000000Z-222222"])
+    names = iter(["20261215T100000000Z-111111", "20261215T100000000Z-222222", "20261215T100000000Z-333333"])
     monkeypatch.setattr(S.Target, "_stamp", staticmethod(lambda: next(names)))
     (dest.parent / f"routes.json.bak-daily-{S.today()}").symlink_to(victim)
     real = t.sh
@@ -512,3 +515,29 @@ def test_relative_local_dest(env, monkeypatch):
         assert S.sync(src, t) == 0
     src.write_bytes(routes(75))
     assert S.sync(src, t) == 3  # 比今天第一份（100）少 25%
+
+
+def test_unwritable_remote_makes_no_backup(env):
+    if os.geteuid() == 0:
+        pytest.skip("root 不受檔案權限限制")
+    src, dest = env
+    dest.write_bytes(routes(5))
+    dest.chmod(0o444)
+    src.write_bytes(routes(6))
+    for _ in range(3):
+        assert S.sync(src, S.Target(str(dest))) == 4
+    assert baks(dest) == [] and dest.read_bytes() == routes(5)
+
+
+def test_pick_zero_rejected(env):
+    _, dest = env
+    dest.write_bytes(routes(1))
+    assert S.main(["--dest", str(dest), "--restore", "--pick", "0"]) == 2
+    assert S.main(["--src", "x", "--dest", str(dest), "--pick", "0"]) == 2
+
+
+def test_service_env_example_has_no_trailing_comments():
+    p = Path(__file__).resolve().parents[1] / "relay" / "examples" / "roundtable-routes-sync.service"
+    for ln in p.read_text(encoding="utf-8").splitlines():
+        if ln.startswith("#     RT_ROUTES_"):
+            assert "#" not in ln[len("#     "):], ln

@@ -229,8 +229,8 @@ Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入�
 - 遠端正式檔是符號連結或資料夾：停下（結束碼 4）。新建的備份檔用「已存在就失敗」的方式建立，不會跟著連結寫；覆寫正式檔前一刻再檢查一次。
   只認自己產生的備份檔名（時間在未來的也不認），別的檔、是連結的備份檔一律不列、不刪（不要手動放同樣開頭的檔）。
   檢查完到覆寫之間被換成連結的極小空檔擋不掉：轉送站那個資料夾請只給信得過的程式寫。
-- **只能有一台開串機在推**：兩台都裝會互相蓋掉，而且每輪都有寫入、過期警報永遠不響。`RT_ROUTES_SRC` 要指向開串程式實際在寫的那份（日誌會印它幾小時前改過）。範例都設了 `RT_ROUTES_SRC_MAX_AGE_HOURS=72`：本機檔三天沒改就不再碰遠端時間、結束碼 5，讓過期警報響（指錯檔、舊機忘了拆都抓得到；真的三天沒開新串也會響，調大即可）。
-- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把**只用來同步、沒設密碼**的鑰匙（排程裡沒有 ssh-agent），並在轉送站那台的 `authorized_keys` 那一行前面加 `from="開串機IP",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` 限制；遠端帳號要對路由表**所在資料夾**有寫入權（暫存檔與備份放同一個資料夾）。
+- **只能有一台開串機在推**：兩台都裝會互相蓋掉，而且每輪都有寫入、過期警報永遠不響。`RT_ROUTES_SRC` 要指向開串程式實際在寫的那份（日誌會印它幾小時前改過）。範例都設了 `RT_ROUTES_SRC_MAX_AGE_HOURS=72`：本機檔三天沒改就**不推也不碰時間**、結束碼 5，讓過期警報響（指錯檔、舊機忘了拆都不會把舊表蓋上去；真的三天沒開新串也會響，調大或 `--force` 推一次即可）。
+- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把**只用來同步、沒設密碼**的鑰匙（排程裡沒有 ssh-agent），並在轉送站那台的 `authorized_keys` 那一行前面加 `from="開串機IP",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` 限制；遠端帳號要對路由表**所在資料夾和路由表本身**都有寫入權（暫存檔與備份放同一個資料夾；正式檔不可寫會在建備份前就停下）。
   登入 shell 是什麼都行（指令一律包成 `sh -c`），登入時印歡迎字也不影響（讀檔有前後標記）。第一次用之前，用**跑排程的那個帳號**手動 ssh 一次接受主機金鑰
   （排程用 `BatchMode`，不會問；Windows 排程用別的帳號跑時 known_hosts 是另一份）。遠端路徑若被 docker 建成資料夾，會以結束碼 4 停下、不亂寫。
   目的地也可以是本機路徑（NFS 掛載，只支援 Linux／macOS 排程機）。
@@ -249,13 +249,13 @@ python3 relay/routes_sync.py --dry-run     # 先看會做什麼
 | `RT_ROUTES_SSH_KEY`、`RT_ROUTES_SSH_PORT` | ssh 私鑰、連接埠（不填用 ssh 預設） |
 | `RT_ROUTES_KEEP` | 遠端留幾份 `.bak-sync`，預設 20（`.pre-restore` 也一樣；`.bak-daily` 固定 14 天） |
 | `RT_ROUTES_MIN_RATIO` | 本機筆數低於基準的幾成就擋下，預設 0.8；0 = 不擋 |
-| `RT_ROUTES_SRC_MAX_AGE_HOURS` | 本機檔超過幾小時沒改就不碰遠端時間（結束碼 5），預設 0 = 不查 |
+| `RT_ROUTES_SRC_MAX_AGE_HOURS` | 本機檔超過幾小時沒改就不推、不碰遠端時間（結束碼 5），預設 0 = 不查，範例設 72 |
 
-結束碼：0 成功或沒變、2 設定錯／本機檔壞、3 筆數檢查擋下、4 遠端出錯（含遠端是資料夾或符號連結）、5 本機檔太久沒改。
+結束碼：0 成功或沒變、2 設定錯／本機檔壞、3 筆數檢查擋下、4 遠端出錯（含遠端是資料夾、符號連結或不可寫）、5 本機檔太久沒改。
 
 排程：Linux 用 [`examples/roundtable-routes-sync.service`](examples/roundtable-routes-sync.service)／[`.timer`](examples/roundtable-routes-sync.timer)，
 macOS 用 [`examples/com.roundtable.routes-sync.plist`](examples/com.roundtable.routes-sync.plist)（launchd，每 10 分鐘）。
-Windows 沒有自動測試涵蓋，裝好先手動跑 `--dry-run`、`--list` 確認。工作排程器：每 10 分鐘、動作跑一個小 .cmd：第一行 `chcp 65001 >nul`（路徑有中文時），
+Windows 沒有自動測試涵蓋，裝好先手動跑 `--dry-run`、`--list` 確認；要用 64 位元 Python（32 位元找不到系統內建的 ssh）。目的地主機別名不要只取一個字母（`h:/x` 在 Windows 會被當成磁碟代號）。工作排程器：每 10 分鐘、動作跑一個小 .cmd：第一行 `chcp 65001 >nul`（路徑有中文時），
 再 `cd /d <倉庫>\relay`（不寫的話工作目錄是 System32，會靜靜失敗），然後 `set RT_ROUTES_…=…`，最後 `python routes_sync.py >> routes-sync.log 2>&1`；.cmd 用 UTF-8 存；
 要「不論使用者是否登入」得存密碼，拿不到這權限就只在登入時跑（開串的電腦沒登入也不會開新串，影響不大）。
 
