@@ -173,8 +173,76 @@ def test_truncated_upload_leaves_file_alone(env, monkeypatch):
 
 
 def test_unique_tmp_names():
+    import re
     a, b = S.Target._stamp(), S.Target._stamp()
-    assert a != b and a.endswith("Z-" + a.split("Z-")[1])
+    assert a != b and re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{6}", a)
+
+
+def fake_ssh(tmp_path, monkeypatch, banner=""):
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    fake = bindir / "ssh"
+    # 真的 ssh 會把剩下的參數交給遠端登入 shell 解讀，這裡用 sh -c 模擬；banner 模擬 .bashrc／motd 往 stdout 印字
+    fake.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\n'
+                    f'echo "$1" >> {tmp_path}/hosts\nshift\n'
+                    + (f"printf '%s\\n' '{banner}'\n" if banner else "")
+                    + 'exec sh -c "$1"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_banner_on_remote_does_not_break_guard(env, tmp_path, monkeypatch):
+    src, dest = env
+    fake_ssh(tmp_path, monkeypatch, banner="Welcome {to} VM219")
+    dest.write_bytes(routes(100))
+    t = S.Target(f"agent@vm219:{dest}")
+    src.write_bytes(routes(100))
+    assert S.sync(src, t) == 0 and baks(dest) == []  # 一樣就只碰時間，不會每輪都推
+    src.write_bytes(routes(3))
+    assert S.sync(src, t) == 3 and dest.read_bytes() == routes(100)
+    src.write_bytes(routes(101))
+    assert S.sync(src, t) == 0 and dest.read_bytes() == routes(101)
+    assert len(t.backups()) == 1 and t.restore().endswith("（100 串）")
+    assert dest.read_bytes() == routes(100)
+
+
+def test_broken_remote_still_guarded_by_backup(env):
+    src, dest = env
+    dest.write_bytes(b"{half")
+    (dest.parent / "routes.json.bak-sync-20261215T100000Z-cccccc").write_bytes(routes(50))
+    src.write_bytes(routes(3))
+    assert S.sync(src, S.Target(str(dest))) == 3
+    assert dest.read_bytes() == b"{half"
+    src.write_bytes(routes(49))
+    assert S.sync(src, S.Target(str(dest))) == 0 and dest.read_bytes() == routes(49)
+
+
+def test_remote_path_is_directory(env):
+    src, dest = env
+    dest.mkdir()
+    src.write_bytes(routes(2))
+    for _ in range(2):
+        assert S.sync(src, S.Target(str(dest))) == 4
+    assert list(dest.iterdir()) == []
+    assert not list(dest.parent.glob("routes.json.tmp-sync*"))
+
+
+def test_cli_list_restore_and_bad_env(env, monkeypatch, capsys):
+    src, dest = env
+    dest.write_bytes(routes(5))
+    src.write_bytes(routes(6))
+    assert S.main(["--src", str(src), "--dest", str(dest)]) == 0
+    assert S.main(["--dest", str(dest), "--list"]) == 0
+    assert ".bak-sync-" in capsys.readouterr().out
+    assert S.main(["--dest", str(dest), "--restore", "--pick", "1", "--keep", "1"]) == 0
+    assert dest.read_bytes() == routes(5)
+    assert len(list(dest.parent.glob("routes.json.pre-restore-*"))) == 1
+    assert S.main(["--dest", str(dest), "--restore", "--keep", "1"]) == 0  # 再換一次：pre-restore 只留 1 份
+    assert len(list(dest.parent.glob("routes.json.pre-restore-*"))) == 1
+    monkeypatch.setenv("RT_ROUTES_KEEP", "abc")
+    with pytest.raises(SystemExit) as e:
+        S.main(["--src", str(src), "--dest", str(dest)])
+    assert e.value.code == 2
 
 
 def test_restore_without_backup(env):
@@ -186,15 +254,7 @@ def test_restore_without_backup(env):
 
 def test_ssh_mode_with_fake_ssh(env, tmp_path, monkeypatch):
     src, dest = env
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    fake = bindir / "ssh"
-    # 假 ssh：略過選項與主機，把最後一個參數交給 sh；記下主機確認參數有帶對
-    # 真的 ssh 會把剩下的參數交給遠端登入 shell 解讀，這裡用 sh -c 模擬
-    fake.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\n'
-                    f'echo "$1" >> {tmp_path}/hosts\nshift\nexec sh -c "$1"\n')
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    fake_ssh(tmp_path, monkeypatch)
     src.write_bytes(routes(3))
     t = S.Target(f"agent@vm219:{dest}", key="/k", port="2222")
     assert t.ssh[-2:] == ["--", "agent@vm219"] and "-i" in t.ssh and "-p" in t.ssh

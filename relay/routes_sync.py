@@ -11,7 +11,8 @@
 寫入先傳到暫存檔、核對大小，才「原地覆寫」正式檔（同一個 inode，docker 單檔掛載也看得到新內容）；寫完讀回來比對指紋。
 備份檔名用 UTC 時間，排程機換時區、夏令時間都不會排錯。
 
-只用標準函式庫，遠端用系統的 ssh（Windows 10 以上內建 OpenSSH）。遠端要是 Linux／macOS（有 sh、cat、cp、touch、ls、wc）。
+只用標準函式庫，遠端用系統的 ssh（Windows 10 以上內建 OpenSSH）。遠端要是 Linux／macOS（一般的 sh、cat、cp、mv、rm、touch、ls、wc、sort、tail、tr、find、chmod）。
+第一次用之前，請用跑排程的那個帳號手動 ssh 一次、接受主機金鑰（排程用 BatchMode，不會問）。
 目的地寫本機路徑（NFS 掛載）的模式只支援 Linux／macOS 排程機。
 
 用法
@@ -29,7 +30,7 @@
   RT_ROUTES_KEEP     遠端留幾份備份，預設 20（每 10 分鐘有變才多一份）                    --keep
   RT_ROUTES_MIN_RATIO  本機筆數少於遠端的幾成就擋下，預設 0.8；0 = 不擋  --min-ratio
 
-結束碼：0 成功（或沒變）、2 設定錯／本機檔壞、3 安全檢查擋下、4 遠端出錯。
+結束碼：0 成功（或沒變）、2 設定錯／本機檔壞、3 安全檢查擋下、4 遠端出錯（含遠端路徑是資料夾）。
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ from pathlib import Path
 
 VERSION = "0.1.0"
 BOM = b"\xef\xbb\xbf"
+BEGIN, END = b"\n@@RTSYNC-BEGIN@@\n", b"\n@@RTSYNC-END@@\n"  # 遠端登入時 .bashrc／motd 印的字不會混進檔案內容
 SSH_TIMEOUT = 60
 
 
@@ -93,14 +95,28 @@ class Target:
         return subprocess.run(cmd, input=data, capture_output=True, timeout=SSH_TIMEOUT)
 
     # 遠端腳本：路徑一律 shlex.quote；備份檔名只有我們給的時間戳
+    def _cat(self, qpath: str) -> str:
+        """印出檔案內容，前後夾標記。"""
+        return f"printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {qpath}; printf '\\n@@RTSYNC-END@@\\n'"
+
+    @staticmethod
+    def _between(out: bytes) -> bytes:
+        i, j = out.find(BEGIN), out.rfind(END)
+        if i < 0 or j < i:
+            raise RuntimeError("遠端輸出沒有完整的開始／結束標記（可能中途斷線）")
+        return out[i + len(BEGIN):j]
+
     def read(self) -> bytes | None:
         p = shlex.quote(self.path)
-        r = self.sh(f"if [ -f {p} ]; then cat -- {p}; else exit 10; fi")
+        r = self.sh(f"if [ -e {p} ] && [ ! -f {p} ]; then exit 13; fi; "
+                    f"if [ -f {p} ]; then {self._cat(p)}; else exit 10; fi")
         if r.returncode == 10:
             return None
+        if r.returncode == 13:
+            raise RuntimeError(f"遠端 {self.path} 存在但不是一般檔案（docker 單檔掛載的來源不存在時會建成資料夾），請先處理")
         if r.returncode != 0:
             raise RuntimeError(f"讀遠端失敗（{r.returncode}）：{r.stderr.decode(errors='replace').strip()[:300]}")
-        return r.stdout
+        return self._between(r.stdout)
 
     def touch(self) -> None:
         p = shlex.quote(self.path)
@@ -112,13 +128,15 @@ class Target:
     def _stamp() -> str:
         return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)
 
-    def write(self, raw: bytes, keep: int) -> None:
+    def write(self, raw: bytes, keep: int, kind: str = "bak-sync") -> None:
+        """先傳到暫存檔、核對大小，再把正式檔另存 .<kind>-時間、原地覆寫。"""
         p = shlex.quote(self.path)
         stamp = self._stamp()
-        bak = shlex.quote(f"{self.path}.bak-sync-{stamp}")
+        bak = shlex.quote(f"{self.path}.{kind}-{stamp}")
         tmp = shlex.quote(f"{self.path}.tmp-sync-{stamp}")
         script = (
             "set -e; umask 077; "
+            f"if [ -e {p} ] && [ ! -f {p} ]; then exit 13; fi; "
             f"cat > {tmp}; "
             # 傳到一半斷線時 cat 也會正常結束：大小不對就丟掉暫存檔，正式檔不動
             f'n=$(wc -c < {tmp} | tr -d " "); if [ "$n" != {len(raw)} ]; then rm -f -- {tmp}; exit 12; fi; '
@@ -129,6 +147,8 @@ class Target:
         r = self.sh(script, raw)
         if r.returncode == 12:
             raise RuntimeError("傳到遠端的大小不對（可能中途斷線），沒有動正式檔")
+        if r.returncode == 13:
+            raise RuntimeError(f"遠端 {self.path} 存在但不是一般檔案，沒有寫")
         if r.returncode != 0:
             raise RuntimeError(f"寫遠端失敗（{r.returncode}）：{r.stderr.decode(errors='replace').strip()[:300]}")
 
@@ -145,17 +165,27 @@ class Target:
     def backups(self) -> list[str]:
         """遠端的 .bak-sync，新的在前。"""
         p = shlex.quote(self.path)
-        r = self.sh(f"ls -1 -- {p}.bak-sync-* 2>/dev/null | sort -r; true")
+        r = self.sh(f"printf '\\n@@RTSYNC-BEGIN@@\\n'; ls -1 -- {p}.bak-sync-* 2>/dev/null | sort -r; "
+                    "printf '\\n@@RTSYNC-END@@\\n'")
         if r.returncode != 0:
             raise RuntimeError(f"列備份失敗：{r.stderr.decode(errors='replace').strip()[:300]}")
-        return [ln for ln in r.stdout.decode(errors="replace").splitlines() if ln.strip()]
+        pre = self.path + ".bak-sync-"
+        return [ln for ln in self._between(r.stdout).decode(errors="replace").splitlines() if ln.startswith(pre)]
 
     def read_file(self, path: str) -> bytes:
-        q = shlex.quote(path)
-        r = self.sh(f"cat -- {q}")
+        r = self.sh(self._cat(shlex.quote(path)))
         if r.returncode != 0:
             raise RuntimeError(f"讀 {path} 失敗：{r.stderr.decode(errors='replace').strip()[:300]}")
-        return r.stdout
+        return self._between(r.stdout)
+
+    def last_good_count(self, limit: int = 30) -> int | None:
+        """最新一份讀得懂的 .bak-sync 有幾串；一份都沒有就回 None。"""
+        for b in self.backups()[:limit]:
+            try:
+                return count_routes(self.read_file(b).removeprefix(BOM))
+            except (ValueError, RuntimeError):
+                continue
+        return None
 
     def restore(self, pick: int = 1, keep: int = 20) -> str:
         """換回倒數第 pick 份備份：先在本機驗證那份是合法路由表，再把目前那份另存 .pre-restore，原地覆寫。"""
@@ -170,13 +200,10 @@ class Target:
             n = count_routes(raw.removeprefix(BOM))
         except ValueError as e:
             raise RuntimeError(f"{b} 不是合法路由表，不換：{e}") from None
-        p = shlex.quote(self.path)
-        pre = shlex.quote(f"{self.path}.pre-restore-{self._stamp()}")
-        script = (f"set -e; if [ -f {p} ]; then cp -p -- {p} {pre}; fi; "
-                  f"cat -- {shlex.quote(b)} > {p}; " + self._prune_script(keep))
-        r = self.sh(script)
-        if r.returncode != 0:
-            raise RuntimeError(f"換回失敗（{r.returncode}）：{r.stderr.decode(errors='replace').strip()[:300]}")
+        self.write(raw, keep, kind="pre-restore")
+        back = self.read()
+        if back is None or md5(back) != md5(raw):
+            raise RuntimeError("換回後讀回來指紋對不上，請手動檢查")
         return f"{b}（{n} 串）"
 
 
@@ -214,7 +241,12 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         try:
             n_remote = count_routes(remote)
         except ValueError:
-            n_remote = 0  # 遠端那份壞了：直接蓋過去就是在修它
+            # 遠端那份壞了：蓋過去就是在修它，但筆數檢查改跟最新一份讀得懂的備份比，不能就此放行
+            try:
+                n_remote = target.last_good_count() or 0
+            except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+                log(f"遠端那份壞了、也讀不到備份：{e}")
+                return 4
     if min_ratio > 0 and n_remote > 0 and n_local < n_remote * min_ratio and not force:
         log(f"擋下：本機 {n_local} 串比遠端 {n_remote} 串少太多（低於 {min_ratio:.0%}），"
             "可能是本機檔被誤刪。確定是故意的請加 --force。")
@@ -238,13 +270,18 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
 
 def main(argv: list[str] | None = None) -> int:
     env = os.environ
+    for f in (sys.stdout, sys.stderr):  # Windows 排程導到檔案時是 ANSI 編碼，中文會讓程式中斷
+        try:
+            f.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="把本機 session-routes.json 推到轉送站那台")
     ap.add_argument("--src", default=env.get("RT_ROUTES_SRC", ""))
     ap.add_argument("--dest", default=env.get("RT_ROUTES_DEST", ""))
     ap.add_argument("--ssh-key", default=env.get("RT_ROUTES_SSH_KEY", ""))
     ap.add_argument("--ssh-port", default=env.get("RT_ROUTES_SSH_PORT", ""))
-    ap.add_argument("--keep", type=int, default=int(env.get("RT_ROUTES_KEEP") or 20))
-    ap.add_argument("--min-ratio", type=float, default=float(env.get("RT_ROUTES_MIN_RATIO") or 0.8))
+    ap.add_argument("--keep", type=int, default=env.get("RT_ROUTES_KEEP") or "20")
+    ap.add_argument("--min-ratio", type=float, default=env.get("RT_ROUTES_MIN_RATIO") or "0.8")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--restore", action="store_true")
