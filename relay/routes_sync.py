@@ -96,6 +96,10 @@ def md5(raw: bytes) -> str:
     return hashlib.md5(raw).hexdigest()
 
 
+class Unreadable(RuntimeError):
+    """遠端那份讀不出來（權限、I/O 錯、是連結），跟斷線分開：備份讀不到就跳下一份，不卡整輪。"""
+
+
 ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
 
 
@@ -273,6 +277,8 @@ class Target:
     def read_file(self, path: str) -> bytes:
         q = shlex.quote(path)
         r = self.sh(f"if [ -L {q} ]; then exit 13; fi; printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {q} || exit 11; printf '\\n@@RTSYNC-END@@\\n'")
+        if r.returncode in (11, 13):
+            raise Unreadable(f"讀 {path} 失敗（{r.returncode}）：{self._err(r)}")
         if r.returncode != 0:
             raise RuntimeError(f"讀 {path} 失敗（{r.returncode}）：{self._err(r)}")
         return self._between(r.stdout)
@@ -282,6 +288,9 @@ class Target:
         try:
             return count_routes(nobom(self.read_file(path)))
         except ValueError:
+            return None
+        except Unreadable as e:
+            log(f"略過讀不出來的備份：{e}")
             return None
 
     def last_good_count(self, limit: int = 30) -> int | None:
@@ -297,14 +306,14 @@ class Target:
         name = self.name("bak-daily", today())
         q = shlex.quote(name)
         if name in self.backups("bak-daily"):
-            try:  # 讀不到（斷線）直接往外丟，這輪不推；讀得到但讀不懂，才把它挪開（不刪）
+            try:  # 斷線直接往外丟，這輪不推；讀得到但讀不懂、或讀不出來（權限），才把它挪開（不刪）
                 count_routes(nobom(self.read_file(name)))
                 return
-            except ValueError:
+            except (ValueError, Unreadable):
                 self.retire_daily()
         for b in self.backups()[:30]:
             if self.count_of(b) is not None:
-                r = self.sh(f"set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")
+                r = self.sh(f"umask 077; set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")
                 if r.returncode != 0:
                     log(f"用備份建今天的基準失敗（不影響這次同步）：{self._err(r)}")
                 return
@@ -383,6 +392,11 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except ValueError as e:
         log(f"本機路由表壞了，不推：{e}")
         return 2
+    odd = [k for k, v in json.loads(local.decode("utf-8")).items()
+           if not k.startswith("_") and isinstance(v, dict) and v.get("label")
+           and (not isinstance(v["label"], str) or not isinstance(v.get("projects", []), list))]
+    if odd:
+        log(f"注意：這幾串的 label／projects 型別不對（轉送站會自己整理，但圓桌伺服器可能讀錯），請修本機那份：{', '.join(odd[:10])}")
     try:
         remote = target.read()
     except ERRORS as e:
@@ -430,8 +444,11 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
             daily = target.daily_count()
         base = max(base, daily or 0)
     except ERRORS as e:
-        log(f"讀不到遠端備份，無法做筆數檢查：{e}")
-        return 4
+        if not force:
+            log(f"讀不到遠端備份，無法做筆數檢查：{e}")
+            return 4
+        log(f"讀不到遠端備份（--force 照推，不做筆數檢查）：{e}")
+        base, daily = 0, None
     blocked = min_ratio > 0 and base - n_local > MIN_DROP and n_local < base * min_ratio
     if n_local == 0 and base == 0 and n_remote is None and not force:
         log(f"擋下：本機是空表，遠端{shown}也沒有備份可以對照；推上去轉送站會把排隊的信全部丟掉。確定請加 --force。")

@@ -625,7 +625,7 @@ def test_seed_daily_read_error_keeps_good_baseline(env, monkeypatch):
             raise RuntimeError("ssh 斷線")
         return real(path)
     monkeypatch.setattr(t, "read_file", flaky)
-    assert S.sync(src, t) in (3, 4)
+    assert S.sync(src, t) == 4  # 斷線：這輪不推
     assert dest.read_bytes() == b"{corrupt"
     assert (dest.parent / f"routes.json.bak-daily-{S.today()}").read_bytes() == routes(100)
 
@@ -652,3 +652,29 @@ def test_repair_keeps_good_baseline(env):
         results.append(S.sync(src, t))
     assert results == [0, 3, 3]
     assert t.daily_count() == 100
+
+
+def test_unreadable_backup_skipped_not_stuck(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    (dest.parent / f"routes.json.bak-daily-{S.today()}").write_bytes(routes(100))
+    src.write_bytes(routes(101))
+    t = S.Target(str(dest))
+    real = t.read_file
+
+    def deny(path):
+        if ".bak-daily-" in path:
+            raise S.Unreadable("權限不足")
+        return real(path)
+    monkeypatch.setattr(t, "read_file", deny)
+    assert S.sync(src, t) == 0 and dest.read_bytes() == routes(101)
+
+
+def test_force_not_blocked_by_baseline_read_error(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    src.write_bytes(routes(10))
+    t = S.Target(str(dest))
+    monkeypatch.setattr(t, "daily_count", lambda: (_ for _ in ()).throw(RuntimeError("斷線")))
+    assert S.sync(src, t) == 4
+    assert S.sync(src, t, force=True) == 0 and dest.read_bytes() == routes(10)
