@@ -305,7 +305,15 @@ def test_missing_or_empty_remote_guarded_by_backup(env):
     assert S.sync(src, S.Target(str(dest))) == 3 and not dest.exists()
     dest.write_bytes(b"{half")  # 讀不懂才用備份當基準
     assert S.sync(src, S.Target(str(dest))) == 3 and dest.read_bytes() == b"{half"
+    dest.write_bytes(b"{}")  # 同一天：修壞檔時已用好備份（100）建了今天的基準，照樣擋
+    assert S.sync(src, S.Target(str(dest))) == 3
+
+
+def test_empty_remote_counts_as_zero(env):
+    src, dest = env
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-dddddd").write_bytes(routes(100))
     dest.write_bytes(b"{}")  # 合法的空表（故意清空後）：照它算 0 串，不回頭拿舊備份擋
+    src.write_bytes(routes(3))
     assert S.sync(src, S.Target(str(dest))) == 0 and dest.read_bytes() == routes(3)
 
 
@@ -585,3 +593,88 @@ def test_restore_big_drop_needs_force(env):
     assert S.sync(src, S.Target(str(dest))) == 0
     assert S.main(["--dest", str(dest), "--restore", "--dry-run"]) == 4
     assert S.main(["--dest", str(dest), "--restore", "--force"]) == 0 and dest.read_bytes() == routes(10)
+
+
+def test_bad_field_types_normalized(env):
+    src, dest = env
+    bad = json.loads(routes(3))
+    bad["sid-0"]["projects"] = 42
+    bad["sid-1"]["projects"] = "*"
+    bad["sid-2"]["label"] = 7
+    src.write_bytes(json.dumps(bad).encode())
+    assert S.sync(src, S.Target(str(dest))) == 0  # 照推，轉送站會整理
+    got = R.load_routes(dest)
+    assert len(got) == 3 == S.count_routes(dest.read_bytes())
+    assert got["sid-0"]["projects"] == [] and got["sid-1"]["projects"] == ["*"] and got["sid-2"]["label"] == "7"
+    assert R.projects_of(got, got["sid-1"])  # 不會 TypeError
+
+
+def test_seed_daily_read_error_keeps_good_baseline(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(b"{corrupt")
+    (dest.parent / f"routes.json.bak-daily-{S.today()}").write_bytes(routes(100))
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-aaaaaa").write_bytes(routes(60))
+    src.write_bytes(routes(55))
+    t = S.Target(str(dest))
+    real = t.read_file
+    fails = {"n": 2}
+
+    def flaky(path):
+        if ".bak-daily-" in path and fails["n"]:
+            fails["n"] -= 1
+            raise RuntimeError("ssh 斷線")
+        return real(path)
+    monkeypatch.setattr(t, "read_file", flaky)
+    assert S.sync(src, t) == 4  # 斷線：這輪不推
+    assert dest.read_bytes() == b"{corrupt"
+    assert (dest.parent / f"routes.json.bak-daily-{S.today()}").read_bytes() == routes(100)
+
+
+def test_force_on_unchanged_resets_baseline(env):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    t = S.Target(str(dest))
+    src.write_bytes(routes(85))
+    assert S.sync(src, t) == 0  # 今天的基準＝100
+    assert S.sync(src, t, force=True) == 0  # 內容一樣也明講接受
+    src.write_bytes(routes(78))
+    assert S.sync(src, t) == 0
+
+
+def test_repair_keeps_good_baseline(env):
+    src, dest = env
+    dest.write_bytes(b"{corrupt")
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-aaaaaa").write_bytes(routes(100))
+    t = S.Target(str(dest))
+    results = []
+    for n in (85, 70, 60):
+        src.write_bytes(routes(n))
+        results.append(S.sync(src, t))
+    assert results == [0, 3, 3]
+    assert t.daily_count() == 100
+
+
+def test_unreadable_backup_skipped_not_stuck(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    (dest.parent / f"routes.json.bak-daily-{S.today()}").write_bytes(routes(100))
+    src.write_bytes(routes(101))
+    t = S.Target(str(dest))
+    real = t.read_file
+
+    def deny(path):
+        if ".bak-daily-" in path:
+            raise S.Unreadable("權限不足")
+        return real(path)
+    monkeypatch.setattr(t, "read_file", deny)
+    assert S.sync(src, t) == 0 and dest.read_bytes() == routes(101)
+
+
+def test_force_not_blocked_by_baseline_read_error(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    src.write_bytes(routes(10))
+    t = S.Target(str(dest))
+    monkeypatch.setattr(t, "daily_count", lambda: (_ for _ in ()).throw(RuntimeError("斷線")))
+    assert S.sync(src, t) == 4
+    assert S.sync(src, t, force=True) == 0 and dest.read_bytes() == routes(10)

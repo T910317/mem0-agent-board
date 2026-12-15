@@ -83,6 +83,7 @@ def count_routes(raw: bytes) -> int:
         raise ValueError(f"不是合法的 JSON：{e}") from None
     if not isinstance(data, dict):
         raise ValueError("最外層不是物件 {...}")
+    # 欄位型別不對的列（projects 寫成字串或數字）轉送站會自己整理成可用的樣子，照樣算一串
     return sum(1 for k, v in data.items() if not k.startswith("_") and isinstance(v, dict) and v.get("label"))
 
 
@@ -93,6 +94,10 @@ def nobom(raw: bytes) -> bytes:
 
 def md5(raw: bytes) -> str:
     return hashlib.md5(raw).hexdigest()
+
+
+class Unreadable(RuntimeError):
+    """遠端那份讀不出來（權限、I/O 錯、是連結），跟斷線分開：備份讀不到就跳下一份，不卡整輪。"""
 
 
 ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
@@ -272,14 +277,20 @@ class Target:
     def read_file(self, path: str) -> bytes:
         q = shlex.quote(path)
         r = self.sh(f"if [ -L {q} ]; then exit 13; fi; printf '\\n@@RTSYNC-BEGIN@@\\n'; cat -- {q} || exit 11; printf '\\n@@RTSYNC-END@@\\n'")
+        if r.returncode in (11, 13):
+            raise Unreadable(f"讀 {path} 失敗（{r.returncode}）：{self._err(r)}")
         if r.returncode != 0:
             raise RuntimeError(f"讀 {path} 失敗（{r.returncode}）：{self._err(r)}")
         return self._between(r.stdout)
 
     def count_of(self, path: str) -> int | None:
+        """那份有幾串；讀得到但讀不懂回 None。讀不到（斷線、權限）照樣丟出去，不當成「讀不懂」，免得筆數檢查被一次斷線放鬆。"""
         try:
             return count_routes(nobom(self.read_file(path)))
-        except (ValueError, RuntimeError):
+        except ValueError:
+            return None
+        except Unreadable as e:
+            log(f"略過讀不出來的備份：{e}")
             return None
 
     def last_good_count(self, limit: int = 30) -> int | None:
@@ -289,6 +300,29 @@ class Target:
             if n is not None:
                 return n
         return None
+
+    def seed_daily(self) -> None:
+        """今天還沒有讀得懂的每日備份：先清掉讀不懂的那份，再用最新一份讀得懂的 .bak-sync 建（noclobber，不跟連結）。"""
+        name = self.name("bak-daily", today())
+        q = shlex.quote(name)
+        if name in self.backups("bak-daily"):
+            try:  # 斷線直接往外丟，這輪不推；讀得到但讀不懂、或讀不出來（權限），才把它挪開（不刪）
+                count_routes(nobom(self.read_file(name)))
+                return
+            except (ValueError, Unreadable):
+                try:
+                    self.retire_daily()
+                except ConnectionError:
+                    raise
+                except RuntimeError as e:  # 挪不動（例如別的帳號的檔）：不建基準，回去走原本的筆數檢查
+                    log(f"今天的每日備份讀不懂又挪不動，這輪不用它當基準：{e}")
+                    return
+        for b in self.backups()[:30]:
+            if self.count_of(b) is not None:
+                r = self.sh(f"umask 077; set -C; if [ -L {shlex.quote(b)} ]; then exit 13; fi; cat -- {shlex.quote(b)} > {q}")
+                if r.returncode != 0:
+                    log(f"用備份建今天的基準失敗（不影響這次同步）：{self._err(r)}")
+                return
 
     def daily_count(self) -> int | None:
         """今天（UTC）的 .bak-daily 有幾串；沒有或讀不懂回 None。"""
@@ -303,6 +337,8 @@ class Target:
             return
         new = self.name("bak-preforce", self._stamp())
         r = self.sh(self._new(new) + f"mv -- {shlex.quote(d)} {shlex.quote(new)}")
+        if r.returncode == 255:
+            raise ConnectionError(f"連不上遠端：{self._err(r)}")
         if r.returncode != 0:
             raise RuntimeError(f"今天的每日備份改名失敗，下一輪可能還會擋下：{self._err(r)}")
 
@@ -364,6 +400,12 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
     except ValueError as e:
         log(f"本機路由表壞了，不推：{e}")
         return 2
+    odd = [k for k, v in json.loads(local.decode("utf-8")).items()
+           if not k.startswith("_") and isinstance(v, dict) and v.get("label")
+           and (not isinstance(v["label"], str) or not isinstance(v.get("projects") or [], list)
+                or any(not isinstance(p, str) for p in (v.get("projects") or [] if isinstance(v.get("projects"), list) else [])))]
+    if odd:
+        log(f"注意：這幾串的 label／projects 型別不對（轉送站會自己整理，但圓桌伺服器可能讀錯），請修本機那份：{', '.join(odd[:10])}")
     try:
         remote = target.read()
     except ERRORS as e:
@@ -393,19 +435,29 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
             return 0
         try:
             target.touch()
+            if force:
+                target.retire_daily()  # 明講接受目前這份：今天的基準換掉（也能補救上次推完改名失敗）
         except ERRORS as e:
-            log(f"內容一樣但碰時間失敗：{e}")
+            log(f"內容一樣但碰時間／改名失敗：{e}")
             return 4
-        log(msg + "，已碰時間")
+        log(msg + "，已碰時間" + ("（--force，今天的每日備份已改名）" if force else ""))
         return 0
     # 筆數基準：遠端那份；它不見或讀不懂，改用最新一份讀得懂的 .bak-sync；
     # 再跟今天的 .bak-daily 取大的，一天內每輪少一點、累積少超過兩成也會擋下
     try:
         base = n_remote if n_remote is not None else (target.last_good_count() or 0)
-        base = max(base, target.daily_count() or 0)
+        daily = target.daily_count()
+        if n_remote is None and daily is None and not dry_run:
+            # 遠端那份壞了要修：今天的每日備份別拿壞檔做，改用最新一份讀得懂的備份當今天的基準
+            target.seed_daily()
+            daily = target.daily_count()
+        base = max(base, daily or 0)
     except ERRORS as e:
-        log(f"讀不到遠端備份，無法做筆數檢查：{e}")
-        return 4
+        if not force:
+            log(f"讀不到遠端備份，無法做筆數檢查：{e}")
+            return 4
+        log(f"讀不到遠端備份（--force 照推，不做筆數檢查）：{e}")
+        base, daily = 0, None
     blocked = min_ratio > 0 and base - n_local > MIN_DROP and n_local < base * min_ratio
     if n_local == 0 and base == 0 and n_remote is None and not force:
         log(f"擋下：本機是空表，遠端{shown}也沒有備份可以對照；推上去轉送站會把排隊的信全部丟掉。確定請加 --force。")

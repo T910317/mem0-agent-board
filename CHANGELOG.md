@@ -10,6 +10,7 @@
 - `--force` 只略過筆數檢查、`--ignore-age` 只略過年齡檢查。遠端留最近 20 份備份＋有改動的日子各一份（最近 14 份）；先傳暫存檔核對大小再原地覆寫、讀回比對；不跟符號連結、只刪自己產生的檔名；`--list` 看備份、`--restore`（`--pick`／`--from`／`--dry-run`）換回。只能一台開串機推。
 - 轉送站與圓桌伺服器讀路由表改成接受開頭的 BOM（Windows 記事本存的檔以前讀不進來）。版號不動。
 - 附 systemd、macOS launchd 範例與 Windows 排程說明。
+- 合併後 Codex 審查補強：轉送站讀路由表時把型別不對的欄位整理成可用的樣子（projects 寫成字串當一個專案、數字之類當沒訂），不再整輪出錯，也不跳過那串；內容一樣時加 `--force` 也會換掉今天的基準；修壞檔時用最新的好備份當今天的基準，不拿壞檔。
 
 **Grok 收集器支援 SuperGrok 訂閱**
 - `client/collect_grok_usage.py` 新增 SuperGrok 訂閱來源：讀這台電腦 `grok login`（Grok Build CLI）的登入，看「每週用量池」用了幾 %、幾時重置，送進額度看板。有 `~/.grok/auth.json` 就自動用這個，原本的 API 預付餘額（管理金鑰）照舊可用（`--source api`）。
