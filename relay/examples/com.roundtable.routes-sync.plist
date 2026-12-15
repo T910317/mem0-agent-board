@@ -19,6 +19,7 @@
     <key>RT_ROUTES_SRC</key><string>/Users/你的帳號/路由表所在/session-routes.json</string>
     <key>RT_ROUTES_DEST</key><string>agent@轉送站那台:/你的圓桌目錄/data/ui/session-routes.json</string>
     <key>RT_ROUTES_SSH_KEY</key><string>/Users/你的帳號/.ssh/routes_sync_ed25519</string>
+    <key>RT_ROUTES_SRC_MAX_AGE_HOURS</key><string>72</string>
   </dict>
   <key>StartInterval</key><integer>600</integer>
   <key>RunAtLoad</key><true/>

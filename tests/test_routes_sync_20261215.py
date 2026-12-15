@@ -131,8 +131,8 @@ def test_keep_rotates_and_restore(env, monkeypatch):
     assert len(baks(dest)) == 3
     assert [b.read_bytes() for b in baks(dest)] == [routes(12), routes(13), routes(14)]
     t = S.Target(str(dest))
-    assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100004" in t.backups()[0]
-    assert "100003" in t.restore(pick=2, keep=3)
+    assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100008" in t.backups()[0]  # 每次寫入用兩個名字（備份、暫存檔）
+    assert "100006" in t.restore(pick=2, keep=3)
     assert dest.read_bytes() == routes(13)
     pre = list(dest.parent.glob("routes.json.pre-restore-*"))
     assert len(pre) == 1 and pre[0].read_bytes() == routes(15)
@@ -466,3 +466,49 @@ def test_no_stdin_forwarded_without_data(env, monkeypatch):
     dest.write_bytes(routes(1))
     S.Target(str(dest)).read()
     assert seen["kw"][0].get("stdin") is S.subprocess.DEVNULL and "input" not in seen["kw"][0]
+
+
+def test_symlink_planted_during_upload(env, tmp_path, monkeypatch):
+    """上傳途中在猜得到的備份名、每日備份名放連結：noclobber 建檔，不會跟著寫。"""
+    src, dest = env
+    victim = tmp_path / "victim"
+    victim.write_text("authorized_keys")
+    dest.write_bytes(routes(5))
+    src.write_bytes(routes(6))
+    t = S.Target(str(dest))
+    names = iter(["20261215T100000000Z-111111", "20261215T100000000Z-222222"])
+    monkeypatch.setattr(S.Target, "_stamp", staticmethod(lambda: next(names)))
+    (dest.parent / f"routes.json.bak-daily-{S.today()}").symlink_to(victim)
+    real = t.sh
+
+    def plant(script, data=None):
+        if data is not None:
+            (dest.parent / "routes.json.bak-sync-20261215T100000000Z-111111").symlink_to(victim)
+        return real(script, data)
+    monkeypatch.setattr(t, "sh", plant)
+    assert S.sync(src, t) == 4
+    assert victim.read_text() == "authorized_keys" and dest.read_bytes() == routes(5)
+    assert not list(dest.parent.glob("routes.json.tmp-sync*"))
+
+
+def test_future_stamps_ignored(env):
+    src, dest = env
+    dest.write_bytes(routes(5))
+    (dest.parent / "routes.json.bak-sync-99991231T000000000Z-ffffff").write_bytes(routes(1))
+    src.write_bytes(routes(6))
+    t = S.Target(str(dest))
+    assert S.sync(src, t, keep=1) == 0
+    assert len(t.backups()) == 1 and "9999" not in t.backups()[0]
+    assert t.restore().endswith("（5 串）")
+
+
+def test_relative_local_dest(env, monkeypatch):
+    src, dest = env
+    monkeypatch.chdir(dest.parent)
+    dest.write_bytes(routes(100))
+    t = S.Target("routes.json")
+    for n in (90, 82):
+        src.write_bytes(routes(n))
+        assert S.sync(src, t) == 0
+    src.write_bytes(routes(75))
+    assert S.sync(src, t) == 3  # 比今天第一份（100）少 25%

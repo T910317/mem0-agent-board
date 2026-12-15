@@ -6,13 +6,15 @@
 給排程每 10 分鐘叫一次 `python routes_sync.py`：
   - 兩邊內容一樣：只把遠端檔案的時間碰一下（touch），讓轉送站的 ROUTES_STALE_HOURS 警報＝「同步停了」。
   - 不一樣：先檢查本機這份是合法的路由表、筆數沒有突然少一大截（跟遠端、跟今天第一份備份比），才推上去；
-    推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份），每天第一次改動另留 .bak-daily-日期（留 14 天）。
+    推之前把遠端舊檔留一份 .bak-sync-時間（只留最近 KEEP 份），有改動的日子第一次改動前另留 .bak-daily-日期（留最近 14 份）。
   - 只能有一台開串機在推：兩台都裝會互相蓋掉，過期警報也不會響。
   - 本機這份壞掉（結束碼 2）或筆數少太多（結束碼 3）：不推、不碰時間。連續擋下就等於同步停了，轉送站的過期警報會響。
   - 故意刪一大批：--force 推一次。成功後今天的 .bak-daily 改名成 .bak-preforce-時間（還留著可換回），之後照常同步。
   - 開頭有 BOM（Windows 記事本存的）：拿掉再推，轉送站才讀得進來。
 寫入先傳到暫存檔、核對大小，才「原地覆寫」正式檔（同一個 inode，docker 單檔掛載也看得到新內容）；寫完讀回來比對指紋。
-遠端正式檔、備份檔是符號連結時一律不碰（避免被拿來覆寫或外洩別的檔）。備份檔名用 UTC 時間，只認得自己產生的檔名格式。
+遠端正式檔是符號連結就停；新建的備份檔用「已存在就失敗」的方式建立，不會跟著連結寫；覆寫正式檔前一刻再檢查一次。
+剩下的極小空檔（檢查完到覆寫之間被換成連結）擋不掉，遠端資料夾請只給信得過的程式寫。
+備份檔名用 UTC 時間，只認得自己產生的檔名格式（時間在未來的也不認）。
 
 只用標準函式庫（Python 3.8 以上），遠端用系統的 ssh（Windows 10 以上內建 OpenSSH）。遠端要是 Linux／macOS 的一般 sh 工具。
 第一次用之前，請用跑排程的那個帳號手動 ssh 一次、接受主機金鑰（排程用 BatchMode，不會問；鑰匙不能設密碼）。
@@ -34,7 +36,7 @@
   RT_ROUTES_SSH_PORT ssh 連接埠（不填 22）                      --ssh-port
   RT_ROUTES_KEEP     遠端留幾份 .bak-sync（.pre-restore、.bak-preforce 同），預設 20    --keep
   RT_ROUTES_MIN_RATIO  本機筆數少於基準的幾成就擋下，預設 0.8；0 = 不擋  --min-ratio
-  RT_ROUTES_SRC_MAX_AGE_HOURS  本機檔超過幾小時沒改就不再碰遠端時間（讓過期警報響），預設 0 = 不查  --src-max-age-hours
+  RT_ROUTES_SRC_MAX_AGE_HOURS  本機檔超過幾小時沒改就不再碰遠端時間（讓過期警報響），預設 0 = 不查；範例設 72  --src-max-age-hours
 
 結束碼：0 成功（或沒變）、2 設定錯／本機檔壞、3 安全檢查擋下、4 遠端出錯（含遠端路徑是資料夾或符號連結）、5 本機檔太久沒改。
 """
@@ -88,6 +90,9 @@ def md5(raw: bytes) -> str:
     return hashlib.md5(raw).hexdigest()
 
 
+ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
+
+
 def today() -> str:
     return time.strftime("%Y%m%d", time.gmtime())
 
@@ -109,6 +114,8 @@ class Target:
                 self.ssh += ["-p", str(port)]
             self.ssh += ["--", host]
             self.path = path
+        else:
+            self.path = os.path.abspath(dest).replace(os.sep, "/")  # 本機模式一律用絕對路徑，備份比對才對得上
         self.dir = posixpath.dirname(self.path) or "."
         self.base = posixpath.basename(self.path)
 
@@ -175,20 +182,22 @@ class Target:
         return f"if [ -e {q} ] || [ -L {q} ]; then exit 14; fi; "
 
     def write(self, raw: bytes, keep: int, kind: str = "bak-sync") -> None:
-        """先傳到暫存檔、核對大小，再把正式檔另存 .<kind>-時間、原地覆寫，最後輪替備份。"""
+        """先傳到暫存檔、核對大小，再把正式檔另存 .<kind>-時間、原地覆寫，最後輪替備份。
+        備份檔、暫存檔各用自己的亂數名字；新檔一律用 noclobber（已存在、是連結就失敗）建立，不用 cp 寫到可能是連結的地方。"""
         p = shlex.quote(self.path)
-        stamp = self._stamp()
-        bak, tmp = self.name(kind, stamp), self.name("tmp-sync", stamp)
+        bak, tmp = self.name(kind, self._stamp()), self.name("tmp-sync", self._stamp())
         daily = self.name("bak-daily", today())
         qd, qb, qt = shlex.quote(daily), shlex.quote(bak), shlex.quote(tmp)
         script = (
-            "set -e; umask 077; " + self._guard(p) + self._new(tmp) + self._new(bak)
-            + f"set -C; cat > {qt}; set +C; "  # noclobber：暫存檔名被人先放了東西就失敗
+            "set -e; umask 077; " + self._guard(p)
+            + f"set -C; cat > {qt}; "  # noclobber：暫存檔名被人先放了東西（含連結）就失敗
             # 傳到一半斷線時 cat 也會正常結束：大小不對就丟掉暫存檔，正式檔不動
             + f'n=$(wc -c < {qt} | tr -d " "); if [ "$n" != {len(raw)} ]; then rm -f -- {qt}; exit 12; fi; '
-            # 每天（UTC）第一次改動前另留 .bak-daily-日期：好的那份不會被頻繁改動輪替掉，也是當天筆數檢查的基準
-            + f"if [ -f {p} ] && [ ! -e {qd} ] && [ ! -L {qd} ]; then cp -p -- {p} {qd}; fi; "
-            + f"if [ -f {p} ]; then cp -p -- {p} {qb}; cat -- {qt} > {p}; rm -f -- {qt}; "
+            + self._guard(p)
+            # 每天（UTC）第一次改動前另留 .bak-daily-日期：好的那份不會被頻繁改動輪替掉，也是當天筆數檢查的基準；已有就略過
+            + f"if [ -f {p} ]; then (cat -- {p} > {qd}) 2>/dev/null || true; "
+            + f"if ! cat -- {p} > {qb}; then rm -f -- {qt}; exit 14; fi; "
+            + self._guard(p) + f"set +C; cat -- {qt} > {p}; rm -f -- {qt}; "
             + f"else chmod 644 -- {qt}; mv -- {qt} {p}; fi"
         )
         r = self.sh(script, raw)
@@ -196,10 +205,13 @@ class Target:
             raise RuntimeError("傳到遠端的大小不對（可能中途斷線），沒有動正式檔")
         self._check13(r)
         if r.returncode == 14:
-            raise RuntimeError("遠端暫存檔或備份檔名已經存在（可能是符號連結），沒有寫")
+            raise RuntimeError("遠端備份檔建不起來（名字已經存在或是連結），沒有動正式檔")
         if r.returncode != 0:
             raise RuntimeError(f"寫遠端失敗（{r.returncode}）：{self._err(r)}")
-        self.prune(keep)
+        try:
+            self.prune(keep)
+        except ERRORS as e:
+            log(f"已寫入，但清舊備份失敗（不影響這次同步）：{e}")
 
     def _ls(self) -> dict:
         """列出資料夾裡自己產生的檔：{kind: [完整路徑, 新的在前]}。用 NUL 分隔、在 Python 這邊照格式篩，不解析 ls。"""
@@ -212,10 +224,14 @@ class Target:
             raise RuntimeError(f"列備份失敗（{r.returncode}）：{self._err(r)}")
         names = self._between(r.stdout).decode("utf-8", errors="replace").split("\0")
         out = {k: [] for k in list(KINDS) + ["tmp-sync"]}
+        limit = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 86400))  # 時間在一天以後的不認（被放進來的、時鐘跳過的）
         for n in names:
             for k, rx in list(KINDS.items()) + [("tmp-sync", STAMP_RE)]:
                 m = re.fullmatch(re.escape(f"{self.base}.{k}-") + f"({rx})", n)
                 if m:
+                    if m.group(1)[:len(limit) if "T" in m.group(1) else 8] > limit[:len(limit) if "T" in m.group(1) else 8]:
+                        log(f"略過時間在未來的檔：{n}")
+                        continue
                     out[k].append((m.group(1), posixpath.join(self.dir, n)))
         return {k: [p for _, p in sorted(v, reverse=True)] for k, v in out.items()}
 
@@ -298,12 +314,12 @@ class Target:
         self.write(raw, keep, kind="pre-restore")
         back = self.read()
         if back is None or md5(back) != md5(raw):
-            raise RuntimeError("換回後讀回來指紋對不上，請手動檢查")
-        self.retire_daily()
+            raise RuntimeError("已寫入，但換回後讀回來指紋對不上，請手動檢查")
+        try:
+            self.retire_daily()
+        except ERRORS as e:
+            return f"{b}（{n} 串）；但今天的每日備份改名失敗，之後的推送可能被擋：{e}"
         return f"{b}（{n} 串）"
-
-
-ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
 
 
 def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
@@ -367,15 +383,23 @@ def sync(src: Path, target: Target, keep: int = 20, min_ratio: float = 0.8,
         return 0
     try:
         target.write(local, keep)
-        back = target.read()
-        if back is not None and md5(back) == md5(local) and blocked:
-            target.retire_daily()  # --force：今天的基準換成新內容，下一輪不會再擋
     except ERRORS as e:
         log(f"推送失敗：{e}")
+        return 4
+    try:
+        back = target.read()
+    except ERRORS as e:
+        log(f"已寫入，但讀回來驗證失敗：{e}（下一輪會再比對）")
         return 4
     if back is None or md5(back) != md5(local):
         log("推完讀回來指紋對不上，請手動檢查（遠端有 .bak-sync 備份可用 --restore 換回）")
         return 4
+    if blocked:
+        try:
+            target.retire_daily()  # --force：今天的基準換成新內容，下一輪不會再擋
+        except ERRORS as e:
+            log(f"已推（--force）：{what}；但今天的每日備份改名失敗，下一次改動可能又被擋：{e}")
+            return 4
     log(f"已推：{what}" + ("（--force）" if blocked else ""))
     return 0
 

@@ -5,6 +5,7 @@
 #     RT_ROUTES_SRC=/home/你/路由表所在/session-routes.json
 #     RT_ROUTES_DEST=agent@轉送站那台:/你的圓桌目錄/data/ui/session-routes.json
 #     RT_ROUTES_SSH_KEY=/home/你/.ssh/routes_sync_ed25519
+#     RT_ROUTES_SRC_MAX_AGE_HOURS=72   # 本機檔三天沒改就不碰遠端時間，讓轉送站過期警報響
 #   （DEST 要跟轉送站 ROUTES_FILE 掛載的是同一份；下面 WorkingDirectory 改成你的倉庫位置；只在一台開串機上裝）
 #   先手動試：set -a; . ~/.config/roundtable-routes-sync.env; set +a; python3 routes_sync.py --dry-run
 #   systemctl --user daemon-reload && systemctl --user enable --now roundtable-routes-sync.timer
