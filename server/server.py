@@ -5633,7 +5633,7 @@ def _session_names() -> dict:
     if mtime != _session_names_cache["mtime"]:
         names = {}
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 routes = json.load(f)
             for v in routes.values():
                 label = v.get("label", "") if isinstance(v, dict) else ""
@@ -5659,7 +5659,7 @@ def _routes() -> dict:
         return {}
     if mtime != _routes_cache["mtime"]:
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 data = json.load(f)
             routes = {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
         except (OSError, ValueError):

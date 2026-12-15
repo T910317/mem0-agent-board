@@ -238,7 +238,7 @@ def call_inbox(url: str, tok: str, session: str, projects: str) -> list:
 # ---------- 路由表 ----------
 def load_routes(path: Path) -> dict:
     """路由表裡真正的串：鍵是對話串編號，值有 label；底線開頭的鍵（說明、測試）跳過。"""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))  # Windows 記事本存的檔開頭有 BOM
     out = {}
     for k, v in data.items():
         if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):

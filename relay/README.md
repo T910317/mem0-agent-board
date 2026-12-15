@@ -73,7 +73,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   -p 127.0.0.1:8891:8891 roundtable-relay
 ```
 
-- 路由表要跟圓桌那份一致：用 rsync／scp 定時同步，或共用 NFS。路由表改了下一輪就生效，不用重啟。
+- 路由表要跟圓桌那份一致：用下面的 [`routes_sync.py`](#路由表同步routes_syncpy) 定時推，或共用 NFS。路由表改了下一輪就生效，不用重啟。
 - k3s：一個 Deployment（映像同上）＋ Secret 放三把權杖（對應環境變數）＋ ConfigMap 或 PVC 放路由表＋ PVC 掛 `/data/relay`，
   只開 ClusterIP 或內網 Ingress 給最後一哩連。liveness 探針打 `/health`。
 - 只能跑一個副本：佇列和去重都在本機檔案，開兩個會各排各的、叫醒兩次。
@@ -212,6 +212,71 @@ systemd 範例在 [`examples/roundtable-dispatch.service`](examples/roundtable-d
 （`OnBootSec`＋`enable`＋`loginctl enable-linger`，重開機後自己回來，不用人去掛）。同一台上一次還沒跑完時，systemd 不會再起一個，叫醒員自己也有檔案鎖。
 Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入」的工作，動作 `python dispatch.py --once`，**設定頁要選「如果工作已在執行：不要啟動新執行個體」**
 （Windows 上叫醒員沒有檔案鎖；逾時也只能停掉外層程式）。
+
+## 路由表同步（routes_sync.py）
+
+路由表是在**開串的那台電腦**上長出來的（開新串就多一列），轉送站讀的是另一台上的副本。副本沒人更新，新開的串就收不到信。
+`routes_sync.py` 給排程每 10 分鐘叫一次，把開串那台的路由表推過去（Python 3.8 以上、只用標準函式庫）：
+
+- 兩邊一樣：只碰一下遠端檔案的時間。所以轉送站的 `ROUTES_STALE_HOURS` 過期警報＝「同步停了」。裝好同步後建議把它調短（例如 12），
+  看開串那台平常會關機多久決定；預設 48 小時代表被擋下後最多兩天才有人知道。用本倉庫 compose 的話改 `.env` 的 `RELAY_ROUTES_STALE_HOURS=12`，再 `docker compose --profile relay up -d`。
+- 不一樣：本機這份要是合法路由表、筆數沒有比基準少超過兩成（`RT_ROUTES_MIN_RATIO`，預設 0.8；少 5 串以內不擋）才推。
+  基準是遠端那份（不見或讀不懂就用最新一份讀得懂的備份；合法的空表照 0 串算），再跟今天（UTC）第一份備份取大的，所以一天裡每輪少一點、累積少超過兩成也會擋下。
+- 推之前遠端舊檔留一份 `.bak-sync-UTC時間`（留最近 `RT_ROUTES_KEEP` 份，預設 20），有改動的日子第一次改動前另留 `.bak-daily-日期`（只有有改動的日子才建，留最近 14 份，好的那份不會被頻繁改動輪替掉）。
+  先傳到暫存檔、核對大小（中途斷線不會蓋壞正式檔），再原地覆寫，docker 單檔掛載也看得到；寫完讀回來比對指紋。開頭的 BOM 會先拿掉（遠端那份帶 BOM 也會換成不帶的；轉送站和圓桌伺服器讀檔都改成接受 BOM）。
+- 本機檔壞了（結束碼 2）或少一大截（結束碼 3，曾經發生過整批列消失）：不推、不碰時間，等過期警報叫人來看。真的是故意刪一大批，用 `--force` 推一次（只略過筆數檢查）：
+  帶了 `--force` 推成功，今天的 `.bak-daily` 一律改名成 `.bak-preforce-時間`（還留著、可換回），之後的排程照常同步，不會整天卡住。`--restore` 之後也一樣。
+  本機是空表、遠端又沒檔案也沒備份可對照時也會擋（第一次裝最容易遇到），確定再 `--force`。
+- 遠端正式檔是符號連結或資料夾：停下（結束碼 4）。新建的備份檔用「已存在就失敗」的方式建立，不會跟著連結寫；覆寫正式檔前一刻再檢查一次。
+  只認自己產生的備份檔名（時間在未來的也不認），別的檔、是連結的備份檔一律不列、不刪（不要手動放同樣開頭的檔）。
+  檢查完到覆寫之間被換成連結的極小空檔、事先做好的硬連結都擋不掉：轉送站那個資料夾請只給信得過的程式寫。
+- **只能有一台開串機在推**：兩台都裝會互相蓋掉，而且每輪都有寫入、過期警報永遠不響。`RT_ROUTES_SRC` 要指向開串程式實際在寫的那份（日誌會印它幾小時前改過）。範例都設了 `RT_ROUTES_SRC_MAX_AGE_HOURS=72`：本機檔三天沒改就**不推也不碰時間**、結束碼 5，讓過期警報響，日誌會寫兩邊各幾串、內容一不一樣（指錯檔、舊機忘了拆都不會把舊表蓋上去）。
+  真的三天沒開新串：開一個新串或把它調大。確定這份舊檔才是對的（例如剛換機）：`--ignore-age` 推一次，筆數檢查照做；`--force` 不會略過年齡檢查。
+- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把**只用來同步、沒設密碼**的鑰匙（排程裡沒有 ssh-agent），並在轉送站那台的 `authorized_keys` 那一行前面加 `from="開串機IP",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` 限制；遠端帳號要對路由表**所在資料夾和路由表本身**都有寫入權（暫存檔與備份放同一個資料夾；正式檔不可寫會在建備份前就停下）。
+  登入 shell 是什麼都行（指令一律包成 `sh -c`），登入時印歡迎字也不影響（讀檔有前後標記）。第一次用之前，用**跑排程的那個帳號**手動 ssh 一次接受主機金鑰
+  （排程用 `BatchMode`，不會問；Windows 排程用別的帳號跑時 known_hosts 是另一份）。遠端路徑若被 docker 建成資料夾，會以結束碼 4 停下、不亂寫。
+  目的地也可以是本機路徑（NFS 掛載，只支援 Linux／macOS 排程機）。
+- 目的地要跟轉送站 `ROUTES_FILE` 掛載的是**同一份**：用本倉庫 docker compose 的話是 `<圓桌目錄>/data/ui/session-routes.json`。
+
+```bash
+RT_ROUTES_SRC=/路由表所在/session-routes.json \
+RT_ROUTES_DEST=agent@轉送站那台:/你的圓桌目錄/data/ui/session-routes.json \
+python3 relay/routes_sync.py --dry-run     # 先看會做什麼
+```
+
+| 變數 | 說明 |
+|---|---|
+| `RT_ROUTES_SRC` | 本機路由表（必填） |
+| `RT_ROUTES_DEST` | `user@host:/絕對路徑`（ssh）或本機路徑（必填） |
+| `RT_ROUTES_SSH_KEY`、`RT_ROUTES_SSH_PORT` | ssh 私鑰、連接埠（不填用 ssh 預設） |
+| `RT_ROUTES_KEEP` | 遠端留幾份 `.bak-sync`，預設 20（`.pre-restore`、`.bak-preforce` 也一樣；`.bak-daily` 固定最近 14 份） |
+| `RT_ROUTES_MIN_RATIO` | 本機筆數低於基準的幾成就擋下，預設 0.8；0 = 不擋 |
+| `RT_ROUTES_SRC_MAX_AGE_HOURS` | 本機檔超過幾小時沒改就不推、不碰遠端時間（結束碼 5），預設 0 = 不查，範例設 72 |
+
+結束碼：0 成功或沒變、2 設定錯／本機檔壞、3 筆數檢查擋下、4 遠端出錯（含遠端是資料夾、符號連結或不可寫）、5 本機檔太久沒改。
+
+排程：Linux 用 [`examples/roundtable-routes-sync.service`](examples/roundtable-routes-sync.service)／[`.timer`](examples/roundtable-routes-sync.timer)，
+macOS 用 [`examples/com.roundtable.routes-sync.plist`](examples/com.roundtable.routes-sync.plist)（launchd，每 10 分鐘）。
+Windows 沒有自動測試涵蓋，裝好先手動跑 `--dry-run`、`--list` 確認；要用 64 位元 Python（32 位元找不到系統內建的 ssh）。目的地主機別名不要只取一個字母（`h:/x` 在 Windows 會被當成磁碟代號）。工作排程器：觸發「重複間隔 10 分鐘、持續時間選**無限期**」（預設常是 1 天，跑一天就停），動作跑一個小 .cmd：第一行 `chcp 65001 >nul`（路徑有中文時），
+再 `cd /d <倉庫>\relay`（不寫的話工作目錄是 System32，會靜靜失敗），然後 `set "RT_ROUTES_SRC=C:\…\session-routes.json"`（引號包住整個等式）、`RT_ROUTES_DEST`、`RT_ROUTES_SSH_KEY`、`RT_ROUTES_SRC_MAX_AGE_HOURS=72`，
+最後用 64 位元 python.exe 的完整路徑（或 `py -3`，別用 Microsoft Store 的空殼 `python`）跑 `routes_sync.py >> routes-sync.log 2>&1`；.cmd 用**不帶 BOM** 的 UTF-8 存；
+要「不論使用者是否登入」得存密碼，拿不到這權限就只在登入時跑（開串的電腦沒登入也不會開新串，影響不大）。
+
+手動指令要讀得到排程用的設定：Linux `set -a; . ~/.config/roundtable-routes-sync.env; set +a` 之後再跑；macOS、Windows 自己 export／set 那幾個變數，或直接用 `--src --dest --ssh-key`。
+
+**撤回一次推送**：先停排程（不然 10 分鐘後又推回本機那份），再 `python3 routes_sync.py --list` 看遠端有哪些備份，
+`--restore` 換回最近一份 `.bak-sync`、`--restore --pick 3` 換回倒數第 3 份、`--restore --from <完整路徑>` 換回任何一份（`.bak-daily`、`.bak-preforce`、`.pre-restore` 也行），
+先加 `--dry-run` 預覽（會印「目前幾串 → 換回幾串」；少超過兩成又多於 5 串要另加 `--force`，因為少掉那些串排隊的信會被丟掉）。換之前會驗證那份是合法路由表，目前那份另存 `.pre-restore-時間`（換錯了用 `--from` 換回它）。
+恢復排程前要先修好本機那份，不然下一輪又推回去：先把本機那份另存（`cp session-routes.json session-routes.json.before-restore`，它是開串程式唯一的來源），再 `scp -i <鑰匙> -P <連接埠> agent@轉送站那台:<--list 列出的那份> <RT_ROUTES_SRC>` 拷回來（scp 的連接埠是大寫 P），`--dry-run` 顯示「一樣」再開排程。
+
+**換開串機**（例如從 Windows 換到 Mac mini）：先在舊機停掉並刪除排程（只做這步，**不要清遠端備份**，出錯還要用來換回） → 新機用跑排程的帳號手動 ssh 一次接受主機金鑰 →
+新機 `--dry-run`，筆數少很多就確認後 `--force` 一次（新機的檔很久沒改就再加 `--ignore-age`） → 啟用新機排程 → 從 `authorized_keys` 刪掉舊機的公鑰。兩台同時開著排程會互相蓋掉。
+
+**整個拿掉**：停排程並刪掉排程檔（`systemctl --user disable --now roundtable-routes-sync.timer`、刪 unit 與 env 檔、`systemctl --user daemon-reload`；只為它開的 `loginctl enable-linger` 可用 `disable-linger` 關掉；`launchctl bootout gui/$(id -u)/com.roundtable.routes-sync` 並刪 plist；
+Windows 刪掉那個工作）；到轉送站那台的 `authorized_keys` 刪掉同步用的公鑰；需要的話清掉遠端的 `*.bak-sync-*`、`*.bak-daily-*`、`*.bak-preforce-*`、`*.pre-restore-*`、`*.tmp-sync-*`。
+停掉之後過 `ROUTES_STALE_HOURS` 小時過期警報會響，而且每 `WATCHDOG_REPEAT_SECONDS` 再寄一次；不再自動同步的話，把 `.env` 的 `RELAY_ROUTES_STALE_HOURS` 設 0 關掉過期檢查（改回 48 只會晚一點響、之後照樣重複寄），再 `docker compose --profile relay up -d`。
+
+轉送站 `load_routes` 也改成接受開頭有 BOM 的路由表（以前整份讀不進來）。
 
 ## 金魚審查員（0.6.0）
 
