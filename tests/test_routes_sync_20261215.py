@@ -123,7 +123,7 @@ def test_dry_run_writes_nothing(env):
 def test_keep_rotates_and_restore(env, monkeypatch):
     src, dest = env
     dest.write_bytes(routes(10))
-    stamps = iter(f"20261215T1000{i:02d}Z-aaaaaa" for i in range(20))
+    stamps = iter(f"20261215T1000{i:02d}000Z-aaaaaa" for i in range(20))
     monkeypatch.setattr(S.Target, "_stamp", staticmethod(lambda: next(stamps)))
     for n in range(11, 16):
         src.write_bytes(routes(n))
@@ -143,7 +143,7 @@ def test_keep_rotates_and_restore(env, monkeypatch):
 def test_restore_refuses_broken_backup(env):
     _, dest = env
     dest.write_bytes(routes(2))
-    (dest.parent / "routes.json.bak-sync-20261215T100000Z-bbbbbb").write_bytes(b"{half")
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-bbbbbb").write_bytes(b"{half")
     with pytest.raises(RuntimeError):
         S.Target(str(dest)).restore()
     assert dest.read_bytes() == routes(2)
@@ -209,7 +209,7 @@ def test_banner_on_remote_does_not_break_guard(env, tmp_path, monkeypatch):
 def test_broken_remote_still_guarded_by_backup(env):
     src, dest = env
     dest.write_bytes(b"{half")
-    (dest.parent / "routes.json.bak-sync-20261215T100000Z-cccccc").write_bytes(routes(50))
+    (dest.parent / "routes.json.bak-sync-20261215T100000000Z-cccccc").write_bytes(routes(50))
     src.write_bytes(routes(3))
     assert S.sync(src, S.Target(str(dest))) == 3
     assert dest.read_bytes() == b"{half"
@@ -327,7 +327,7 @@ def test_restore_dry_run_from_and_pick_alone(env, capsys):
     capsys.readouterr()
     assert S.main(["--dest", str(dest), "--list"]) == 0
     out = capsys.readouterr().out
-    assert "pre-restore" in out and "bak-daily" in out
+    assert "pre-restore" in out and "bak-preforce" in out  # 換回後今天的每日備份改名、不再當基準
     assert S.main(["--dest", str(dest), "--restore", "--from", pre]) == 0 and dest.read_bytes() == routes(6)
     assert S.main(["--dest", str(dest), "--restore", "--from", str(dest.parent / "nope")]) == 4
 
@@ -337,3 +337,132 @@ def test_stamps_sort_by_time_within_one_second(monkeypatch):
     monkeypatch.setattr(S.time, "time", lambda: next(seq))
     a = [S.Target._stamp() for _ in range(3)]
     assert sorted(a) == a
+
+
+def test_newline_filenames_cannot_delete_other_files(env, tmp_path, monkeypatch):
+    src, dest = env
+    victim = tmp_path / "victim"
+    victim.write_text("keep me")
+    monkeypatch.chdir(tmp_path)
+    dest.write_bytes(routes(5))
+    for i in range(4):
+        (dest.parent / f"routes.json.bak-sync-0{i}\nvictim").write_text("x")
+        (dest.parent / f"routes.json.bak-sync-manual{i}").write_text("x")
+    for n in range(6, 10):
+        src.write_bytes(routes(n))
+        assert S.sync(src, S.Target(str(dest)), keep=1) == 0
+    assert victim.read_text() == "keep me"
+    assert len(baks(dest)) == 9  # 1 份真的 + 8 個不認得的怪檔名（不列、不刪）
+    assert len(S.Target(str(dest)).backups()) == 1
+
+
+def test_symlinks_are_never_followed(env, tmp_path):
+    src, dest = env
+    secret = tmp_path / "secret"
+    secret.write_text("PRIVATE KEY")
+    dest.symlink_to(secret)
+    src.write_bytes(routes(1))
+    assert S.sync(src, S.Target(str(dest))) == 4
+    assert secret.read_text() == "PRIVATE KEY" and baks(dest) == []
+    dest.unlink()
+    dest.write_bytes(routes(2))
+    src.write_bytes(routes(3))
+    t = S.Target(str(dest))
+    real = S.Target._stamp
+    S.Target._stamp = staticmethod(lambda: "20261215T100000000Z-eeeeee")
+    try:
+        (dest.parent / "routes.json.bak-sync-20261215T100000000Z-eeeeee").symlink_to(secret)
+        assert S.sync(src, t) == 4
+    finally:
+        S.Target._stamp = staticmethod(real)
+    assert secret.read_text() == "PRIVATE KEY" and dest.read_bytes() == routes(2)
+
+
+def test_force_then_normal_sync_same_day(env):
+    src, dest = env
+    dest.write_bytes(routes(100))
+    t = S.Target(str(dest))
+    src.write_bytes(routes(101))
+    assert S.sync(src, t) == 0
+    src.write_bytes(routes(50))
+    assert S.sync(src, t) == 3
+    assert S.sync(src, t, force=True) == 0
+    src.write_bytes(routes(51))
+    assert S.sync(src, t) == 0 and dest.read_bytes() == routes(51)
+    assert t.backups("bak-preforce") and t.count_of(t.backups("bak-preforce")[0]) == 100
+    src.write_bytes(routes(30))
+    assert S.sync(src, t) == 3  # 新的基準（50）照樣擋
+
+
+def test_src_max_age(env):
+    src, dest = env
+    src.write_bytes(routes(3))
+    dest.write_bytes(routes(3))
+    old = time.time() - 10 * 3600
+    os.utime(src, (old, old))
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=6) == 5
+    assert S.sync(src, S.Target(str(dest)), max_age_hours=0) == 0
+
+
+def test_windows_command_line_round_trip():
+    import subprocess
+    t = S.Target("agent@vm219:/opt/a b/it's.json", key=r"C:\Users\me\.ssh\k", port="22")
+    script = t._guard(S.shlex.quote(t.path)) + "printf '\\n@@RTSYNC-BEGIN@@\\n'; echo \"$f\""
+    cmd = t.command(script)
+    line = subprocess.list2cmdline(cmd)  # Windows 上 subprocess 把 list 轉成這一行給 ssh.exe
+    # ssh.exe 依 MSVCRT 規則拆回參數；拆回的最後一個參數交給遠端 shell，要還原成 sh -c <原腳本>
+    assert _msvcrt_split(line)[-1] == cmd[-1]
+    assert S.shlex.split(cmd[-1]) == ["sh", "-c", script]
+
+
+def _msvcrt_split(s):
+    """MSVCRT 拆命令列的簡化版（夠驗證 list2cmdline 的反向）。"""
+    out, cur, i, inq, have = [], [], 0, False, False
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            j = i
+            while j < len(s) and s[j] == "\\":
+                j += 1
+            n = j - i
+            if j < len(s) and s[j] == '"':
+                cur.append("\\" * (n // 2))
+                if n % 2:
+                    cur.append('"')
+                    i = j + 1
+                else:
+                    i = j
+                have = True
+                continue
+            cur.append("\\" * n)
+            i = j
+            have = True
+            continue
+        if c == '"':
+            inq = not inq
+            have = True
+        elif c in " \t" and not inq:
+            if have:
+                out.append("".join(cur))
+            cur, have = [], False
+        else:
+            cur.append(c)
+            have = True
+        i += 1
+    if have:
+        out.append("".join(cur))
+    return out
+
+
+def test_no_stdin_forwarded_without_data(env, monkeypatch):
+    seen = {}
+    real = S.subprocess.run
+
+    def spy(cmd, **kw):
+        seen.setdefault("kw", []).append(kw)
+        return real(cmd, **kw)
+    monkeypatch.setattr(S.subprocess, "run", spy)
+    _, dest = env
+    dest.write_bytes(routes(1))
+    S.Target(str(dest)).read()
+    assert seen["kw"][0].get("stdin") is S.subprocess.DEVNULL and "input" not in seen["kw"][0]

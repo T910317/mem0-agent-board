@@ -224,9 +224,11 @@ Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入�
   基準是遠端那份（不見、壞了或空的就用最新一份讀得懂的備份），再跟今天（UTC）第一份備份取大的，所以一天裡每輪少一點、累積少超過兩成也會擋下。
 - 推之前遠端舊檔留一份 `.bak-sync-UTC時間`（留最近 `RT_ROUTES_KEEP` 份，預設 20），每天第一次改動另留 `.bak-daily-日期`（留 14 天，好的那份不會被頻繁改動輪替掉）。
   先傳到暫存檔、核對大小（中途斷線不會蓋壞正式檔），再原地覆寫，docker 單檔掛載也看得到；寫完讀回來比對指紋。開頭的 BOM 會先拿掉。
-- 本機檔壞了（結束碼 2）或少一大截（結束碼 3，曾經發生過整批列消失）：不推、不碰時間，等過期警報叫人來看。真的是故意刪一大批，用 `--force` 推一次。
-- **只能有一台開串機在推**：兩台都裝會互相蓋掉，而且每輪都有寫入、過期警報永遠不響。`RT_ROUTES_SRC` 要指向開串程式實際在寫的那份（`--dry-run` 會印它的最後修改時間，順便核對）。
-- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把只用來同步的鑰匙；遠端帳號要對路由表**所在資料夾**有寫入權（暫存檔與備份放同一個資料夾）。
+- 本機檔壞了（結束碼 2）或少一大截（結束碼 3，曾經發生過整批列消失）：不推、不碰時間，等過期警報叫人來看。真的是故意刪一大批，用 `--force` 推一次：
+  成功後今天的 `.bak-daily` 改名成 `.bak-preforce-時間`（還留著、可換回），之後的排程照常同步，不會整天卡住。`--restore` 之後也一樣。
+- 遠端正式檔或備份檔是符號連結：一律不碰（結束碼 4），也只認自己產生的備份檔名，別的檔不列、不刪（不要手動放同樣開頭的檔）。
+- **只能有一台開串機在推**：兩台都裝會互相蓋掉，而且每輪都有寫入、過期警報永遠不響。`RT_ROUTES_SRC` 要指向開串程式實際在寫的那份（日誌會印它幾小時前改過）；設 `RT_ROUTES_SRC_MAX_AGE_HOURS`（例如 72）後，本機檔太久沒改就不再碰遠端時間、結束碼 5，讓過期警報響。
+- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把**只用來同步、沒設密碼**的鑰匙（排程裡沒有 ssh-agent），並在轉送站那台的 `authorized_keys` 那一行前面加 `from="開串機IP",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` 限制；遠端帳號要對路由表**所在資料夾**有寫入權（暫存檔與備份放同一個資料夾）。
   登入 shell 是什麼都行（指令一律包成 `sh -c`），登入時印歡迎字也不影響（讀檔有前後標記）。第一次用之前，用**跑排程的那個帳號**手動 ssh 一次接受主機金鑰
   （排程用 `BatchMode`，不會問；Windows 排程用別的帳號跑時 known_hosts 是另一份）。遠端路徑若被 docker 建成資料夾，會以結束碼 4 停下、不亂寫。
   目的地也可以是本機路徑（NFS 掛載，只支援 Linux／macOS 排程機）。
@@ -245,22 +247,23 @@ python3 relay/routes_sync.py --dry-run     # 先看會做什麼
 | `RT_ROUTES_SSH_KEY`、`RT_ROUTES_SSH_PORT` | ssh 私鑰、連接埠（不填用 ssh 預設） |
 | `RT_ROUTES_KEEP` | 遠端留幾份 `.bak-sync`，預設 20（`.pre-restore` 也一樣；`.bak-daily` 固定 14 天） |
 | `RT_ROUTES_MIN_RATIO` | 本機筆數低於基準的幾成就擋下，預設 0.8；0 = 不擋 |
+| `RT_ROUTES_SRC_MAX_AGE_HOURS` | 本機檔超過幾小時沒改就不碰遠端時間（結束碼 5），預設 0 = 不查 |
 
-結束碼：0 成功或沒變、2 設定錯／本機檔壞、3 筆數檢查擋下、4 遠端出錯。
+結束碼：0 成功或沒變、2 設定錯／本機檔壞、3 筆數檢查擋下、4 遠端出錯（含遠端是資料夾或符號連結）、5 本機檔太久沒改。
 
 排程：Linux 用 [`examples/roundtable-routes-sync.service`](examples/roundtable-routes-sync.service)／[`.timer`](examples/roundtable-routes-sync.timer)，
 macOS 用 [`examples/com.roundtable.routes-sync.plist`](examples/com.roundtable.routes-sync.plist)（launchd，每 10 分鐘）。
-Windows 工作排程器：每 10 分鐘、動作跑一個小 .cmd（裡面 `set RT_ROUTES_…=…` 再 `python routes_sync.py >> routes-sync.log 2>&1`）；
+Windows 沒有自動測試涵蓋，裝好先手動跑 `--dry-run`、`--list` 確認。工作排程器：每 10 分鐘、動作跑一個小 .cmd（裡面 `set RT_ROUTES_…=…` 再 `python routes_sync.py >> routes-sync.log 2>&1`）；
 要「不論使用者是否登入」得存密碼，拿不到這權限就只在登入時跑（開串的電腦沒登入也不會開新串，影響不大）。
 
 手動指令要讀得到排程用的設定：Linux `set -a; . ~/.config/roundtable-routes-sync.env; set +a` 之後再跑；macOS、Windows 自己 export／set 那幾個變數，或直接用 `--src --dest --ssh-key`。
 
 **撤回一次推送**：先停排程（不然 10 分鐘後又推回本機那份），再 `python3 routes_sync.py --list` 看遠端有哪些備份，
-`--restore` 換回最近一份 `.bak-sync`、`--restore --pick 3` 換回倒數第 3 份、`--restore --from <完整路徑>` 換回任何一份（`.bak-daily`、`.pre-restore` 也行），
+`--restore` 換回最近一份 `.bak-sync`、`--restore --pick 3` 換回倒數第 3 份、`--restore --from <完整路徑>` 換回任何一份（`.bak-daily`、`.bak-preforce`、`.pre-restore` 也行），
 先加 `--dry-run` 預覽。換之前會驗證那份是合法路由表，目前那份另存 `.pre-restore-時間`（換錯了用 `--from` 換回它）。
 
-**整個拿掉**：停排程並刪掉排程檔（`systemctl --user disable --now roundtable-routes-sync.timer` 並刪 unit 與 env 檔；`launchctl bootout gui/$(id -u)/com.roundtable.routes-sync` 並刪 plist；
-Windows 刪掉那個工作）；到轉送站那台的 `authorized_keys` 刪掉同步用的公鑰；需要的話清掉遠端的 `*.bak-sync-*`、`*.bak-daily-*`、`*.pre-restore-*`、`*.tmp-sync-*`。
+**整個拿掉**：停排程並刪掉排程檔（`systemctl --user disable --now roundtable-routes-sync.timer`、刪 unit 與 env 檔、`systemctl --user daemon-reload`；只為它開的 `loginctl enable-linger` 可用 `disable-linger` 關掉；`launchctl bootout gui/$(id -u)/com.roundtable.routes-sync` 並刪 plist；
+Windows 刪掉那個工作）；到轉送站那台的 `authorized_keys` 刪掉同步用的公鑰；需要的話清掉遠端的 `*.bak-sync-*`、`*.bak-daily-*`、`*.bak-preforce-*`、`*.pre-restore-*`、`*.tmp-sync-*`。
 停掉之後過 `ROUTES_STALE_HOURS` 小時過期警報會響，這是預期的。
 
 轉送站 `load_routes` 也改成接受開頭有 BOM 的路由表（以前整份讀不進來）。
