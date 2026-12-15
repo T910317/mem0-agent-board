@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "relay"))
+import relay as R  # noqa: E402
 import routes_sync as S  # noqa: E402
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="遠端腳本要 POSIX sh")
@@ -43,7 +44,6 @@ def test_count_matches_relay_rules():
         S.count_routes(b"[1,2]")
     with pytest.raises(ValueError):
         S.count_routes(b"{bad")
-    assert S.count_routes("\ufeff".encode() + routes(1)) == 1  # Windows 記事本的 BOM
 
 
 def test_first_push_creates_file(env):
@@ -76,7 +76,8 @@ def test_change_writes_in_place_with_backup(env):
     assert dest.read_bytes() == routes(5)
     assert dest.stat().st_ino == ino  # 原地覆寫，docker 單檔掛載看得到
     assert len(baks(dest)) == 1 and baks(dest)[0].read_bytes() == routes(4)
-    assert not (dest.parent / "routes.json.tmp-sync").exists()
+    assert not list(dest.parent.glob("routes.json.tmp-sync*"))
+    assert len(R.load_routes(dest)) == S.count_routes(src.read_bytes())  # 轉送站讀得進來
 
 
 def test_guard_blocks_big_drop(env):
@@ -122,18 +123,58 @@ def test_dry_run_writes_nothing(env):
 def test_keep_rotates_and_restore(env, monkeypatch):
     src, dest = env
     dest.write_bytes(routes(10))
-    stamps = iter(f"20261215-1000{i:02d}" for i in range(20))
-    real = time.strftime
-    monkeypatch.setattr(S.time, "strftime", lambda f, *a: next(stamps) if f == "%Y%m%d-%H%M%S" else real(f, *a))
+    stamps = iter(f"20261215T1000{i:02d}Z-aaaaaa" for i in range(20))
+    monkeypatch.setattr(S.Target, "_stamp", staticmethod(lambda: next(stamps)))
     for n in range(11, 16):
         src.write_bytes(routes(n))
-        assert S.sync(src, S.Target(str(dest)), keep=2) == 0
-    assert len(baks(dest)) == 2
-    assert baks(dest)[-1].read_bytes() == routes(14)
+        assert S.sync(src, S.Target(str(dest)), keep=3) == 0
+    assert len(baks(dest)) == 3
+    assert [b.read_bytes() for b in baks(dest)] == [routes(12), routes(13), routes(14)]
     t = S.Target(str(dest))
-    assert t.restore().endswith(baks(dest)[-1].name)
-    assert dest.read_bytes() == routes(14)
-    assert list(dest.parent.glob("routes.json.pre-restore-*"))[0].read_bytes() == routes(15)
+    assert len(t.backups()) == 3 and t.backups()[0].endswith("aaaaaa") and "100004" in t.backups()[0]
+    assert "100003" in t.restore(pick=2, keep=3)
+    assert dest.read_bytes() == routes(13)
+    pre = list(dest.parent.glob("routes.json.pre-restore-*"))
+    assert len(pre) == 1 and pre[0].read_bytes() == routes(15)
+    with pytest.raises(RuntimeError):
+        t.restore(pick=9)
+
+
+def test_restore_refuses_broken_backup(env):
+    _, dest = env
+    dest.write_bytes(routes(2))
+    (dest.parent / "routes.json.bak-sync-20261215T100000Z-bbbbbb").write_bytes(b"{half")
+    with pytest.raises(RuntimeError):
+        S.Target(str(dest)).restore()
+    assert dest.read_bytes() == routes(2)
+
+
+def test_bom_stripped_so_relay_can_read(env):
+    src, dest = env
+    src.write_bytes(S.BOM + routes(3))
+    assert S.sync(src, S.Target(str(dest))) == 0
+    assert dest.read_bytes() == routes(3)
+    assert len(R.load_routes(dest)) == 3
+    assert S.sync(src, S.Target(str(dest))) == 0  # 第二輪：去掉 BOM 後一樣，只碰時間
+    assert baks(dest) == []
+
+
+def test_truncated_upload_leaves_file_alone(env, monkeypatch):
+    src, dest = env
+    dest.write_bytes(routes(5))
+    src.write_bytes(routes(6))
+    t = S.Target(str(dest))
+    real = t.sh
+    monkeypatch.setattr(t, "sh", lambda script, data=None: real(script, data[: len(data) // 2] if data else data))
+    assert S.sync(src, t) == 4
+    assert dest.read_bytes() == routes(5)
+    assert not list(dest.parent.glob("routes.json.tmp-sync*"))
+    assert baks(dest) == []
+
+
+def test_unique_tmp_names():
+    a, b = S.Target._stamp(), S.Target._stamp()
+    assert a != b and a.endswith("Z-" + a.split("Z-")[1])
 
 
 def test_restore_without_backup(env):
@@ -149,6 +190,7 @@ def test_ssh_mode_with_fake_ssh(env, tmp_path, monkeypatch):
     bindir.mkdir()
     fake = bindir / "ssh"
     # 假 ssh：略過選項與主機，把最後一個參數交給 sh；記下主機確認參數有帶對
+    # 真的 ssh 會把剩下的參數交給遠端登入 shell 解讀，這裡用 sh -c 模擬
     fake.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\n'
                     f'echo "$1" >> {tmp_path}/hosts\nshift\nexec sh -c "$1"\n')
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -158,6 +200,8 @@ def test_ssh_mode_with_fake_ssh(env, tmp_path, monkeypatch):
     assert t.ssh[-2:] == ["--", "agent@vm219"] and "-i" in t.ssh and "-p" in t.ssh
     assert S.sync(src, t) == 0
     assert dest.read_bytes() == routes(3)
+    src.write_bytes(routes(4))
+    assert S.sync(src, t) == 0 and len(baks(dest)) == 1 and t.restore().endswith("（3 串）")
     assert (tmp_path / "hosts").read_text().strip().splitlines()[0] == "agent@vm219"
 
 

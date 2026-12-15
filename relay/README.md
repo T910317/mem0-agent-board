@@ -219,10 +219,10 @@ Windows：工作排程器建一個「每 3 分鐘、不論使用者是否登入�
 `routes_sync.py` 給排程每 10 分鐘叫一次，把開串那台的路由表推過去：
 
 - 兩邊一樣：只碰一下遠端檔案的時間。所以轉送站的 `ROUTES_STALE_HOURS` 過期警報＝「同步停了」（開串那台關機超過那麼久也會響）。
-- 不一樣：本機這份要是合法路由表、筆數沒有比遠端少超過兩成（`RT_ROUTES_MIN_RATIO`，預設 0.8）才推；推之前遠端舊檔留一份 `.bak-sync-時間`（留最近 `RT_ROUTES_KEEP` 份，預設 5）。
-  原地覆寫，docker 單檔掛載也看得到；寫完讀回來比對指紋。
-- 本機檔壞了或少一大截（曾經發生過整批列消失）：不推、不碰時間、結束碼 3，等過期警報叫人來看。確定是故意刪的用 `--force`。
-- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把只用來同步的鑰匙；目的地也可以是本機路徑（NFS 掛載）。
+- 不一樣：本機這份要是合法路由表、筆數沒有比遠端少超過兩成（`RT_ROUTES_MIN_RATIO`，預設 0.8）才推；推之前遠端舊檔留一份 `.bak-sync-UTC時間`（留最近 `RT_ROUTES_KEEP` 份，預設 20）。
+  先傳到暫存檔、核對大小（中途斷線不會蓋壞正式檔），再原地覆寫，docker 單檔掛載也看得到；寫完讀回來比對指紋。開頭的 BOM 會先拿掉。
+- 本機檔壞了（結束碼 2）或少一大截（結束碼 3，曾經發生過整批列消失）：不推、不碰時間，等過期警報叫人來看。確定是故意刪的用 `--force`。
+- 遠端用系統的 `ssh`（Windows 10 以上內建），建議給它一把只用來同步的鑰匙；遠端帳號的登入 shell 是什麼都行（指令一律包成 `sh -c`）。目的地也可以是本機路徑（NFS 掛載，只支援 Linux／macOS 排程機）。
 
 ```bash
 RT_ROUTES_SRC=/路由表所在/session-routes.json \
@@ -235,14 +235,16 @@ python3 relay/routes_sync.py --dry-run     # 先看會做什麼
 | `RT_ROUTES_SRC` | 本機路由表（必填） |
 | `RT_ROUTES_DEST` | `user@host:/絕對路徑`（ssh）或本機路徑（必填） |
 | `RT_ROUTES_SSH_KEY`、`RT_ROUTES_SSH_PORT` | ssh 私鑰、連接埠（不填用 ssh 預設） |
-| `RT_ROUTES_KEEP` | 遠端留幾份備份，預設 5 |
+| `RT_ROUTES_KEEP` | 遠端留幾份備份，預設 20（`.pre-restore` 也一樣留這麼多） |
 | `RT_ROUTES_MIN_RATIO` | 本機筆數低於遠端的幾成就擋下，預設 0.8；0 = 不擋 |
 
 排程：Linux 用 [`examples/roundtable-routes-sync.service`](examples/roundtable-routes-sync.service)／[`.timer`](examples/roundtable-routes-sync.timer)，
 macOS 用 [`examples/com.roundtable.routes-sync.plist`](examples/com.roundtable.routes-sync.plist)（launchd，每 10 分鐘）。
 Windows 工作排程器：每 10 分鐘、動作 `python routes_sync.py`，環境變數用一個小 .cmd 包起來；要「不論使用者是否登入」得存密碼，拿不到這權限就只在登入時跑（開串的電腦沒登入也不會開新串，影響不大）。
 
-**撤回**：先停排程（不然 10 分鐘後又推回本機那份），再 `python3 routes_sync.py --restore` 把遠端換回最近一份 `.bak-sync`（換之前那份另存 `.pre-restore-時間`）。
+**撤回**：先停排程（不然 10 分鐘後又推回本機那份），再 `python3 routes_sync.py --restore` 把遠端換回最近一份 `.bak-sync`（`--list` 看有哪些、`--pick 3` 換回倒數第 3 份；換之前先驗證那份是合法路由表，目前那份另存 `.pre-restore-時間`）。
+
+轉送站 `load_routes` 也改成接受開頭有 BOM 的路由表（以前整份讀不進來）。
 
 ## 金魚審查員（0.6.0）
 
