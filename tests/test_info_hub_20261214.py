@@ -344,6 +344,7 @@ def test_grok_bad_shape_is_one_line_error(monkeypatch, capsys):
     monkeypatch.setattr(collect_grok_usage.urllib.request, "build_opener", lambda *a: O())
     monkeypatch.setenv("XAI_MANAGEMENT_KEY", "k")
     monkeypatch.setenv("XAI_TEAM_ID", "t")
+    monkeypatch.setenv("GROK_HOME", "/nonexistent-grok-home")
     monkeypatch.setattr(sys, "argv", ["x"])
     assert collect_grok_usage.main() == 1
     assert "讀 xAI 餘額失敗" in capsys.readouterr().err
@@ -570,3 +571,60 @@ def test_codex_review_pr53(db, monkeypatch):
     monkeypatch.setattr(ct.rt_client, "endpoint", lambda *a, **k: "http://x")
     monkeypatch.setattr(sys, "argv", ["x", "--days", "1"])
     assert ct.main() == 1
+
+
+def test_supergrok_collector(tmp_path, monkeypatch, db):
+    """SuperGrok 訂閱：讀 grok login 的 auth.json，問 cli-chat-proxy 的 billing，送每週 % 進看板。"""
+    import base64
+    g = collect_grok_usage
+    now = time.time()
+
+    def jwt(exp):
+        b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+        return f"{b({'alg': 'none'})}.{b({'exp': exp})}.sig"
+    p = tmp_path / "auth.json"
+    p.write_text(json.dumps({g.SG_SIGNIN: {"key": jwt(now + 3600)}}))
+    assert g.read_token(str(p), now=now).count(".") == 2
+    p.write_text(json.dumps({g.SG_SIGNIN: {"key": jwt(now - 10)}}))
+    with pytest.raises(ValueError):  # 過期不送、不續期
+        g.read_token(str(p), now=now)
+    p.write_text(json.dumps({"x": 1}))
+    with pytest.raises(ValueError):
+        g.read_token(str(p), now=now)
+    # billing 解析：百分比、protobuf-json 的 {val}、週期結束時間
+    u = g.parse_billing({"config": {"creditUsagePercent": 37.25, "currentPeriod": {
+        "type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-12-08T01:00:00Z", "end": "2026-12-15T01:00:00Z"}}})
+    assert 37.2 <= u["used"] <= 37.3 and u["resets_at"] == "2026-12-15T01:00:00+00:00"
+    assert u["minutes"] == 10080 and u["period"] == "weekly"
+    assert g.parse_billing({"config": {"onDemandCap": {"val": 200}, "onDemandUsed": {"val": 50}}})["used"] == 25.0
+    assert g.parse_billing({"config": {"creditUsagePercent": {"val": 250}}})["used"] == 100.0
+    for bad in ({}, {"config": {"currentPeriod": {"end": "2026-12-15T01:00:00Z"}}}, [], {"config": {"creditUsagePercent": "nan"}}):
+        with pytest.raises(ValueError):  # 沒有 % 就不送假數字
+            g.parse_billing(bad)
+    assert g._when(1797000000000) and g._when({"seconds": 1797000000}) and g._when("garbage") is None
+    # 權杖只送 cli-chat-proxy，帶 CLI 的認證標頭
+    seen = {}
+
+    class R:
+        def __init__(s, b): s.b = b
+        def read(s, n=-1): return s.b
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+
+    class O:
+        def open(s, req, timeout=0):
+            seen["url"], seen["h"] = req.full_url, dict(req.header_items())
+            return R(json.dumps({"config": {"creditUsagePercent": 12}}).encode())
+    monkeypatch.setattr(g.urllib.request, "build_opener", lambda *a: O())
+    u = g.supergrok_usage("tok123")
+    assert seen["url"].startswith("https://cli-chat-proxy.grok.com/") and seen["h"]["Authorization"] == "Bearer tok123"
+    assert seen["h"]["X-xai-token-auth"] == "xai-grok-cli"
+    rep = g.report_supergrok(u)
+    r = usage.put(rep, "pc", now=now)
+    assert r.get("providers") and r.get("windows") == 1
+    # 自動選來源：有 auth.json 就用訂閱
+    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    assert g._pick("auto") == "supergrok"
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "none"))
+    monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
+    assert g._pick("auto") == ""
