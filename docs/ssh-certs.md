@@ -66,16 +66,23 @@ Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成
 Match User claude-ro,claude-rw
     AuthorizedKeysFile none
     PasswordAuthentication no
-    KbdInteractiveAuthentication no
+    ChannelTimeout session=30m
+    UnusedConnectionTimeout 5m
 ```
 
-（Windows 也加在檔尾；這兩個帳號不能是管理員。）principals 檔與資料夾要歸 root（Windows 是 SYSTEM／Administrators）所有，這兩個帳號本身不能寫。
+（`ChannelTimeout`、`UnusedConnectionTimeout` 要 OpenSSH 9.2 以上；Windows 內建的 OpenSSH 8.x 不認得這兩行，會讓 sshd 起不來，Windows 請拿掉這兩行。這兩個帳號不能是管理員。）
+改完一定先檢查：`sudo sshd -t`，再用 `sudo sshd -T -C user=claude-ro,host=x,addr=127.0.0.1 | grep -iE 'authorizedkeysfile|trustedusercakeys|authorizedprincipalsfile'` 確認實際生效的值（Ubuntu 的 `sshd_config.d/` 片段先讀到的會蓋掉主檔，同一設定項以先讀到的為準）。
+
+除了 authorized_keys，還有別的「留後門」方式，這兩個帳號也要關：
+- Linux：鎖密碼 `sudo passwd -l claude-ro`（rw 同）；把兩個帳號寫進 `/etc/cron.deny`、`/etc/at.deny`；`sudo loginctl disable-linger claude-ro`（rw 同），不讓它們留 `systemd --user` 常駐。
+- Windows：不給這兩個帳號建立排程工作的權限，「啟動」資料夾設成它們不能寫。
+- 不放心時，在被連端排程每 10 分鐘 `pkill -u claude-ro; pkill -u claude-rw`，清掉憑證過期後還留著的程序。principals 檔與資料夾要歸 root（Windows 是 SYSTEM／Administrators）所有，這兩個帳號本身不能寫。
 
 其他帳號原本的 `authorized_keys` 不受影響；確認憑證登入可用之後，再逐步把舊鑰匙收掉。
 
 要知道的限制：
 - 「ro」只靠帳號本身的檔案權限；AI 在那台仍然能執行任何那個帳號能跑的命令。
-- 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。需要的話在被連端設閒置斷線（例如 `ClientAliveInterval 60`、`ClientAliveCountMax 5`）。
+- 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。上面的 `ChannelTimeout`／`UnusedConnectionTimeout` 與定期 `pkill` 就是為了把這段收掉（`ClientAliveInterval` 只會斷「對方已死」的連線，擋不住）。
 
 ## 三、AI 怎麼用
 
