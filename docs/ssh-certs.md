@@ -66,23 +66,32 @@ Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成
 Match User claude-ro,claude-rw
     AuthorizedKeysFile none
     PasswordAuthentication no
+    KbdInteractiveAuthentication no
     ChannelTimeout session=30m
     UnusedConnectionTimeout 5m
 ```
 
-（`ChannelTimeout`、`UnusedConnectionTimeout` 要 OpenSSH 9.2 以上；Windows 內建的 OpenSSH 8.x 不認得這兩行，會讓 sshd 起不來，Windows 請拿掉這兩行。這兩個帳號不能是管理員。）
-改完一定先檢查：`sudo sshd -t`，再用 `sudo sshd -T -C user=claude-ro,host=x,addr=127.0.0.1 | grep -iE 'authorizedkeysfile|trustedusercakeys|authorizedprincipalsfile'` 確認實際生效的值（Ubuntu 的 `sshd_config.d/` 片段先讀到的會蓋掉主檔，同一設定項以先讀到的為準）。
+（`ChannelTimeout`、`UnusedConnectionTimeout` 要 OpenSSH 9.2 以上、`KbdInteractiveAuthentication` 要 8.7 以上；Windows 內建的 OpenSSH 8.x 不認得，會讓 sshd 起不來，Windows 請拿掉這三行。這兩個帳號不能是管理員。`ChannelTimeout`／`UnusedConnectionTimeout` 只能斷「閒置」的連線，擋不住一直有輸出的連線或背景程序，所以下面的「定期清程序」是**必做**。）
+改完一定先檢查：`sudo sshd -t`（重新載入：Ubuntu／Debian 是 `systemctl reload ssh`，RHEL 系是 `systemctl reload sshd`），再用 `sudo sshd -T -C user=claude-ro,host=x,addr=127.0.0.1 | grep -iE 'authorizedkeysfile|trustedusercakeys|authorizedprincipalsfile'` 確認實際生效的值（Ubuntu 的 `sshd_config.d/` 片段先讀到的會蓋掉主檔，同一設定項以先讀到的為準）。
 
-除了 authorized_keys，還有別的「留後門」方式，這兩個帳號也要關：
-- Linux：鎖密碼 `sudo passwd -l claude-ro`（rw 同）；把兩個帳號寫進 `/etc/cron.deny`、`/etc/at.deny`；`sudo loginctl disable-linger claude-ro`（rw 同），不讓它們留 `systemd --user` 常駐。
-- Windows：不給這兩個帳號建立排程工作的權限，「啟動」資料夾設成它們不能寫。
-- 不放心時，在被連端排程每 10 分鐘 `pkill -u claude-ro; pkill -u claude-rw`，清掉憑證過期後還留著的程序。principals 檔與資料夾要歸 root（Windows 是 SYSTEM／Administrators）所有，這兩個帳號本身不能寫。
+除了 authorized_keys，還有別的「留後門」方式，這兩個帳號也要關（**全部必做**）：
+- Linux：
+  - 鎖密碼：`sudo passwd -l claude-ro`（rw 同）
+  - 不准排程：把兩個帳號寫進 `/etc/cron.deny`、`/etc/at.deny`
+  - 不准登出後常駐：`sudo loginctl disable-linger claude-ro`（rw 同），並在 `/etc/systemd/logind.conf` 設 `KillUserProcesses=yes`、`KillExcludeUsers=root`
+  - 定期清程序：root 的排程每 5 分鐘跑一次 `pkill -KILL -u claude-ro; pkill -KILL -u claude-rw`（用 `-KILL`，程序攔不下來）。這會順便切斷超過效期還掛著的連線；AI 要長時間工作就重新領憑證。
+- Windows：
+  - 定期清程序：用系統管理員建一個排程，每 5 分鐘以 SYSTEM 執行 `Get-Process -IncludeUserName | Where-Object { $_.UserName -match '\\claude-(ro|rw)$' } | Stop-Process -Force`
+  - 不准排程：在「本機安全性原則 → 使用者權限指派」不要把這兩個帳號放進「以批次工作登入」，並把 `C:\Windows\System32\Tasks` 對這兩個帳號設拒絕寫入
+  - 「啟動」資料夾（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`）對這兩個帳號設拒絕寫入
+- 建議：在被連端防火牆只准這兩個帳號連回圓桌需要的位址，減少拿它當跳板的機會。
+- 注意：設了 `RevokedKeys` 卻檔案不存在或讀不到時，sshd 會拒絕**所有**公鑰登入；先建好檔再設。
 
 其他帳號原本的 `authorized_keys` 不受影響；確認憑證登入可用之後，再逐步把舊鑰匙收掉。
 
 要知道的限制：
 - 「ro」只靠帳號本身的檔案權限；AI 在那台仍然能執行任何那個帳號能跑的命令。
-- 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。上面的 `ChannelTimeout`／`UnusedConnectionTimeout` 與定期 `pkill` 就是為了把這段收掉（`ClientAliveInterval` 只會斷「對方已死」的連線，擋不住）。
+- 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。真正收掉它們的是上面「必做」的定期清程序（`ChannelTimeout` 只斷閒置連線；`ClientAliveInterval` 只斷「對方已死」的連線，都擋不住）。
 
 ## 三、AI 怎麼用
 
