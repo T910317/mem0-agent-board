@@ -166,3 +166,55 @@ def test_bad_ca_key_no_detail(ca, tmp_path):
     pub = _keygen(tmp_path / "k10")
     with pytest.raises(ValueError, match="CA 鑰匙"):
         ssh_certs.issue("claude", "w680", pub)
+
+
+def _write_acl(ca, acl):
+    (ca / "acl.json").write_text(json.dumps(acl), encoding="utf-8")
+
+
+def test_from_with_spaces_still_enforced(ca, tmp_path):
+    _write_acl(ca, {"hosts": {"w680": {"from": "192.168.100.99/32, 10.0.0.1"}}, "grants": {"claude": {"w680": ["ro"]}}})
+    pub = _keygen(tmp_path / "s1")
+    info = _inspect(ssh_certs.issue("claude", "w680", pub)["cert"], tmp_path)
+    assert "source-address 192.168.100.99/32,10.0.0.1/32" in info
+
+
+@pytest.mark.parametrize("acl", [
+    {"hosts": {"w680": "1.2.3.4/32"}, "grants": {"claude": {"w680": ["ro"]}}},             # 值不是物件
+    {"hosts": {"w680": {"from": ["1.2.3.4/32"]}}, "grants": {"claude": {"w680": ["ro"]}}},  # from 是 list
+    {"hosts": {"w680": {"from": "not-an-ip"}}, "grants": {"claude": {"w680": ["ro"]}}},     # from 解析不過
+    {"hosts": {"w680": {"from": ""}}, "grants": {"claude": {"w680": ["ro"]}}},              # from 空的
+    {"hosts": {"w680": {"from": "1.2.3.4/32"}, "W680": {}}, "grants": {"claude": {"w680": ["ro"]}}},  # 正規化後重名
+    {"hosts": {"192.168.001.1": {}}, "grants": {"claude": {"w680": ["ro"]}}},               # 不合法主機名
+    {"grants": {"claude": {"w680": ["ro"], "W680.": ["rw"]}}},                              # grants 主機重名
+    {"grants": {"claude": {"w680": ["ro"]}, "Claude": {"w680": ["rw"]}}},                   # 身分重名
+    {"grants": {"claude": {"w680": ["ro", "admin"]}}},                                      # 不認得的模式
+    {"grants": [{"claude": {"w680": ["ro"]}}]},                                             # grants 是 list
+    {"max_minutes": "abc", "grants": {"claude": {"w680": ["ro"]}}},
+])
+def test_malformed_acl_fails_closed(ca, tmp_path, acl):
+    _write_acl(ca, acl)
+    pub = _keygen(tmp_path / "s2")
+    with pytest.raises(ValueError, match="權限表"):
+        ssh_certs.issue("claude", "w680", pub)
+
+
+def test_mode_case_and_minutes(ca, tmp_path):
+    pub = _keygen(tmp_path / "s3")
+    assert ssh_certs.issue("claude", "w680", pub, "RO")["mode"] == "ro"
+    with pytest.raises(ValueError, match="至少 1"):
+        ssh_certs.issue("claude", "w680", pub, "ro", -5)
+
+
+def test_ipv6_host(ca, tmp_path):
+    _write_acl(ca, {"grants": {"claude": {"2001:db8::1": ["ro"]}}})
+    pub = _keygen(tmp_path / "s4")
+    out = ssh_certs.issue("claude", "[2001:DB8:0::1]", pub)
+    assert out["principal"] == "2001:db8::1-ro"
+
+
+def test_bad_pubkey_does_not_use_quota(ca, tmp_path, monkeypatch):
+    monkeypatch.setattr(ssh_certs, "RATE_PER_HOUR", 1)
+    with pytest.raises(ValueError):
+        ssh_certs.issue("claude", "w680", "ssh-ed25519 !!!notbase64")
+    ssh_certs.issue("claude", "w680", _keygen(tmp_path / "s5"))

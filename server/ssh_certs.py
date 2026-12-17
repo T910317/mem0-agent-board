@@ -12,12 +12,14 @@
 
 這裡是純函式＋一次 ssh-keygen 子程序，不碰儲存層；兩個檔案任一個不存在＝功能關著。
 """
+import ipaddress
 import json
 import os
 import re
 import secrets
 import subprocess
 import tempfile
+import threading
 import time
 
 import ssh_keys as _sshk
@@ -29,7 +31,8 @@ REASON_MAX = 120
 RATE_PER_HOUR = 30
 _AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
-_recent: dict = {}  # 身分 → 最近一小時的簽發時間（記憶體裡，重開就清；只是防失控迴圈，不是安全邊界）
+_recent: dict = {}
+_rate_lock = threading.Lock()  # 身分 → 最近一小時的簽發時間（記憶體裡，重開就清；只是防失控迴圈，不是安全邊界）
 
 
 class CertError(ValueError):
@@ -45,11 +48,38 @@ def enabled() -> bool:
     return os.path.isfile(ca) and os.path.isfile(acl)
 
 
+def _cidrs(v) -> str:
+    """from 欄：逗號隔開的 IP 或 CIDR。任何一段不合法就整份權限表報錯（寧可拒簽，也不要悄悄變成不限來源）。"""
+    if not isinstance(v, str):
+        raise CertError("權限表 hosts.<主機>.from 要是一段文字（例如 192.168.100.99/32）")
+    out = []
+    for part in v.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(str(ipaddress.ip_network(part, strict=False)))
+        except ValueError:
+            raise CertError("權限表 hosts.<主機>.from 有一段不是合法的 IP／CIDR，整份權限表先停用")
+    if not out:
+        raise CertError("權限表 hosts.<主機>.from 是空的；不限制來源就整個拿掉")
+    return ",".join(out)
+
+
+def _host_key(h) -> str:
+    try:
+        return _sshk.norm_host(str(h))
+    except ValueError:
+        raise CertError("權限表裡有不合法的主機名，整份權限表先停用")
+
+
 def load_acl(path: str) -> dict:
     """權限表（JSON）。每次簽發都重讀，使用者改完不用重開。格式：
     {"max_minutes": 15,
      "hosts": {"w680": {"from": "192.168.100.99/32"}},          # 選填：這台的憑證只准從哪些位址用
      "grants": {"claude-chat": {"w680": ["ro"]}, "codex-vm228": {"w680": ["ro", "rw"]}}}
+    任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過）整份報錯、一張都不簽：
+    寫錯時寧可全停，也不要悄悄放寬。
     """
     try:
         with open(path, encoding="utf-8-sig") as f:
@@ -58,37 +88,39 @@ def load_acl(path: str) -> dict:
         raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL")
     if not isinstance(raw, dict):
         raise CertError("權限表最外層要是 JSON 物件")
+    g_raw, h_raw = raw.get("grants") or {}, raw.get("hosts") or {}
+    if not isinstance(g_raw, dict) or not isinstance(h_raw, dict):
+        raise CertError("權限表的 grants、hosts 都要是 JSON 物件")
     grants = {}
-    for agent, hosts in (raw.get("grants") or {}).items():
-        if not isinstance(hosts, dict):
-            continue
+    for agent, hosts in g_raw.items():
         a = str(agent).strip().lower()
-        if not _AGENT_RE.match(a):
-            continue
+        if not _AGENT_RE.match(a) or not isinstance(hosts, dict):
+            raise CertError("權限表 grants 裡有不合法的身分名或格式，整份權限表先停用")
+        if a in grants:
+            raise CertError("權限表 grants 裡同一個身分出現兩次（大小寫不同也算），整份權限表先停用")
         g = {}
         for h, modes in hosts.items():
-            try:
-                hn = _sshk.norm_host(str(h))
-            except ValueError:
-                continue
-            ms = [m for m in (modes if isinstance(modes, list) else [modes]) if m in MODES]
-            if ms:
-                g[hn] = sorted(set(ms))
+            hn = _host_key(h)
+            if hn in g:
+                raise CertError("權限表 grants 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
+            ms = modes if isinstance(modes, list) else [modes]
+            ms = [str(m).strip().lower() for m in ms]
+            if not ms or any(m not in MODES for m in ms):
+                raise CertError("權限表的模式只能是 ro 或 rw，整份權限表先停用")
+            g[hn] = sorted(set(ms))
         grants[a] = g
     hosts_cfg = {}
-    for h, cfg in (raw.get("hosts") or {}).items():
-        try:
-            hn = _sshk.norm_host(str(h))
-        except ValueError:
-            continue
-        frm = str((cfg or {}).get("from") or "").strip() if isinstance(cfg, dict) else ""
-        if frm and not re.fullmatch(r"[0-9a-fA-F:.,/]{3,200}", frm):
-            frm = ""  # 寫壞了就當沒限制來源，但主體與時效照樣限制
-        hosts_cfg[hn] = {"from": frm}
+    for h, cfg in h_raw.items():
+        hn = _host_key(h)
+        if hn in hosts_cfg:
+            raise CertError("權限表 hosts 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
+        if not isinstance(cfg, dict):
+            raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.168.100.99/32\"}")
+        hosts_cfg[hn] = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
     try:
         mx = int(raw.get("max_minutes") or DEFAULT_MINUTES)
     except (TypeError, ValueError):
-        mx = DEFAULT_MINUTES
+        raise CertError("權限表 max_minutes 要是整數")
     return {"grants": grants, "hosts": hosts_cfg, "max_minutes": max(1, min(mx, HARD_MAX_MINUTES))}
 
 
@@ -105,6 +137,11 @@ def check(acl: dict, agent: str, host: str, mode: str) -> None:
 
 def rate_ok(agent: str, now: float = None) -> bool:
     now = now or time.time()
+    with _rate_lock:
+        return _rate_ok(agent, now)
+
+
+def _rate_ok(agent: str, now: float) -> bool:
     q = [t for t in _recent.get(agent, []) if now - t < 3600]
     if len(q) >= RATE_PER_HOUR:
         _recent[agent] = q
@@ -144,7 +181,7 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
         with open(pub, "w", encoding="ascii") as f:
             f.write(clean)
         try:
-            r = subprocess.run(args + [pub], capture_output=True, text=True, timeout=15)
+            r = subprocess.run(args + [pub], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
         except (OSError, subprocess.TimeoutExpired):
             raise CertError("簽發失敗：圓桌主機叫不動 ssh-keygen（請使用者檢查映像有沒有裝 openssh-client）")
         cert_path = os.path.join(d, "k-cert.pub")
@@ -179,6 +216,8 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     if want < 1:
         raise CertError("minutes 至少 1")
     mins = min(want, acl["max_minutes"])
+    if not _sshk.looks_private(public_key or ""):  # 私鑰在 sign 裡拒（固定訊息）；格式錯的公鑰先擋，不吃額度
+        _sshk.fp_from_public_key((public_key or "").strip())
     if not rate_ok(agent):
         raise CertError(f"一小時內最多領 {RATE_PER_HOUR} 張，請稍後再試（或檢查是不是迴圈在一直領）")
     out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
