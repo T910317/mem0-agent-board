@@ -60,7 +60,7 @@ echo "w680-rw" | sudo tee /etc/ssh/principals/claude-rw   # 可寫帳號只認 w
 Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行；principals 檔用 `Set-Content -Encoding ascii` 寫，PowerShell 5.1 的 `>` 會存成 UTF-16、sshd 讀不懂；路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。預設設定檔結尾有 `Match Group administrators`，兩行要加在它**前面**，加在檔尾就只對管理員生效。
 注意：Windows 管理員群組的帳號會走 `administrators_authorized_keys`，憑證登入請用非管理員帳號當唯讀帳號。
 
-這兩個帳號（尤其 rw）**不能在 sudo、wheel、docker、lxd、adm 這類群組裡**，不然等於拿到 root。
+這兩個帳號（尤其 rw）**不能在 sudo、wheel、docker、lxd、adm、disk、libvirt、shadow 這類群組裡**，不然等於拿到 root。
 
 **這兩個帳號一定要關掉「自己加鑰匙」這條後門**：不然 AI 登入後把自己的公鑰寫進 `~/.ssh/authorized_keys`，之後就能一直登入，「幾分鐘過期」和撤銷全部失效。在 `sshd_config` 檔尾加：
 
