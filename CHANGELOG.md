@@ -4,6 +4,12 @@
 
 ## 下一版（未發布）
 
+**一次性 SSH 鑰匙：`ssh_cert_request`（新工具）**
+- AI 要連某台機器前，先向圓桌領一張「只開這一台、幾分鐘就過期」的 SSH 憑證：AI 自己臨時產生鑰匙、只交公鑰；圓桌查使用者的權限表 `acl.json`（身分 → 主機 → ro/rw），有授權才用 CA 簽。私鑰從不離開 AI，CA 私鑰從不離開圓桌主機；AI 沒有任何工具能改權限表。
+- 憑證只有一個主體 `<主機>-<ro|rw>`（拿去別台不認）、時效預設 10 分鐘（權限表上限，最多 60）、只留終端機（不能轉送埠／代理／X11），可選限制來源位址。每次簽發在 `permissions` 專案留一筆 `sshcert` 紀錄。
+- 沒放 CA 鑰匙或權限表＝功能關著。映像多裝 `openssh-client`（簽章用）；`docker-compose.yml` 多掛 `./data/ssh-ca:/ssh-ca:ro`。設定步驟（含 Linux／Windows 被連端要加的兩行）見 `docs/ssh-certs.md`。
+- 這是圓桌決策 6c9c0bcf（Agent 預設沒有 SSH、圓桌查 ACL 發憑證）的第一步；SSH 鑰匙盤點（`ssh_key_*`）照舊。
+
 **Grok 收集器改問官方 CLI**
 - Grok Build CLI 2.x 改用 Cursor 的登入，`collect_grok_usage.py` 讀不到新版的登入檔。現在先直接叫 `grok usage --json`（CLI 自己管登入、續期），讀不懂就印出欄位名稱、不送假數字；舊的讀權杖路線留作備援。找 `grok` 的順序：`GROK_BIN`、PATH、`~/.grok/bin`、`~/.local/bin`。
 
