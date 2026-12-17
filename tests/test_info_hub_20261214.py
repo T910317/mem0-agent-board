@@ -702,7 +702,7 @@ def test_grok_cli_usage(tmp_path, monkeypatch, capsys):
         f.chmod(0o755)
         return str(f)
     ok = json.dumps({"status": "ok", "usedPercent": 60, "period": "weekly", "resetsAt": "2026-12-21T23:31:00Z", "partialFailure": None})
-    b = fake("loading...\n" + ok)
+    b = fake("loading {cache}...\n" + ok)
     u = g.cli_usage(b)
     assert u == {"used": 60.0, "resets_at": "2026-12-21T23:31:00+00:00", "minutes": 10080, "period": "weekly"}
     for bad in ({"status": "error", "usedPercent": 1}, {"status": "ok", "usedPercent": 150}, {"status": "ok", "usedPercent": None},

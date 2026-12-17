@@ -240,23 +240,34 @@ def parse_cli(data) -> dict:
 
 
 def cli_usage(binpath: str) -> dict:
-    """跑 grok usage --json（關掉 stdin、限時、限輸出大小），回 parse_cli 的結果。"""
+    """跑 grok usage --json（關掉 stdin、限時、限輸出大小），回 parse_cli 的結果。
+    開新的行程群組，逾時就連同 grok 叫出來的小幫手一起收掉，免得每 30 分鐘留一隻孤兒（金魚 12/17）。"""
+    import signal
+    p = subprocess.Popen([binpath, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        r = subprocess.run([binpath, "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=CLI_TIMEOUT, check=False)
+        raw, _ = p.communicate(timeout=CLI_TIMEOUT)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        p.communicate()
         raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
-    if r.returncode != 0:
-        raise ValueError(f"grok usage 結束碼 {r.returncode}（沒登入？在這台跑 grok login）")
-    out = r.stdout[:CLI_MAX_OUT].decode("utf-8", errors="replace")
-    i = out.find("{")
-    if i < 0:
-        raise ValueError("grok usage 沒有輸出 JSON（這版 CLI 可能沒有 --json）")
-    try:
-        data = json.JSONDecoder().raw_decode(out[i:])[0]
-    except ValueError:
-        raise ValueError("grok usage 的 JSON 壞掉")
-    return parse_cli(data)
+    if p.returncode != 0:
+        raise ValueError(f"grok usage 結束碼 {p.returncode}（沒登入？在這台跑 grok login）")
+    out = raw[:CLI_MAX_OUT].decode("utf-8", errors="replace")
+    dec, i, broke = json.JSONDecoder(), out.find("{"), False
+    while i >= 0:  # 前面若有帶大括號的訊息行，往後找下一個能解的 JSON
+        try:
+            data = dec.raw_decode(out[i:])[0]
+        except ValueError:
+            broke, i = True, out.find("{", i + 1)
+            continue
+        if isinstance(data, dict):
+            return parse_cli(data)
+        i = out.find("{", i + 1)
+    raise ValueError("grok usage 的 JSON 壞掉" if broke else "grok usage 沒有輸出 JSON（這版 CLI 可能沒有 --json）")
 
 
 def _pick(src: str) -> str:
