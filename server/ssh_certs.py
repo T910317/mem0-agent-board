@@ -48,6 +48,22 @@ def enabled() -> bool:
     return os.path.isfile(ca) and os.path.isfile(acl)
 
 
+def _no_dup(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise CertError("權限表裡同一層有重複的欄位名（JSON 只會留最後一個），整份權限表先停用")
+        d[k] = v
+    return d
+
+
+def _no_const(_c):
+    raise CertError("權限表不能有 Infinity／NaN")
+
+
+MIN_PREFIX = {4: 16, 6: 48}  # from 最寬只到 /16（IPv4）、/48（IPv6）：打錯成 /2、0.0.0.0/0 這種等於不限來源，拒收
+
+
 def _cidrs(v) -> str:
     """from 欄：逗號隔開的 IP 或 CIDR。任何一段不合法就整份權限表報錯（寧可拒簽，也不要悄悄變成不限來源）。"""
     if not isinstance(v, str):
@@ -58,9 +74,12 @@ def _cidrs(v) -> str:
         if not part:
             continue
         try:
-            out.append(str(ipaddress.ip_network(part, strict=False)))
+            net = ipaddress.ip_network(part, strict=True)  # 192.168.100.99/2 這種主機位元不為零的打錯寫法直接拒
         except ValueError:
-            raise CertError("權限表 hosts.<主機>.from 有一段不是合法的 IP／CIDR，整份權限表先停用")
+            raise CertError("權限表 hosts.<主機>.from 有一段不是合法的 IP／CIDR（例如 192.168.100.99/32），整份權限表先停用")
+        if net.prefixlen < MIN_PREFIX[net.version]:
+            raise CertError("權限表 hosts.<主機>.from 的網段太寬（IPv4 最寬 /16、IPv6 最寬 /48），整份權限表先停用")
+        out.append(str(net))
     if not out:
         raise CertError("權限表 hosts.<主機>.from 是空的；不限制來源就整個拿掉")
     return ",".join(out)
@@ -83,7 +102,9 @@ def load_acl(path: str) -> dict:
     """
     try:
         with open(path, encoding="utf-8-sig") as f:
-            raw = json.load(f)
+            raw = json.load(f, object_pairs_hook=_no_dup, parse_constant=_no_const)
+    except CertError:
+        raise
     except (OSError, ValueError):
         raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL")
     if not isinstance(raw, dict):
@@ -173,6 +194,10 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
         raise CertError("這看起來是私鑰！私鑰永遠不要交出去，只給 .pub 檔那一行（已拒絕，沒有存也沒有回顯）")
     fp, _algo = _sshk.fp_from_public_key(line)
     parts = line.split()
+    if parts[0] == "ssh-dss":
+        raise CertError("不收 DSA 鑰匙；請用 ssh-keygen -t ed25519 產生")
+    if parts[0] == "ssh-rsa" and len(parts[1]) < 360:  # 2048 位元的 RSA 公鑰 base64 約 372 碼；1024 位元約 200 碼
+        raise CertError("RSA 鑰匙太短；請用 ssh-keygen -t ed25519 產生")
     clean = f"{parts[0]} {parts[1]}\n"  # 註解丟掉
     principal = f"{host}-{mode}"
     serial = secrets.randbits(62)

@@ -245,3 +245,34 @@ def test_denied_requests_count_toward_rate(ca, tmp_path, monkeypatch):
             ssh_certs.issue("claude", "mac-mini", pub)
     with pytest.raises(ValueError, match="一小時內"):
         ssh_certs.issue("claude", "w680", pub)
+
+
+@pytest.mark.parametrize("text", [
+    '{"grants": {"claude": {"w680": ["ro"]}}, "grants": {"claude": {"w680": ["rw"]}}}',
+    '{"hosts": {"w680": {"from": "10.0.0.1/32"}}, "hosts": {}, "grants": {"claude": {"w680": ["ro"]}}}',
+    '{"max_minutes": 5, "max_minutes": 60, "grants": {"claude": {"w680": ["ro"]}}}',
+    '{"grants": {"claude": {"w680": ["ro"], "w680": ["rw"]}}}',
+    '{"max_minutes": Infinity, "grants": {"claude": {"w680": ["ro"]}}}',
+])
+def test_duplicate_keys_fail_closed(ca, tmp_path, text):
+    (ca / "acl.json").write_text(text, encoding="utf-8")
+    pub = _keygen(tmp_path / "d1")
+    with pytest.raises(ValueError, match="權限表"):
+        ssh_certs.issue("claude", "w680", pub)
+
+
+@pytest.mark.parametrize("frm", ["192.168.100.99/2", "0.0.0.0/0", "::/0", "10.0.0.0/8"])
+def test_too_wide_from_refused(ca, tmp_path, frm):
+    (ca / "acl.json").write_text(json.dumps({"hosts": {"w680": {"from": frm}}, "grants": {"claude": {"w680": ["ro"]}}}),
+                                 encoding="utf-8")
+    pub = _keygen(tmp_path / "d2")
+    with pytest.raises(ValueError, match="權限表"):
+        ssh_certs.issue("claude", "w680", pub)
+
+
+def test_weak_keys_refused(ca, tmp_path):
+    subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "1024", "-N", "", "-f", str(tmp_path / "r1")], check=True)
+    with pytest.raises(ValueError, match="RSA"):
+        ssh_certs.issue("claude", "w680", (tmp_path / "r1.pub").read_text())
+    subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "3072", "-N", "", "-f", str(tmp_path / "r3")], check=True)
+    assert ssh_certs.issue("claude", "w680", (tmp_path / "r3.pub").read_text())["principal"] == "w680-ro"
