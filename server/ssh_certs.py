@@ -139,6 +139,8 @@ def load_acl(path: str) -> dict:
             raise CertError("權限表 hosts 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
         if not isinstance(cfg, dict):
             raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.168.100.99/32\"}")
+        if not cfg:
+            raise CertError("權限表 hosts.<主機> 是空的；不限制來源就整台拿掉，不要留空物件")
         if set(cfg) - {"from"}:
             raise CertError("權限表 hosts.<主機> 只能有 from 這個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
         if not any(hn in g for g in grants.values()):

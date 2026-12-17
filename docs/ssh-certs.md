@@ -60,7 +60,22 @@ echo "w680-rw" | sudo tee /etc/ssh/principals/claude-rw   # 可寫帳號只認 w
 Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。預設設定檔結尾有 `Match Group administrators`，兩行要加在它**前面**，加在檔尾就只對管理員生效。
 注意：Windows 管理員群組的帳號會走 `administrators_authorized_keys`，憑證登入請用非管理員帳號當唯讀帳號。
 
-這台機器原本的 `authorized_keys` 不受影響；確認憑證登入可用之後，再逐步把舊鑰匙收掉。
+**這兩個帳號一定要關掉「自己加鑰匙」這條後門**：不然 AI 登入後把自己的公鑰寫進 `~/.ssh/authorized_keys`，之後就能一直登入，「幾分鐘過期」和撤銷全部失效。在 `sshd_config` 檔尾加：
+
+```
+Match User claude-ro,claude-rw
+    AuthorizedKeysFile none
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+```
+
+（Windows 也加在檔尾；這兩個帳號不能是管理員。）principals 檔與資料夾要歸 root（Windows 是 SYSTEM／Administrators）所有，這兩個帳號本身不能寫。
+
+其他帳號原本的 `authorized_keys` 不受影響；確認憑證登入可用之後，再逐步把舊鑰匙收掉。
+
+要知道的限制：
+- 「ro」只靠帳號本身的檔案權限；AI 在那台仍然能執行任何那個帳號能跑的命令。
+- 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。需要的話在被連端設閒置斷線（例如 `ClientAliveInterval 60`、`ClientAliveCountMax 5`）。
 
 ## 三、AI 怎麼用
 

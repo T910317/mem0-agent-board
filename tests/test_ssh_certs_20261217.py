@@ -276,3 +276,9 @@ def test_weak_keys_refused(ca, tmp_path):
         ssh_certs.issue("claude", "w680", (tmp_path / "r1.pub").read_text())
     subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "3072", "-N", "", "-f", str(tmp_path / "r3")], check=True)
     assert ssh_certs.issue("claude", "w680", (tmp_path / "r3.pub").read_text())["principal"] == "w680-ro"
+
+
+def test_empty_host_cfg_refused(ca, tmp_path):
+    (ca / "acl.json").write_text(json.dumps({"hosts": {"w680": {}}, "grants": {"claude": {"w680": ["ro"]}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="權限表"):
+        ssh_certs.issue("claude", "w680", _keygen(tmp_path / "e1"))
