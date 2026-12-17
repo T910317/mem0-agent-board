@@ -702,7 +702,7 @@ def test_grok_cli_usage(tmp_path, monkeypatch, capsys):
         f.chmod(0o755)
         return str(f)
     ok = json.dumps({"status": "ok", "usedPercent": 60, "period": "weekly", "resetsAt": "2026-12-21T23:31:00Z", "partialFailure": None})
-    b = fake("loading {cache}...\n" + ok)
+    b = fake('loading {cache} {"cache": "warm"}...\n' + ok)
     u = g.cli_usage(b)
     assert u == {"used": 60.0, "resets_at": "2026-12-21T23:31:00+00:00", "minutes": 10080, "period": "weekly"}
     for bad in ({"status": "error", "usedPercent": 1}, {"status": "ok", "usedPercent": 150}, {"status": "ok", "usedPercent": None},
@@ -710,6 +710,12 @@ def test_grok_cli_usage(tmp_path, monkeypatch, capsys):
         with pytest.raises(ValueError):
             g.parse_cli(bad)
     assert g.parse_cli({"billing": {"config": {"creditUsagePercent": 7}}})["used"] == 7.0
+    with pytest.raises(ValueError):  # 別種格式也要看 status
+        g.parse_cli({"status": "error", "billing": {"config": {"creditUsagePercent": 7}}})
+    monkeypatch.setattr(g, "CLI_MAX_OUT", 100)
+    with pytest.raises(ValueError):
+        g.cli_usage(fake("x" * 500 + ok))
+    monkeypatch.setattr(g, "CLI_MAX_OUT", 256 * 1024)
     with pytest.raises(ValueError):
         g.cli_usage(fake(ok, code=3))
     with pytest.raises(ValueError):

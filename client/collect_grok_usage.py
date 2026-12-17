@@ -218,12 +218,12 @@ def parse_cli(data) -> dict:
     """grok usage --json 的輸出 → {used, resets_at, minutes, period}。看不懂就丟 ValueError（不送假數字）。"""
     if not isinstance(data, dict):
         raise ValueError("grok usage 回的不是物件")
+    st = data.get("status")  # 不管哪種格式，先看有沒有報錯（Codex 審查）
+    if st is not None and str(st).lower() != "ok":
+        raise ValueError(f"grok usage 狀態不是 ok（{str(st)[:40]}）")
+    if data.get("partialFailure") not in (None, False):
+        raise ValueError("grok usage 只拿到部分資料（partialFailure），先不送")
     if "usedPercent" in data:
-        st = data.get("status")
-        if st is not None and str(st).lower() != "ok":
-            raise ValueError(f"grok usage 狀態不是 ok（{str(st)[:40]}）")
-        if data.get("partialFailure") not in (None, False):
-            raise ValueError("grok usage 只拿到部分資料（partialFailure），先不送")
         used = _val(data.get("usedPercent"))
         if used is None or not 0 <= used <= 100:
             raise ValueError("grok usage 的 usedPercent 不是 0～100 的數字")
@@ -243,21 +243,45 @@ def cli_usage(binpath: str) -> dict:
     """跑 grok usage --json（關掉 stdin、限時、限輸出大小），回 parse_cli 的結果。
     開新的行程群組，逾時就連同 grok 叫出來的小幫手一起收掉，免得每 30 分鐘留一隻孤兒（金魚 12/17）。"""
     import signal
+    import select
     p = subprocess.Popen([binpath, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, start_new_session=True)
-    try:
-        raw, _ = p.communicate(timeout=CLI_TIMEOUT)
-    except subprocess.TimeoutExpired:
+
+    def kill():
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except OSError:
             p.kill()
-        p.communicate()
-        raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
+        p.wait()
+    buf, end = bytearray(), time.monotonic() + CLI_TIMEOUT
+    try:
+        while True:  # 邊讀邊限大小，不讓吵鬧的 CLI 把記憶體吃光（Codex 審查）
+            left = end - time.monotonic()
+            if left <= 0:
+                kill()
+                raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
+            r, _, _ = select.select([p.stdout], [], [], min(left, 1.0))
+            if not r:
+                continue
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > CLI_MAX_OUT:
+                kill()
+                raise ValueError("grok usage 輸出太大，先不送")
+        try:
+            p.wait(timeout=max(0.1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            kill()
+            raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
+    finally:
+        p.stdout.close()
+    raw = bytes(buf)
     if p.returncode != 0:
         raise ValueError(f"grok usage 結束碼 {p.returncode}（沒登入？在這台跑 grok login）")
     out = raw[:CLI_MAX_OUT].decode("utf-8", errors="replace")
-    dec, i, broke = json.JSONDecoder(), out.find("{"), False
+    dec, i, broke, last, other = json.JSONDecoder(), out.find("{"), False, None, None
     while i >= 0:  # 前面若有帶大括號的訊息行，往後找下一個能解的 JSON
         try:
             data = dec.raw_decode(out[i:])[0]
@@ -265,8 +289,14 @@ def cli_usage(binpath: str) -> dict:
             broke, i = True, out.find("{", i + 1)
             continue
         if isinstance(data, dict):
-            return parse_cli(data)
+            try:
+                return parse_cli(data)
+            except ValueError as e:  # 前面訊息裡夾的小 JSON 不算，往後找；都不行就報第一個看起來像用量的錯
+                last = last or (e if ("status" in data or "usedPercent" in data) else None)
+                other = other or e
         i = out.find("{", i + 1)
+    if last or other:
+        raise last or other
     raise ValueError("grok usage 的 JSON 壞掉" if broke else "grok usage 沒有輸出 JSON（這版 CLI 可能沒有 --json）")
 
 
