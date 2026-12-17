@@ -88,7 +88,9 @@ def load_acl(path: str) -> dict:
         raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL")
     if not isinstance(raw, dict):
         raise CertError("權限表最外層要是 JSON 物件")
-    g_raw, h_raw = raw.get("grants") or {}, raw.get("hosts") or {}
+    if set(raw) - {"max_minutes", "hosts", "grants"}:
+        raise CertError("權限表最外層只能有 max_minutes、hosts、grants（有打錯字的欄位），整份權限表先停用")
+    g_raw, h_raw = raw.get("grants", {}), raw.get("hosts", {})
     if not isinstance(g_raw, dict) or not isinstance(h_raw, dict):
         raise CertError("權限表的 grants、hosts 都要是 JSON 物件")
     grants = {}
@@ -116,12 +118,15 @@ def load_acl(path: str) -> dict:
             raise CertError("權限表 hosts 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
         if not isinstance(cfg, dict):
             raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.168.100.99/32\"}")
+        if set(cfg) - {"from"}:
+            raise CertError("權限表 hosts.<主機> 只能有 from 這個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
+        if not any(hn in g for g in grants.values()):
+            raise CertError("權限表 hosts 裡有一台主機在 grants 裡找不到（名字要寫得一模一樣），整份權限表先停用")
         hosts_cfg[hn] = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
-    try:
-        mx = int(raw.get("max_minutes") or DEFAULT_MINUTES)
-    except (TypeError, ValueError):
-        raise CertError("權限表 max_minutes 要是整數")
-    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": max(1, min(mx, HARD_MAX_MINUTES))}
+    mx = raw.get("max_minutes", DEFAULT_MINUTES)
+    if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
+        raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
+    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": mx}
 
 
 def check(acl: dict, agent: str, host: str, mode: str) -> None:
@@ -210,16 +215,16 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         raise CertError("host 要寫權限表上的主機名或 IP（不要帶帳號@或:埠號）")
     mode = (mode or "ro").strip().lower()
     why = clean_reason(reason)
-    acl = load_acl(acl_path)
-    check(acl, agent, h, mode)
     want = int(minutes or DEFAULT_MINUTES)
     if want < 1:
         raise CertError("minutes 至少 1")
-    mins = min(want, acl["max_minutes"])
     if not _sshk.looks_private(public_key or ""):  # 私鑰在 sign 裡拒（固定訊息）；格式錯的公鑰先擋，不吃額度
         _sshk.fp_from_public_key((public_key or "").strip())
-    if not rate_ok(agent):
+    if not rate_ok(agent):  # 在查權限表之前：被拒的請求也算次數，亂試會被擋
         raise CertError(f"一小時內最多領 {RATE_PER_HOUR} 張，請稍後再試（或檢查是不是迴圈在一直領）")
+    acl = load_acl(acl_path)
+    check(acl, agent, h, mode)
+    mins = min(want, acl["max_minutes"])
     out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
     out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60})
     return out

@@ -44,7 +44,7 @@ chmod 600 ca_key
 
 把 `ca_key.pub` 放上去，再讓 sshd 只認「這台的主體」。唯讀／可寫靠**兩個不同的帳號**分開（唯讀帳號本身沒有寫入權限）。
 
-Linux（`/etc/ssh/sshd_config` 加兩行，然後 `systemctl reload ssh`）：
+Linux（`/etc/ssh/sshd_config` 加兩行，**一定要放在所有 `Match` 區塊之前**，然後 `sudo sshd -t && systemctl reload ssh`）：
 
 ```
 TrustedUserCAKeys /etc/ssh/roundtable_ca.pub
@@ -52,11 +52,12 @@ AuthorizedPrincipalsFile /etc/ssh/principals/%u
 ```
 
 ```bash
+sudo mkdir -p /etc/ssh/principals
 echo "w680-ro" | sudo tee /etc/ssh/principals/claude-ro   # 唯讀帳號只認 w680-ro
 echo "w680-rw" | sudo tee /etc/ssh/principals/claude-rw   # 可寫帳號只認 w680-rw
 ```
 
-Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。
+Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。預設設定檔結尾有 `Match Group administrators`，兩行要加在它**前面**，加在檔尾就只對管理員生效。
 注意：Windows 管理員群組的帳號會走 `administrators_authorized_keys`，憑證登入請用非管理員帳號當唯讀帳號。
 
 這台機器原本的 `authorized_keys` 不受影響；確認憑證登入可用之後，再逐步把舊鑰匙收掉。
@@ -80,4 +81,5 @@ rm /tmp/rt_w680 /tmp/rt_w680.pub /tmp/rt_w680-cert.pub # 4. 用完刪掉
 - 時效從簽發前 1 分鐘起算（容忍時鐘誤差）到 N 分鐘後。
 - 同一身分一小時最多 30 張（防迴圈，不是安全邊界）。
 - 看起來像私鑰的輸入整筆拒收，不存、不回顯；公鑰本體不存，只存指紋。
-- 撤銷：短時效本身就是撤銷；要立刻作廢，可在機器上設 `RevokedKeys` 加序號，或直接從權限表拿掉身分（下一張就領不到）。
+- 撤銷：短時效本身就是撤銷；要立刻作廢某一張，在機器上用 KRL（`ssh-keygen -k -f revoked.krl -s ca_key.pub 序號清單`，再設 `RevokedKeys`；純文字檔不能寫序號），或直接從權限表拿掉身分（下一張就領不到）。
+- 權限表任何一處寫錯（多了不認得的欄位、大小寫打錯、型別不對、主機重名、hosts 有 grants 沒有的主機、from 解析不過、max_minutes 不是 1～60 整數）整份停用、一張都不簽，寧可全停也不悄悄放寬。

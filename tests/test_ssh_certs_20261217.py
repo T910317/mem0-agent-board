@@ -218,3 +218,30 @@ def test_bad_pubkey_does_not_use_quota(ca, tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         ssh_certs.issue("claude", "w680", "ssh-ed25519 !!!notbase64")
     ssh_certs.issue("claude", "w680", _keygen(tmp_path / "s5"))
+
+
+@pytest.mark.parametrize("acl", [
+    {"hosts": {"w680": {"From": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},   # 欄位大小寫打錯
+    {"host": {"w680": {"from": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},    # 頂層打錯
+    {"hosts": [], "grants": {"claude": {"w680": ["ro"]}}},
+    {"hosts": {"192.168.100.69": {"from": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},  # 對不上
+    {"max_minutes": 1e999, "grants": {"claude": {"w680": ["ro"]}}},
+    {"max_minutes": 0, "grants": {"claude": {"w680": ["ro"]}}},
+    {"max_minutes": 61, "grants": {"claude": {"w680": ["ro"]}}},
+    {"max_minutes": True, "grants": {"claude": {"w680": ["ro"]}}},
+])
+def test_typos_fail_closed(ca, tmp_path, acl):
+    (ca / "acl.json").write_text(json.dumps(acl), encoding="utf-8")
+    pub = _keygen(tmp_path / "t1")
+    with pytest.raises(ValueError, match="權限表"):
+        ssh_certs.issue("claude", "w680", pub)
+
+
+def test_denied_requests_count_toward_rate(ca, tmp_path, monkeypatch):
+    monkeypatch.setattr(ssh_certs, "RATE_PER_HOUR", 2)
+    pub = _keygen(tmp_path / "t2")
+    for _ in range(2):
+        with pytest.raises(ValueError, match="沒有授權"):
+            ssh_certs.issue("claude", "mac-mini", pub)
+    with pytest.raises(ValueError, match="一小時內"):
+        ssh_certs.issue("claude", "w680", pub)
