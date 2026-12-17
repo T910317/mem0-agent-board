@@ -10,7 +10,8 @@
    用量欄位沒有正式文件（CodexBar、9router 等開源工具都這樣讀），xAI 改版就可能壞，壞了會印錯誤、不送假數字。
    權杖只送 cli-chat-proxy.grok.com、不跟轉址、不印、不存；也不幫你續期（續期會用掉 CLI 的 refresh token，
    害 CLI 被登出），過期了請在那台電腦跑一次 `grok login`（權杖大約 7 天一換，平常用 grok 會自己續）。
-   GROK_HOME 有設就讀 $GROK_HOME/auth.json。
+   GROK_HOME 有設就讀 $GROK_HOME/auth.json。權杖格子：舊版 "https://accounts.x.ai/sign-in"，
+   Grok CLI 2.x 新版 "cursor::session"（字串或含 key／access_token 的物件都認），別的格子一律不碰。
 
 2. xAI API 預付餘額（--source api；有 XAI_MANAGEMENT_KEY 就用這個）
    官方管理 API：GET /v1/billing/teams/{team_id}/prepaid/balance。
@@ -42,6 +43,8 @@ import rt_client  # noqa: E402
 API = "https://management-api.x.ai"
 SG_BILLING = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 SG_SIGNIN = "https://accounts.x.ai/sign-in"  # auth.json 裡登入權杖那一格的名字（grok-build README）
+SG_SESSION = "cursor::session"  # Grok CLI 2.x 新版 auth.json 只剩這一格（VM213 實測 2.0.21，12/17）
+SG_SLOTS = (SG_SIGNIN, SG_SESSION)  # 只認 Grok CLI 自己寫的這兩格，不拿別家的權杖去試
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -93,9 +96,20 @@ def read_token(path: str = None, now: float = None) -> str:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("auth.json 格式不對")
-    ent = data.get(SG_SIGNIN)  # 只認 x.ai 登入那一格，不拿別家的權杖去試
-    tok = (ent.get("key") or ent.get("access_token")) if isinstance(ent, dict) else None
-    if not isinstance(tok, str) or not re.fullmatch(r"[\x21-\x7e]{10,8192}", tok):
+    tok, ent = None, {}
+    for slot in SG_SLOTS:  # 舊版 accounts.x.ai 優先，新版 cursor::session 其次
+        e = data.get(slot)
+        if isinstance(e, str):
+            cand, e = e, {}
+        elif isinstance(e, dict):
+            cand = next((e[k] for k in ("key", "access_token", "accessToken", "token")
+                         if isinstance(e.get(k), str)), None)
+        else:
+            continue
+        if isinstance(cand, str) and re.fullmatch(r"[\x21-\x7e]{10,8192}", cand):
+            tok, ent = cand, e
+            break
+    if tok is None:
         raise ValueError("auth.json 裡找不到登入權杖（先在這台電腦跑 grok login）")
     exp = _jwt_exp(tok)
     for k in ("expires_at", "expiresAt"):

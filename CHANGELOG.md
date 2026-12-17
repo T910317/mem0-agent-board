@@ -15,6 +15,7 @@
 **Grok 收集器支援 SuperGrok 訂閱**
 - `client/collect_grok_usage.py` 新增 SuperGrok 訂閱來源：讀這台電腦 `grok login`（Grok Build CLI）的登入，看「每週用量池」用了幾 %、幾時重置，送進額度看板。有 `~/.grok/auth.json` 就自動用這個，原本的 API 預付餘額（管理金鑰）照舊可用（`--source api`）。
 - ⚠ xAI 沒有公開的訂閱用量 API；這裡跟官方 CLI 的 /usage 問同一個地方（cli-chat-proxy），xAI 改版可能會壞，壞了只印錯誤、不送假數字。權杖只送 grok 官方網域、不印、不存、不幫忙續期（免得把 CLI 登出），過期請在那台電腦重跑 `grok login`。
+- 支援 Grok CLI 2.x 的新版登入檔：`auth.json` 只剩 `cursor::session` 一格時也讀得到（字串或物件都認）；舊版 `accounts.x.ai` 那格還在就優先用。其他格子照舊不碰。
 
 **自動更新：`./install.sh update`**
 - 給排程每幾分鐘叫一次：遠端分支沒新提交就安靜結束；有就快轉、重建、驗收（提交編號、儲存層、MCP 讀取與搜尋），沒過自動退回原本的提交，並記住壞提交不反覆重試。

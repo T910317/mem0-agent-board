@@ -687,3 +687,33 @@ def test_supergrok_codex_review(db):
     usage.put(g.report_supergrok({"used": 10.0, "resets_at": None, "minutes": 10080, "period": "weekly"}), "pc", now=now + 60)
     p = next(x for x in usage.overview(now + 120)["providers"] if x["id"] == "grok")
     assert "credits_balance" not in p and p["windows"]
+
+
+def test_supergrok_cli2_session_slot(tmp_path):
+    """Grok CLI 2.0.21（VM213 12/17）：auth.json 只剩 cursor::session 一格，也要讀得到；舊格優先、怪格不碰。"""
+    import base64
+    g = collect_grok_usage
+    now = time.time()
+
+    def jwt(exp):
+        b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+        return f"{b({'alg': 'none'})}.{b({'exp': exp})}.sig"
+    p = tmp_path / "auth.json"
+    good, old = jwt(now + 3600), jwt(now + 7200)
+    for shape in ({g.SG_SESSION: good}, {g.SG_SESSION: {"key": good}}, {g.SG_SESSION: {"accessToken": good}},
+                  {g.SG_SESSION: {"token": good, "key": 5}}):
+        p.write_text(json.dumps(shape))
+        assert g.read_token(str(p), now=now) == good
+    p.write_text(json.dumps({g.SG_SESSION: {"key": good}, g.SG_SIGNIN: {"key": old}}))
+    assert g.read_token(str(p), now=now) == old  # 舊格還在就用舊格
+    p.write_text(json.dumps({g.SG_SIGNIN: ["list"], g.SG_SESSION: {"key": good}}))
+    assert g.read_token(str(p), now=now) == good  # 舊格壞掉就看新格
+    p.write_text(json.dumps({g.SG_SESSION: {"key": jwt(now - 10)}}))
+    with pytest.raises(ValueError):  # 過期照樣不送
+        g.read_token(str(p), now=now)
+    p.write_text(json.dumps({g.SG_SESSION: {"key": "short"}, "cursor::other": {"key": good}}))
+    with pytest.raises(ValueError):  # 不認的格子不碰
+        g.read_token(str(p), now=now)
+    p.write_text(json.dumps({g.SG_SESSION: 12345}))
+    with pytest.raises(ValueError):
+        g.read_token(str(p), now=now)
