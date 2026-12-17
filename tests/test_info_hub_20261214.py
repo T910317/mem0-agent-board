@@ -701,7 +701,8 @@ def test_supergrok_cli2_session_slot(tmp_path):
     p = tmp_path / "auth.json"
     good, old = jwt(now + 3600), jwt(now + 7200)
     for shape in ({g.SG_SESSION: good}, {g.SG_SESSION: {"key": good}}, {g.SG_SESSION: {"accessToken": good}},
-                  {g.SG_SESSION: {"token": good, "key": 5}}):
+                  {g.SG_SESSION: {"token": good, "key": 5}}, {g.SG_SESSION: {"key": "", "access_token": good}},
+                  {g.SG_SIGNIN: {"key": "", "access_token": good}}):
         p.write_text(json.dumps(shape))
         assert g.read_token(str(p), now=now) == good
     p.write_text(json.dumps({g.SG_SESSION: {"key": good}, g.SG_SIGNIN: {"key": old}}))

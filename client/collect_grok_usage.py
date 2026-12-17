@@ -103,7 +103,7 @@ def read_token(path: str = None, now: float = None) -> str:
             cand, e = e, {}
         elif isinstance(e, dict):
             cand = next((e[k] for k in ("key", "access_token", "accessToken", "token")
-                         if isinstance(e.get(k), str)), None)
+                         if isinstance(e.get(k), str) and re.fullmatch(r"[\x21-\x7e]{10,8192}", e[k])), None)
         else:
             continue
         if isinstance(cand, str) and re.fullmatch(r"[\x21-\x7e]{10,8192}", cand):
