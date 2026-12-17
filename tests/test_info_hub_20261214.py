@@ -344,7 +344,7 @@ def test_grok_bad_shape_is_one_line_error(monkeypatch, capsys):
     monkeypatch.setattr(collect_grok_usage.urllib.request, "build_opener", lambda *a: O())
     monkeypatch.setenv("XAI_MANAGEMENT_KEY", "k")
     monkeypatch.setenv("XAI_TEAM_ID", "t")
-    monkeypatch.setenv("GROK_HOME", "/nonexistent-grok-home")
+    monkeypatch.setenv("GROK_BIN", "/nonexistent-grok-bin"); monkeypatch.setenv("GROK_HOME", "/nonexistent-grok-home")
     monkeypatch.setattr(sys, "argv", ["x"])
     assert collect_grok_usage.main() == 1
     assert "讀 xAI 餘額失敗" in capsys.readouterr().err
@@ -623,9 +623,9 @@ def test_supergrok_collector(tmp_path, monkeypatch, db):
     r = usage.put(rep, "pc", now=now)
     assert r.get("providers") and r.get("windows") == 1
     # 自動選來源：有 auth.json 就用訂閱
-    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    monkeypatch.setenv("GROK_BIN", "/nonexistent-grok-bin"); monkeypatch.setenv("GROK_HOME", str(tmp_path))
     assert g._pick("auto") == "supergrok"
-    monkeypatch.setenv("GROK_HOME", str(tmp_path / "none"))
+    monkeypatch.setenv("GROK_BIN", "/nonexistent-grok-bin"); monkeypatch.setenv("GROK_HOME", str(tmp_path / "none"))
     monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
     assert g._pick("auto") == ""
 
@@ -636,7 +636,7 @@ def test_supergrok_goldfish_round1(tmp_path, monkeypatch, capsys):
     g = collect_grok_usage
     tok = "SECRETtok_" + "x" * 30
     (tmp_path / "auth.json").write_text(json.dumps({g.SG_SIGNIN: {"key": tok}, "other": {"key": "notme" * 3}}))
-    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    monkeypatch.setenv("GROK_BIN", "/nonexistent-grok-bin"); monkeypatch.setenv("GROK_HOME", str(tmp_path))
     monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
     got = {}
 
@@ -687,3 +687,42 @@ def test_supergrok_codex_review(db):
     usage.put(g.report_supergrok({"used": 10.0, "resets_at": None, "minutes": 10080, "period": "weekly"}), "pc", now=now + 60)
     p = next(x for x in usage.overview(now + 120)["providers"] if x["id"] == "grok")
     assert "credits_balance" not in p and p["windows"]
+
+
+def test_grok_cli_usage(tmp_path, monkeypatch, capsys):
+    """CLI 2.x 改借 Cursor 登入：改問官方 grok usage --json；看不懂就不送，壞了退回權杖路線。"""
+    g = collect_grok_usage
+
+    cnt = [0]
+
+    def fake(body, code=0):
+        cnt[0] += 1
+        f = tmp_path / f"grok{cnt[0]}"
+        f.write_text("#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\ncat <<'EOF'\n" + body + "\nEOF\nexit " + str(code) + "\n")
+        f.chmod(0o755)
+        return str(f)
+    ok = json.dumps({"status": "ok", "usedPercent": 60, "period": "weekly", "resetsAt": "2026-12-21T23:31:00Z", "partialFailure": None})
+    b = fake("loading...\n" + ok)
+    u = g.cli_usage(b)
+    assert u == {"used": 60.0, "resets_at": "2026-12-21T23:31:00+00:00", "minutes": 10080, "period": "weekly"}
+    for bad in ({"status": "error", "usedPercent": 1}, {"status": "ok", "usedPercent": 150}, {"status": "ok", "usedPercent": None},
+                {"status": "ok", "usedPercent": 5, "partialFailure": {"x": 1}}, {"foo": 1}, []):
+        with pytest.raises(ValueError):
+            g.parse_cli(bad)
+    assert g.parse_cli({"billing": {"config": {"creditUsagePercent": 7}}})["used"] == 7.0
+    with pytest.raises(ValueError):
+        g.cli_usage(fake(ok, code=3))
+    with pytest.raises(ValueError):
+        g.cli_usage(fake("no json here"))
+    # main：有 grok 指令就走它，沒有 auth.json 也行
+    monkeypatch.setenv("GROK_BIN", b)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "nohome"))
+    monkeypatch.delenv("XAI_MANAGEMENT_KEY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["x", "--dry-run"])
+    assert g._pick("auto") == "supergrok"
+    assert g.main() == 0
+    out = capsys.readouterr().out
+    assert '"used": 60.0' in out and '"key": "7d"' in out
+    monkeypatch.setenv("GROK_BIN", fake("{}"))
+    assert g.main() == 1
+    assert "看不懂" in capsys.readouterr().err
