@@ -3,8 +3,11 @@
 
 兩種來源，自動選（也可用 --source 指定）：
 
-1. SuperGrok 訂閱（--source supergrok；有 ~/.grok/auth.json 就用這個）
-   讀「每週用量池」用了幾 %、幾時重置。做法跟官方 Grok Build CLI（`grok`）的 /usage 一樣：
+1. SuperGrok 訂閱（--source supergrok；這台有 grok 指令或 ~/.grok/auth.json 就用這個）
+   讀「每週用量池」用了幾 %、幾時重置。
+   首選：直接叫官方 Grok Build CLI 的 `grok usage --json`（CLI 自己管登入跟續期；找 grok 的順序：GROK_BIN、PATH、
+   ~/.grok/bin、~/.local/bin）。CLI 2.x 改借 Cursor 的登入，下面讀權杖那條路對新版可能不通，所以只當備援。
+   備援：跟官方 CLI 的 /usage 一樣問伺服器：
    拿 `grok login` 存在 ~/.grok/auth.json 的登入權杖，問 https://cli-chat-proxy.grok.com/v1/billing?format=credits。
    ⚠ 這不是公開 API：xAI 只在 grok-build 的 README 說過「可以拿 auth.json 的權杖直接打 cli-chat-proxy」，
    用量欄位沒有正式文件（CodexBar、9router 等開源工具都這樣讀），xAI 改版就可能壞，壞了會印錯誤、不送假數字。
@@ -30,6 +33,8 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import http.client
@@ -187,10 +192,118 @@ def report_supergrok(u: dict) -> dict:
                      "resets_at": u["resets_at"], "minutes": u["minutes"]}]}]}
 
 
+# ---------------------------------------------------------------- 官方 CLI：grok usage --json（首選）
+# 2026-12-17：Grok Build CLI 2.x 改借 Cursor 的登入，auth.json 不再是 x.ai 那一格，讀權杖那條路失效；
+# 直接叫官方 CLI 自己報用量最不怕它換格式（CLI 自己負責登入、續期）。
+CLI_TIMEOUT = 20
+CLI_MAX_OUT = 256 * 1024
+
+
+def grok_bin():
+    """找 grok 執行檔：GROK_BIN → PATH → 安裝器常放的位置。找不到回 None。"""
+    env = os.environ.get("GROK_BIN", "").strip()
+    if env:
+        return env if os.path.isfile(env) and os.access(env, os.X_OK) else None
+    w = shutil.which("grok")
+    if w:
+        return w
+    home = os.path.expanduser("~")
+    for c in (os.path.join(home, ".grok", "bin", "grok"), os.path.join(home, ".local", "bin", "grok")):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def parse_cli(data) -> dict:
+    """grok usage --json 的輸出 → {used, resets_at, minutes, period}。看不懂就丟 ValueError（不送假數字）。"""
+    if not isinstance(data, dict):
+        raise ValueError("grok usage 回的不是物件")
+    st = data.get("status")  # 不管哪種格式，先看有沒有報錯（Codex 審查）
+    if st is not None and str(st).lower() != "ok":
+        raise ValueError(f"grok usage 狀態不是 ok（{str(st)[:40]}）")
+    if data.get("partialFailure") not in (None, False):
+        raise ValueError("grok usage 只拿到部分資料（partialFailure），先不送")
+    if "usedPercent" in data:
+        used = _val(data.get("usedPercent"))
+        if used is None or not 0 <= used <= 100:
+            raise ValueError("grok usage 的 usedPercent 不是 0～100 的數字")
+        per = str(data.get("period") or "").lower()
+        weekly = per.startswith("week")
+        return {"used": round(used, 1), "resets_at": _when(data.get("resetsAt") or data.get("resets_at")),
+                "minutes": 7 * 24 * 60 if weekly else 0, "period": "weekly" if weekly else (per[:30] or "period")}
+    for k in ("billing", "credits"):  # 有的版本把 billing 原樣包在裡面
+        if isinstance(data.get(k), dict):
+            return parse_billing(data[k])
+    if isinstance(data.get("config"), dict):
+        return parse_billing(data)
+    raise ValueError("看不懂 grok usage 的格式（欄位：" + ", ".join(sorted(str(k)[:30] for k in data)[:12]) + "）")
+
+
+def cli_usage(binpath: str) -> dict:
+    """跑 grok usage --json（關掉 stdin、限時、限輸出大小），回 parse_cli 的結果。
+    開新的行程群組，逾時就連同 grok 叫出來的小幫手一起收掉，免得每 30 分鐘留一隻孤兒（金魚 12/17）。"""
+    import signal
+    import select
+    p = subprocess.Popen([binpath, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def kill():
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        p.wait()
+    buf, end = bytearray(), time.monotonic() + CLI_TIMEOUT
+    try:
+        while True:  # 邊讀邊限大小，不讓吵鬧的 CLI 把記憶體吃光（Codex 審查）
+            left = end - time.monotonic()
+            if left <= 0:
+                kill()
+                raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
+            r, _, _ = select.select([p.stdout], [], [], min(left, 1.0))
+            if not r:
+                continue
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > CLI_MAX_OUT:
+                kill()
+                raise ValueError("grok usage 輸出太大，先不送")
+        try:
+            p.wait(timeout=max(0.1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            kill()
+            raise ValueError(f"grok usage 超過 {CLI_TIMEOUT} 秒沒回")
+    finally:
+        p.stdout.close()
+    raw = bytes(buf)
+    if p.returncode != 0:
+        raise ValueError(f"grok usage 結束碼 {p.returncode}（沒登入？在這台跑 grok login）")
+    out = raw[:CLI_MAX_OUT].decode("utf-8", errors="replace")
+    dec, i, broke, last, other = json.JSONDecoder(), out.find("{"), False, None, None
+    while i >= 0:  # 前面若有帶大括號的訊息行，往後找下一個能解的 JSON
+        try:
+            data = dec.raw_decode(out[i:])[0]
+        except ValueError:
+            broke, i = True, out.find("{", i + 1)
+            continue
+        if isinstance(data, dict):
+            try:
+                return parse_cli(data)
+            except ValueError as e:  # 前面訊息裡夾的小 JSON 不算，往後找；都不行就報第一個看起來像用量的錯
+                last = last or (e if ("status" in data or "usedPercent" in data) else None)
+                other = other or e
+        i = out.find("{", i + 1)
+    if last or other:
+        raise last or other
+    raise ValueError("grok usage 的 JSON 壞掉" if broke else "grok usage 沒有輸出 JSON（這版 CLI 可能沒有 --json）")
+
+
 def _pick(src: str) -> str:
     if src != "auto":
         return src
-    if os.path.exists(auth_path()):
+    if grok_bin() or os.path.exists(auth_path()):
         return "supergrok"
     if os.environ.get("XAI_MANAGEMENT_KEY", "").strip():
         return "api"
@@ -198,16 +311,27 @@ def _pick(src: str) -> str:
 
 
 def _supergrok():
-    """回 (報告, 一行結果) 或 (None, 錯誤訊息)。訊息裡不會有權杖。"""
+    """回 (報告, 一行結果) 或 (None, 錯誤訊息)。先問官方 CLI（grok usage --json），不行再走 auth.json 權杖。訊息裡不會有權杖。"""
+    errs = []
+    b = grok_bin()
+    if b:
+        try:
+            u = cli_usage(b)
+            return report_supergrok(u), f"SuperGrok 每週用了 {u['used']}%（重置 {u['resets_at'] or '不明'}；來源 grok usage）"
+        except (ValueError, OSError, RecursionError) as e:
+            errs.append(f"grok usage：{e if isinstance(e, ValueError) else type(e).__name__}")
+        if not os.path.exists(auth_path()):
+            return None, "讀 SuperGrok 用量失敗：" + "；".join(errs)
+    pre = ("；".join(errs) + "；") if errs else ""
     try:
         u = supergrok_usage(read_token())
     except urllib.error.HTTPError as e:
         hint = "（登入過期？在這台電腦跑 grok login）" if e.code in (401, 403) else ""
-        return None, f"讀 SuperGrok 用量失敗：HTTP {e.code}{hint}"
+        return None, f"讀 SuperGrok 用量失敗：{pre}HTTP {e.code}{hint}"
     except ValueError as e:
-        return None, f"讀 SuperGrok 用量失敗：{e}"
+        return None, f"讀 SuperGrok 用量失敗：{pre}{e}"
     except (urllib.error.URLError, OSError, TypeError, AttributeError, http.client.HTTPException, RecursionError) as e:
-        return None, f"讀 SuperGrok 用量失敗：{type(e).__name__}"
+        return None, f"讀 SuperGrok 用量失敗：{pre}{type(e).__name__}"
     return report_supergrok(u), f"SuperGrok 每週用了 {u['used']}%（重置 {u['resets_at'] or '不明'}）"
 
 
@@ -215,7 +339,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Grok 額度 → 圓桌")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--source", choices=("auto", "supergrok", "api"), default="auto",
-                    help="supergrok＝訂閱的每週用量（讀 grok login）；api＝xAI API 預付餘額（管理金鑰）")
+                    help="supergrok＝訂閱的每週用量（先問 grok usage --json，再讀 grok login 的權杖）；api＝xAI API 預付餘額（管理金鑰）")
     a = ap.parse_args()
     src = _pick(a.source)
     if src == "supergrok":
@@ -239,7 +363,7 @@ def main() -> int:
             return 1
         rep, done = report(usd), f"Grok 餘額 ${usd:.2f}"
     elif src != "supergrok":
-        print("找不到 Grok 登入：SuperGrok 訂閱請先在這台電腦跑 grok login（裝 Grok Build CLI）；"
+        print("找不到 Grok（沒有 grok 指令、也沒有登入檔）：SuperGrok 訂閱請先在這台電腦跑 grok login（裝 Grok Build CLI）；"
               "API 預付請設 XAI_MANAGEMENT_KEY＋XAI_TEAM_ID", file=sys.stderr)
         return 2
     if a.dry_run:
