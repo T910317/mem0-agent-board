@@ -57,7 +57,7 @@ echo "w680-ro" | sudo tee /etc/ssh/principals/claude-ro   # 唯讀帳號只認 w
 echo "w680-rw" | sudo tee /etc/ssh/principals/claude-rw   # 可寫帳號只認 w680-rw
 ```
 
-Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行，路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。預設設定檔結尾有 `Match Group administrators`，兩行要加在它**前面**，加在檔尾就只對管理員生效。
+Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行；principals 檔用 `Set-Content -Encoding ascii` 寫，PowerShell 5.1 的 `>` 會存成 UTF-16、sshd 讀不懂；路徑換成 `__PROGRAMDATA__/ssh/...`，改完 `Restart-Service sshd`）。預設設定檔結尾有 `Match Group administrators`，兩行要加在它**前面**，加在檔尾就只對管理員生效。
 注意：Windows 管理員群組的帳號會走 `administrators_authorized_keys`，憑證登入請用非管理員帳號當唯讀帳號。
 
 **這兩個帳號一定要關掉「自己加鑰匙」這條後門**：不然 AI 登入後把自己的公鑰寫進 `~/.ssh/authorized_keys`，之後就能一直登入，「幾分鐘過期」和撤銷全部失效。在 `sshd_config` 檔尾加：
@@ -72,17 +72,24 @@ Match User claude-ro,claude-rw
 ```
 
 （`ChannelTimeout`、`UnusedConnectionTimeout` 要 OpenSSH 9.2 以上、`KbdInteractiveAuthentication` 要 8.7 以上；Windows 內建的 OpenSSH 8.x 不認得，會讓 sshd 起不來，Windows 請拿掉這三行。這兩個帳號不能是管理員。`ChannelTimeout`／`UnusedConnectionTimeout` 只能斷「閒置」的連線，擋不住一直有輸出的連線或背景程序，所以下面的「定期清程序」是**必做**。）
-改完一定先檢查：`sudo sshd -t`（重新載入：Ubuntu／Debian 是 `systemctl reload ssh`，RHEL 系是 `systemctl reload sshd`），再用 `sudo sshd -T -C user=claude-ro,host=x,addr=127.0.0.1 | grep -iE 'authorizedkeysfile|trustedusercakeys|authorizedprincipalsfile'` 確認實際生效的值（Ubuntu 的 `sshd_config.d/` 片段先讀到的會蓋掉主檔，同一設定項以先讀到的為準）。
+改完一定先檢查：`sudo sshd -t`（重新載入：Ubuntu／Debian 是 `systemctl reload ssh`，RHEL 系是 `systemctl reload sshd`），再用 `sudo sshd -T -C user=claude-ro,host=x,addr=127.0.0.1 | grep -iE 'authorizedkeysfile|trustedusercakeys|authorizedprincipalsfile|passwordauthentication'` 確認實際生效的值（Ubuntu 的 `sshd_config.d/` 片段先讀到的會蓋掉主檔，同一設定項以先讀到的為準）。
 
 除了 authorized_keys，還有別的「留後門」方式，這兩個帳號也要關（**全部必做**）：
 - Linux：
   - 鎖密碼：`sudo passwd -l claude-ro`（rw 同）
   - 不准排程：把兩個帳號寫進 `/etc/cron.deny`、`/etc/at.deny`
-  - 不准登出後常駐：`sudo loginctl disable-linger claude-ro`（rw 同），並在 `/etc/systemd/logind.conf` 設 `KillUserProcesses=yes`、`KillExcludeUsers=root`
-  - 定期清程序：root 的排程每 5 分鐘跑一次 `pkill -KILL -u claude-ro; pkill -KILL -u claude-rw`（用 `-KILL`，程序攔不下來）。這會順便切斷超過效期還掛著的連線；AI 要長時間工作就重新領憑證。
+  - 不准登出後常駐：在 `/etc/systemd/logind.conf` 設 `KillUserProcesses=yes`、`KillExcludeUsers=root`，然後 `sudo systemctl restart systemd-logind`（或重開機）才生效
+  - 不准自己開 linger（systemd 預設允許使用者自己 `loginctl enable-linger`）：加 polkit 規則 `/etc/polkit-1/rules.d/50-no-linger-claude.rules`：
+    ```
+    polkit.addRule(function(action, subject) {
+      if (action.id == "org.freedesktop.login1.set-self-linger" &&
+          (subject.user == "claude-ro" || subject.user == "claude-rw")) { return polkit.Result.NO; }
+    });
+    ```
+  - 定期清程序：root 的排程每 5 分鐘跑一次 `loginctl disable-linger claude-ro claude-rw; pkill -KILL -u claude-ro; pkill -KILL -u claude-rw`（用 `-KILL`，程序攔不下來；順便把萬一被打開的 linger 再關掉）。這會順便切斷超過效期還掛著的連線；AI 要長時間工作就重新領憑證。
 - Windows：
   - 定期清程序：用系統管理員建一個排程，每 5 分鐘以 SYSTEM 執行 `Get-Process -IncludeUserName | Where-Object { $_.UserName -match '\\claude-(ro|rw)$' } | Stop-Process -Force`
-  - 不准排程：在「本機安全性原則 → 使用者權限指派」不要把這兩個帳號放進「以批次工作登入」，並把 `C:\Windows\System32\Tasks` 對這兩個帳號設拒絕寫入
+  - 不准排程：在「本機安全性原則 → 使用者權限指派 → 拒絕以批次工作登入」加入這兩個帳號（排程是 SYSTEM 服務寫的，對 Tasks 資料夾設權限擋不住）
   - 「啟動」資料夾（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`）對這兩個帳號設拒絕寫入
 - 建議：在被連端防火牆只准這兩個帳號連回圓桌需要的位址，減少拿它當跳板的機會。
 - 注意：設了 `RevokedKeys` 卻檔案不存在或讀不到時，sshd 會拒絕**所有**公鑰登入；先建好檔再設。
