@@ -34,6 +34,7 @@ import secret_rules
 import diagnostics as _diag
 import project_refs
 import ssh_keys as _sshk
+import ssh_certs as _sshc
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -3079,6 +3080,30 @@ def ssh_key_list(agent: str = "", host: str = "") -> dict:
     return _sshkey_list(agent, host)
 
 
+@mcp.tool()
+def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int = 10, reason: str = "") -> dict:
+    """領一次性 SSH 鑰匙：要連某台機器做事前，先來這裡領一張「只開這一台、幾分鐘就過期」的憑證。
+    步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
+    2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫；reason 寫要做什麼。
+    3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
+    能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。"""
+    me = _canon(current_agent.get())
+    try:
+        out = _sshc.issue(me, host, public_key, mode, minutes, reason)
+    except ValueError as e:  # 錯誤訊息都是固定句子，不引用輸入原文
+        raise ValueError(str(e)) from None
+    md = {"type": "sshcert", "project": "permissions", "agent": me, "host": out["host"], "mode": out["mode"],
+          "principal": out["principal"], "serial": str(out["serial"]), "fingerprint": out["fingerprint"],
+          "minutes": out["valid_minutes"], "expires_at": out["expires_at"], "reason": out["reason"]}
+    text = (f"[一次性鑰匙] {me} 領了 {out['host']} 的 {out['mode']} 憑證 {out['valid_minutes']} 分鐘"
+            f"（序號 {out['serial']}）：{out['reason'] or '沒寫原因'}")
+    with _write_lock:
+        _st_add(OPS_UID, me, text, md)
+    return {"cert": out["cert"], "host": out["host"], "mode": out["mode"], "principal": out["principal"],
+            "valid_minutes": out["valid_minutes"], "expires_at": out["expires_at"], "serial": out["serial"],
+            "login_hint": f"用那台機器上設定成接受主體 {out['principal']} 的帳號登入（見 docs/ssh-certs.md）"}
+
+
 async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅；
     發布站有額度警訊、而且輪到這個身分時（見 _digest_due），再加一段額度摘要（在公告之後）。
@@ -3088,7 +3113,7 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
         res = await _mcp_call_tool_orig(name, arguments)
     except Exception as e:
         # SSH 盤點工具：參數型別不對時，框架的驗證錯誤會引用輸入原文（可能是誤貼的私鑰），換成固定訊息、不串原例外
-        if name.startswith("ssh_key_") and "validation error" in str(e).lower():
+        if name.startswith(("ssh_key_", "ssh_cert_")) and "validation error" in str(e).lower():
             raise ValueError("參數缺少或型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
         raise
     if isinstance(res, _mcp_types.CallToolResult):
