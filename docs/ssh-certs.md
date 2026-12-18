@@ -40,18 +40,18 @@ chmod 600 ca_key
 - `max_minutes`：時效上限（預設 10，最多 60）。AI 要求更久會被截斷。
 - 主機名就是憑證上的「主體」前半段：`w680` 的唯讀憑證主體是 `w680-ro`。
 
-多台機器的例子（兩台 DG Spark，只准從控制站和 Mac mini 連）：
+多台機器的例子（兩台 DGX Spark，只准從控制站和 Mac mini 連）：
 
 ```json
 {
   "max_minutes": 15,
   "hosts": {
-    "dgspark-2cfb": {"from": "192.168.100.99/32,192.168.100.4/32"},
-    "dgspark-2467": {"from": "192.168.100.99/32,192.168.100.4/32"}
+    "gb10-2cfb": {"from": "192.168.100.99/32,192.168.100.4/32"},
+    "gb10-2467": {"from": "192.168.100.99/32,192.168.100.4/32"}
   },
   "grants": {
-    "codex-vm228": {"dgspark-2cfb": ["ro", "rw"], "dgspark-2467": ["ro", "rw"]},
-    "claude-chat": {"dgspark-2cfb": ["ro"], "dgspark-2467": ["ro"]}
+    "codex-vm228": {"gb10-2cfb": ["ro", "rw"], "gb10-2467": ["ro", "rw"]},
+    "claude-chat": {"gb10-2cfb": ["ro"], "gb10-2467": ["ro"]}
   }
 }
 ```
