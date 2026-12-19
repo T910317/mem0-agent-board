@@ -214,3 +214,29 @@ def test_snap_name_shape():
     assert n.startswith("rt-19700101000000-claude-995xd-") and len(n) <= 40
     import re
     assert re.match(r"^[A-Za-z][A-Za-z0-9_-]*$", n)
+
+
+def test_fingerprint_with_sha256_prefix_ok(pve, monkeypatch):
+    monkeypatch.setenv("RT_PVE_FINGERPRINT", "SHA256:" + pve.fp)
+    out = pve_snap.take({"node": "pve1", "vmid": 111, "keep": 5}, "claude", "kali", "rw", "")
+    assert out["snapshot"].startswith("rt-")
+
+
+def test_prune_waits_for_each_delete(pve):
+    pve_snap.take({"node": "pve1", "vmid": 111, "keep": 2}, "claude", "kali", "rw", "")
+    seq = [(m, "task" if "/tasks/" in p else p.rsplit("/", 1)[1]) for m, p, _ in pve.log]
+    dels = [i for i, (m, _) in enumerate(seq) if m == "DELETE"]
+    assert len(dels) == 4
+    for i in dels:  # 每次刪完都先等工作結束，才刪下一張
+        assert seq[i + 1] == ("GET", "task")
+
+
+def test_busy_vm_lock_times_out(monkeypatch):
+    monkeypatch.setattr(pve_snap, "LOCK_SECONDS", 0.1)
+    lock = pve_snap._lock_for(("pve9", 999))
+    lock.acquire()
+    try:
+        with pytest.raises(pve_snap.SnapError, match="還沒拍完"):
+            pve_snap.take({"node": "pve9", "vmid": 999, "keep": 5}, "claude", "kali", "rw", "")
+    finally:
+        lock.release()

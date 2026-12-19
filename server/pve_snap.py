@@ -24,7 +24,8 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[A-Za-z
 PREFIX = "rt-"
 DEFAULT_KEEP = 5
 MAX_KEEP = 20
-WAIT_SECONDS = 180  # 等 PVE 拍完的上限（不含記憶體的快照通常幾秒）
+WAIT_SECONDS = 90  # 等 PVE 拍完的上限（不含記憶體的快照通常幾秒）
+LOCK_SECONDS = 30  # 排隊等同一台 VM 前一張快照的上限；等不到就不發證（不要卡住圓桌其他工具）
 
 _locks: dict = {}
 _locks_lock = threading.Lock()
@@ -71,7 +72,8 @@ class _Pve:
         if not TOKEN_RE.match(tok):
             raise SnapError("PVE 權杖檔格式不對，要是一行 使用者@realm!權杖名=UUID（內容不回顯）")
         self.auth = "PVEAPIToken=" + tok
-        fp = re.sub(r"[^0-9a-f]", "", os.environ.get("RT_PVE_FINGERPRINT", "").lower())
+        fp = os.environ.get("RT_PVE_FINGERPRINT", "").strip().lower()
+        fp = re.sub(r"[^0-9a-f]", "", fp[7:] if fp.startswith("sha256:") else fp)
         cafile = os.environ.get("RT_PVE_CAFILE", "").strip()
         if fp and len(fp) != 64:
             raise SnapError("RT_PVE_FINGERPRINT 要是 SHA256 指紋（64 個十六進位字，冒號可留）")
@@ -122,7 +124,9 @@ class _Pve:
         q = urllib.parse.quote(upid, safe="")
         end = time.monotonic() + limit
         while True:
-            st = self.call("GET", f"/nodes/{node}/tasks/{q}/status") or {}
+            st = self.call("GET", f"/nodes/{node}/tasks/{q}/status")
+            if not isinstance(st, dict):
+                raise SnapError("PVE 回的工作狀態看不懂")
             if st.get("status") == "stopped":
                 if st.get("exitstatus") != "OK":
                     raise SnapError("PVE 拍快照失敗（常見原因：那台 VM 的磁碟放在不支援快照的儲存上，或 VM 正被鎖住）")
@@ -140,7 +144,10 @@ def _lock_for(key) -> threading.Lock:
 def take(cfg: dict, agent: str, host: str, mode: str, reason: str, pve=None) -> dict:
     """拍一張、等它拍完、再清掉多的舊自動快照。拍不成 → SnapError（呼叫端不發證）；清舊的失敗只回報、不擋。"""
     node, vmid = cfg["node"], cfg["vmid"]
-    with _lock_for((node, vmid)):  # 同一台 VM 一次只拍一張（PVE 同時拍兩張會互相卡鎖）
+    lock = _lock_for((node, vmid))
+    if not lock.acquire(timeout=LOCK_SECONDS):  # 同一台 VM 一次只拍一張（PVE 同時拍兩張會互相卡鎖）
+        raise SnapError("這台 VM 前一張快照還沒拍完，請稍後再領")
+    try:
         p = pve or _Pve()
         base = f"/nodes/{node}/qemu/{vmid}/snapshot"
         name = snap_name(agent)
@@ -158,8 +165,14 @@ def take(cfg: dict, agent: str, host: str, mode: str, reason: str, pve=None) -> 
                 old = str(r["name"])
                 if old == name:
                     continue
-                p.call("DELETE", f"{base}/{urllib.parse.quote(old, safe='')}")
+                dup = p.call("DELETE", f"{base}/{urllib.parse.quote(old, safe='')}")
+                if isinstance(dup, str) and dup.startswith("UPID:"):
+                    p.wait(node, dup, 60)  # 等刪完再刪下一張，免得 PVE 回「VM 正被鎖住」
                 pruned.append(old)
         except SnapError as e:
             prune_err = str(e)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            prune_err = "PVE 回的快照清單看不懂，這次沒清舊快照"
         return {"snapshot": name, "node": node, "vmid": vmid, "pruned": pruned, "prune_error": prune_err}
+    finally:
+        lock.release()
