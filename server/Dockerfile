@@ -5,7 +5,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt && pip check
-COPY server.py experience_store.py store.py monitor.py monitor_eval.py usage.py session_lookup.py diagnostics.py http_pool.py op_ledger.py skill_hub.py lessons.py curation.py ssh_keys.py ssh_certs.py pve_snap.py prices.json entrypoint.sh ./
+COPY server.py experience_store.py store.py monitor.py monitor_eval.py usage.py session_lookup.py diagnostics.py http_pool.py op_ledger.py skill_hub.py lessons.py curation.py ssh_keys.py ssh_certs.py pve_snap.py hoststat.py prices.json entrypoint.sh ./
 COPY experience-notes.js ./
 # 建置時的提交編號，帶權杖的 /health 會回（./install.sh 會自動帶；自己 docker compose build 沒帶就是 unknown）
 ARG RT_COMMIT=unknown
