@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 68 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 69 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -523,6 +523,17 @@ text 是該檔完整內容（整份取代，不是追加）。寫前會檢查機
 不收 USER.md、聊天紀錄、私人筆記。
 
 ## 其他
+
+### `ssh_cert_request`
+
+參數：`host`（str，必填）、`public_key`（str，必填）、`mode`（str，預設 'ro'）、`minutes`（int，預設 10）、`reason`（str，預設 ''）
+
+領一次性 SSH 鑰匙：要連某台機器做事前，先來這裡領一張「只開這一台、幾分鐘就過期」的憑證。
+步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
+2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫；reason 寫要做什麼。
+3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
+能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
+實驗機（例如 kali）：圓桌會先叫 PVE 幫那台拍一張快照才發證（要等幾秒）；快照沒拍成就不發證。
 
 ### `review_open`
 

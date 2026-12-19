@@ -141,6 +141,46 @@ rm /tmp/rt_w680 /tmp/rt_w680.pub /tmp/rt_w680-cert.pub # 4. 用完刪掉
 
 被拒時錯誤會列出你目前能領哪些；要開權限請在專案聊天問使用者，不要自己找別的鑰匙繞過。
 
+## 四、實驗機：進門前先自動拍快照（選用）
+
+給「AI 可能在裡面搞破壞」的機器（例如紅隊練習用的 Kali）：AI 每次來領這台的鑰匙，圓桌先叫 Proxmox VE 幫那台 VM 拍一張快照，**拍成功才發鑰匙**，拍不成就不發。萬一哪天被放了病毒或炸彈，到 PVE 那台 VM 的「快照」頁挑進場前那張按「回復」就回去了。
+
+比喻：進實驗室前先拍一張現場原貌照片；照片沒拍成，門就不開。
+
+1. PVE 開一個只能對那台 VM 拍／刪快照的權杖（在 PVE 節點上以 root 執行；`111` 換成那台的 VM 編號）：
+   ```bash
+   pveum role add RtSnapshot -privs "VM.Snapshot,VM.Audit"
+   pveum user add rt-snap@pve --comment "圓桌進場前快照（只能動 VM 111 的快照）"
+   pveum acl modify /vms/111 -user rt-snap@pve -role RtSnapshot
+   pveum user token add rt-snap@pve kali --privsep 0     # 印出的 value 只出現這一次
+   ```
+   權杖的權限跟著 `rt-snap@pve` 這個帳號：只有 `/vms/111` 這一條，別台 VM、儲存、節點都碰不到。
+2. 圓桌主機（**不是** Kali 上）：把 `rt-snap@pve!kali=<value>` 一行存成 `data/ssh-ca/pve_token`（`chmod 600`）。`.env` 加：
+   ```
+   RT_PVE_URL=https://<PVE 節點位址>:8006
+   RT_PVE_FINGERPRINT=<PVE 網頁「節點 → 系統 → 憑證」pve-ssl.pem 的 SHA256 指紋>
+   ```
+   PVE 預設是自簽憑證，所以用指紋釘住；指紋對不上就不連、不送權杖。有自己的 CA 的話改設 `RT_PVE_CAFILE`。權杖檔路徑可用 `RT_PVE_TOKEN_FILE` 改。
+3. 權限表那台機器加 `snapshot`：
+   ```json
+   "hosts": {
+     "kali": {"from": "192.168.100.99/32", "snapshot": {"node": "pve1", "vmid": 111, "keep": 5}}
+   }
+   ```
+   `node` 是那台 VM 所在的 PVE 節點名，`keep` 是保留幾張自動快照（預設 5，最多 20）。
+
+行為：
+- 快照名 `rt-<UTC 時間>-<身分>`，描述寫誰、ro/rw、原因；不含記憶體（快、省空間）。領證紀錄（`permissions` 專案）會記這張快照名。
+- 只刪 `rt-` 開頭、超過 `keep` 張的舊自動快照（從最舊刪）；你自己手拍的快照不碰。清舊的失敗不擋發證，只記在紀錄裡。
+- 同一台 VM 同時只拍一張（排隊）。沒授權的身分先被權限表擋下，叫不動 PVE。
+- 那台 VM 的磁碟要放在支援快照的儲存上（ZFS、LVM-thin、Ceph、qcow2）；不支援時 PVE 會回失敗，圓桌就不發證。
+
+**側門也要裝門牌**：圓桌鑰匙只管「SSH 進 Kali」這道門。從 PVE 節點用 `qm guest exec`／主控台直接進去的路，用 `tools/pve-snap-enter.sh` 包起來（先拍快照、再執行命令），並在各 AI 的規則檔寫明「進實驗機一律走它」。
+
+**最後一道保險**：快照跟 VM 在同一顆儲存上，儲存壞了一起沒。請在 PVE「資料中心 → 備份」幫那台 VM 排每晚備份到 PBS。
+
+要知道的限制：被搞壞的人若等到 5 張自動快照都換成「已中毒」的狀態才發作，自動快照就救不回來；這時用 PBS 的每晚備份。
+
 ## 安全底線
 
 - 憑證只帶 `permit-pty`：不能轉送埠、不能轉送代理、不能 X11。
