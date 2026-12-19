@@ -5937,8 +5937,8 @@ def _whiteboard(items: list) -> tuple:
 
 UI_DIR = os.environ.get("UI_DIR", "/ui")
 _ui_lock = threading.RLock()
-_UI_FILES = ("board.html", "memory.html", "versions.html", "monitor.html", "usage.html", "spark.html")  # ── 監控 ──／── 額度 ──／── 機器 ── 跟公告欄一起採用／回滾
-_UI_OPTIONAL = ("monitor.html", "usage.html", "spark.html")  # ── 監控 ──／── 額度 ──／── 機器 ── 舊備份沒有這幾頁，照樣可以讀、可以回滾（回滾回去就沒有那一頁）
+_UI_FILES = ("board.html", "memory.html", "versions.html", "monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 跟公告欄一起採用／回滾
+_UI_OPTIONAL = ("monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 舊備份沒有這兩頁，照樣可以讀、可以回滾（回滾回去就沒有那一頁）
 _last_rollback = {}
 
 
@@ -6012,7 +6012,7 @@ def _ui_snapshot(which):
 
 def _ui_release_id(snapshot):
     identities = []
-    for name, kind in zip(_UI_FILES, ("board", "memory", "release", "monitor", "usage", "spark")):
+    for name, kind in zip(_UI_FILES, ("board", "memory", "release", "monitor", "usage")):
         content = snapshot[name]
         if content is None and name in _UI_OPTIONAL:
             continue
@@ -6292,7 +6292,7 @@ def _same_origin(request, secure: bool) -> bool:
 
 
 _REV_WRITE_PREFIXES = ("/board/api/review/", "/board/api/memory/", "/board/api/experience/", "/board/api/project/")
-_REV_META = re.compile(r'<meta name="(?:board|memory|release|monitor|usage|spark)-revision" content="(\d+)"')
+_REV_META = re.compile(r'<meta name="(?:board|memory|release|monitor|usage)-revision" content="(\d+)"')
 _REV_GUARD_JS = """<script>(function(){var T=%s,F=window.fetch;
 function stale(){if(document.getElementById('board-stale'))return;var d=document.createElement('div');d.id='board-stale';d.setAttribute('role','alert');
 d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:10px 16px;background:#b42318;color:#fff;font:15px/1.5 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:center';
@@ -8314,7 +8314,7 @@ async def board_app(scope, receive, send):
         return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
     if auth_ok is not True:
         if request.method == "GET" and path in ("/board/preview", "/board/preview/memory", "/board/preview/versions", "/board/preview/password",
-                                                "/board/preview/monitor", "/board/preview/usage", "/board/preview/spark"):  # ── 監控 ──／── 額度 ──／── 機器 ──
+                                                "/board/preview/monitor", "/board/preview/usage"):  # ── 監控 ──／── 額度 ──
             return await HTMLResponse(_preview_login_page(), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path in ("/board", "/board/legacy"):
             return await HTMLResponse(_login_page(), status_code=200, headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -8679,17 +8679,6 @@ async def board_app(scope, receive, send):
             if page is None:
                 return await Response("還沒有監控頁" + ("預覽版" if which == "preview" else "正式版"), status_code=404)(scope, receive, send)
             return await HTMLResponse(_rev_guard(page, which), headers={"Cache-Control": "no-store"})(scope, receive, send)
-        if request.method == "GET" and path in ("/board/spark", "/board/preview/spark"):  # ── 機器 ── DGX Spark 狀態頁
-            which = "preview" if path == "/board/preview/spark" else "stable"
-            page = await run_in_threadpool(_ui_html, which, "spark.html")
-            if page is None:
-                return await PlainTextResponse("這個版本還沒有 DGX Spark 頁", status_code=404)(scope, receive, send)
-            return await HTMLResponse(page, headers={"Cache-Control": "no-store"})(scope, receive, send)
-        if request.method == "GET" and path == "/board/api/spark":  # ── 機器 ──
-            if _hoststat is None:
-                return await JSONResponse({"error": "機器狀態沒有啟用（伺服器沒設 RT_HOSTSTAT_TOKEN）", "hosts": []},
-                                          status_code=503, headers={"Cache-Control": "no-store"})(scope, receive, send)
-            return await JSONResponse(await run_in_threadpool(_hoststat.view), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path in ("/board/usage", "/board/preview/usage"):  # ── 額度 ──
             which = "preview" if path == "/board/preview/usage" else "stable"
             page = await run_in_threadpool(_ui_html, which, "usage.html")
@@ -8880,8 +8869,6 @@ class AuthMiddleware:
             return await JSONResponse(result)(scope, receive, send)
         if scope["path"] == "/board" or scope["path"].startswith("/board/"):
             return await board_app(scope, receive, send)
-        if scope["path"] == "/hoststat/report":  # ── 機器 ── 各機器每分鐘推狀態進來：只認 RT_HOSTSTAT_TOKEN
-            return await _hoststat_report(scope, receive, send)
         if scope["path"] == "/ha/state":  # Home Assistant 拉監控數字：只認 RT_HA_TOKEN，MCP 權杖在這裡不算數
             auth = dict(scope["headers"]).get(b"authorization", b"")
             if not RT_HA_TOKEN or scope.get("method") != "GET":
@@ -9053,46 +9040,6 @@ def _mon_eval_setup() -> dict:
 
 
 # ── 額度 ──
-# ── 機器 ──
-# DGX Spark 頁（/board/spark）：各機器排程跑 tools/hoststat/report.py 推狀態進來（POST /hoststat/report），
-# 程式在 hoststat.py，存 MONITOR_DIR/hoststat.json。沒設 RT_HOSTSTAT_TOKEN＝關著（收件口 404、頁面寫「沒啟用」）。
-# RT_HOSTSTAT_IPS（逗號分隔）有設就只收這些來源位址。
-RT_HOSTSTAT_TOKEN = os.environ.get("RT_HOSTSTAT_TOKEN", "").strip()
-RT_HOSTSTAT_IPS = {x.strip() for x in os.environ.get("RT_HOSTSTAT_IPS", "").split(",") if x.strip()}
-_HOSTSTAT_MAX_BODY = 32 * 1024
-_hoststat = None
-if RT_HOSTSTAT_TOKEN:
-    try:
-        import hoststat as _hoststat_mod
-        _hoststat = _hoststat_mod.HostStat()
-    except Exception as e:
-        print(f"[機器狀態] 啟動失敗，功能關閉：{type(e).__name__}: {e}", flush=True)
-
-
-async def _hoststat_report(scope, receive, send):
-    if _hoststat is None or scope.get("method") != "POST":
-        return await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
-    client = (scope.get("client") or ("", 0))[0]
-    if RT_HOSTSTAT_IPS and client not in RT_HOSTSTAT_IPS:
-        return await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
-    auth = dict(scope["headers"]).get(b"authorization", b"")
-    if not hmac.compare_digest(auth, b"Bearer " + RT_HOSTSTAT_TOKEN.encode("utf-8")):
-        return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
-    request = Request(scope, receive)
-    body = b""
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > _HOSTSTAT_MAX_BODY:
-            return await JSONResponse({"error": "too large"}, status_code=413)(scope, receive, send)
-    try:
-        payload = json.loads(body.decode("utf-8") or "null")
-    except (ValueError, UnicodeDecodeError):
-        payload = None
-    result = await run_in_threadpool(_hoststat.report, payload)
-    status = int(result.pop("status", 200))
-    return await JSONResponse(result, status_code=status)(scope, receive, send)
-
-
 # 額度頁（/board/usage）：電腦上的收集程式和讀到 get_usage 的串送快照進來，程式在 usage.py，存 MONITOR_DIR/usage.db。
 try:
     import usage as _usage

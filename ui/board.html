@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.33.0"><meta name="board-revision" content="16"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.32.1"><meta name="board-revision" content="15"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -422,7 +422,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <div class="sumbar" id="sumbar" role="status"><span class="si" id="sumIcon" aria-hidden="true">…</span><span id="sumTx">讀取中…</span><span class="sacts" id="sumActs"></span></div>
 <div class="app">
 <aside class="side" aria-label="頻道">
-<nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a href="/board/monitor" id="navMonitor">監控</a><a href="/board/usage" id="navUsage">額度</a><a href="/board/spark" id="navSpark">DGX Spark</a><a href="/board/preview" id="navPreview" hidden>預覽</a></nav>
+<nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a href="/board/monitor" id="navMonitor">監控</a><a href="/board/usage" id="navUsage">額度</a><a href="/board/preview" id="navPreview" hidden>預覽</a></nav>
 <div class="grp tocc"><h4>頻道</h4>
 <button type="button" class="ch on" data-ch="all"><i class="sw s-all" aria-hidden="true"></i>全部</button>
 <button type="button" class="ch todo" data-ch="todo"><i class="sw s-todo" aria-hidden="true"></i>還沒完成 <span class="n" id="todoN">0</span></button>
@@ -469,7 +469,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 const $=id=>document.getElementById(id);
 const isPreview=location.pathname.replace(/\/$/,'')==='/board/preview';
 $('pvbar').hidden=!isPreview;if(innerWidth<760)$('pvNotes').open=false;$('navBoard').classList.add('on');/* 2.17.0 B09：預覽版不再多一顆「預覽」，「公告欄」就是這一頁 */
-if(isPreview){$('navBoard').href='/board/preview';$('navMemory').href='/board/preview/memory';$('navMonitor').href='/board/preview/monitor';$('navUsage').href='/board/preview/usage';$('navSpark').href='/board/preview/spark'}
+if(isPreview){$('navBoard').href='/board/preview';$('navMemory').href='/board/preview/memory';$('navMonitor').href='/board/preview/monitor';$('navUsage').href='/board/preview/usage'}
 (isPreview?$('segPreview'):$('segStable')).classList.add('on');
 // 版號一律讀頁面開頭的 meta；版本更新紀錄只存在版本頁，這裡的對話框打開時才去讀
 let revStable=0,revPreview=0;const revOf=t=>+((/<meta name="board-revision" content="(\d+)"/.exec(t||'')||[])[1]||0),versionsUrl=isPreview?'/board/preview/versions':'/board/versions';

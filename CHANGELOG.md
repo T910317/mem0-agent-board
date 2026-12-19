@@ -4,11 +4,6 @@
 
 ## 下一版（未發布）
 
-**DGX Spark 頁：兩台機器狀態一頁看（網頁 2.33.0）**
-- 公告欄導覽列多一頁「DGX Spark」（`/board/spark`）：每台一張卡，GPU 溫度／使用率／功耗、共用記憶體、CPU、內建與外接 SSD 的剩餘空間／健康／壽命、模型服務活著沒，最近 3 小時溫度與功耗小折線；最上面一句話說要不要擔心。
-- 各機器每分鐘用 `tools/hoststat/report.py`（systemd timer、只讀、標準函式庫）推狀態到新的收件口 `POST /hoststat/report`，只認新權杖 `RT_HOSTSTAT_TOKEN`（只能寫機器狀態），可用 `RT_HOSTSTAT_IPS` 限來源。沒設權杖＝功能關著。超過 3 分鐘沒回報的機器標紅。只留白名單欄位，存 `MONITOR_DIR/hoststat.json`。
-- `publish_preview.py` 多 `--spark`；版本採用／回滾把新頁一起帶著（舊備份沒有這頁照樣能回滾）。安裝步驟與家裡網域設定見 `docs/hoststat.md`。
-
 **進實驗機前自動拍快照（網頁 2.32.1）**
 - 權限表 `acl.json` 的 `hosts.<主機>` 多一個選填欄位 `snapshot: {"node", "vmid", "keep"}`。有設的機器（例如紅隊練習用的 Kali），AI 領一次性鑰匙時，圓桌先叫 Proxmox VE 幫那台 VM 拍快照（不含記憶體），**拍成功才簽**，拍不成就不發證。先過權限表才拍，沒授權的身分叫不動 PVE。
 - 只留最近 `keep` 張（預設 5）`rt-` 開頭的自動快照，手拍的不碰；清舊的失敗只記錄、不擋。快照名記在領證紀錄裡，工具回傳也會帶。
