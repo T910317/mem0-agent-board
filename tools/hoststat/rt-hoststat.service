@@ -1,0 +1,16 @@
+[Unit]
+Description=把這台的 GPU／溫度／SSD 狀態推給圓桌 DGX Spark 頁（唯讀）
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/rt-hoststat.env
+ExecStart=/usr/bin/python3 -I /opt/rt-hoststat/report.py
+# 唯讀、低優先：不跟模型服務搶資源
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=50
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true

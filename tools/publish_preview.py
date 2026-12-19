@@ -4,7 +4,7 @@
 在伺服器上（安裝資料夾）：
   python3 tools/publish_preview.py --by claude \
       --note "給使用者看的白話說明" --note "第二點" \
-      [--board 新的board.html] [--memory 新的memory.html] [--versions 新的versions.html] [--monitor 新的monitor.html] [--usage 新的usage.html] [--version X.Y.Z] [--dry-run]
+      [--board 新的board.html] [--memory 新的memory.html] [--versions 新的versions.html] [--monitor 新的monitor.html] [--usage 新的usage.html] [--spark 新的spark.html] [--version X.Y.Z] [--dry-run]
 
 - 每執行一次就是一個新版號：只是修正就不給 --version，自動把最後一碼加一（1.5.0 → 1.5.1）；
   加了新功能就用 --version 把中間那碼加一（1.4.0 → 1.5.0）；要跳第一碼先問使用者。
@@ -35,7 +35,7 @@ ROOT = os.environ.get("MEM0_MCP_ROOT", os.path.normpath(os.path.join(os.path.dir
 PREVIEW = os.path.join(ROOT, "ui", "preview")
 HISTORY = os.path.join(ROOT, "preview-history")
 RECORD = os.path.join(PREVIEW, "publish-record.json")
-PAGES = (("board.html", "board"), ("memory.html", "memory"), ("versions.html", "release"), ("monitor.html", "monitor"), ("usage.html", "usage"))  # 10/23 加監控頁、10/25 加額度頁
+PAGES = (("board.html", "board"), ("memory.html", "memory"), ("versions.html", "release"), ("monitor.html", "monitor"), ("usage.html", "usage"), ("spark.html", "spark"))  # 10/23 加監控頁、10/25 加額度頁、12/19 加 DGX Spark 頁
 MARK = "<!-- releases -->"
 IMPACT = {"backend": "後端程式", "db": "資料庫或資料格式", "deps": "依賴套件", "arch": "架構"}
 def _tz_hours():
@@ -115,6 +115,7 @@ def main():
     ap.add_argument("--versions", help="新的 versions.html（只有改版本頁版面時才需要）")
     ap.add_argument("--monitor", help="新的 monitor.html（監控頁）")
     ap.add_argument("--usage", help="新的 usage.html（額度頁）")
+    ap.add_argument("--spark", help="新的 spark.html（DGX Spark 頁）")
     ap.add_argument("--version", help="指定版號 X.Y.Z（要比現在的預覽版大）。加新功能升中間那碼；跳第一碼先問使用者。不給就把最後一碼加一（只是修正）")
     ap.add_argument("--impact", action="append", default=[], choices=sorted(IMPACT),
                     help="這版動到哪裡：backend 後端程式、db 資料庫或資料格式、deps 依賴套件、arch 架構（可多個）")
@@ -137,7 +138,7 @@ def main():
         lock = open(os.path.join(HISTORY, ".lock"), "a")  # 用 a 開，不截斷既有內容
         fcntl.flock(lock, fcntl.LOCK_EX)
 
-    given = {"board.html": a.board, "memory.html": a.memory, "versions.html": a.versions, "monitor.html": a.monitor, "usage.html": a.usage}
+    given = {"board.html": a.board, "memory.html": a.memory, "versions.html": a.versions, "monitor.html": a.monitor, "usage.html": a.usage, "spark.html": a.spark}
     old, missing = {}, set()
     for name, _ in PAGES:
         p = os.path.join(PREVIEW, name)
