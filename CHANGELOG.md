@@ -4,6 +4,12 @@
 
 ## 下一版（未發布）
 
+**進實驗機前自動拍快照（網頁 2.32.1）**
+- 權限表 `acl.json` 的 `hosts.<主機>` 多一個選填欄位 `snapshot: {"node", "vmid", "keep"}`。有設的機器（例如紅隊練習用的 Kali），AI 領一次性鑰匙時，圓桌先叫 Proxmox VE 幫那台 VM 拍快照（不含記憶體），**拍成功才簽**，拍不成就不發證。先過權限表才拍，沒授權的身分叫不動 PVE。
+- 只留最近 `keep` 張（預設 5）`rt-` 開頭的自動快照，手拍的不碰；清舊的失敗只記錄、不擋。快照名記在領證紀錄裡，工具回傳也會帶。
+- 圓桌主機要放一把只能動那台 VM 快照的 PVE 權杖（`RT_PVE_TOKEN_FILE`，預設 `/ssh-ca/pve_token`），`.env` 設 `RT_PVE_URL` 與 `RT_PVE_FINGERPRINT`（釘 PVE 自簽憑證；或 `RT_PVE_CAFILE`）。兩個都沒設不連、不做不驗憑證的連線。沒設 `snapshot` 的機器完全照舊。
+- 側門：`tools/pve-snap-enter.sh` 在 PVE 節點上先拍快照再執行 `qm guest exec`／`qm terminal`，拍不成不進去。設定步驟見 `docs/ssh-certs.md`「四、實驗機」。
+
 **一次性 SSH 鑰匙：`ssh_cert_request`（新工具）**
 - AI 要連某台機器前，先向圓桌領一張「只開這一台、幾分鐘就過期」的 SSH 憑證：AI 自己臨時產生鑰匙、只交公鑰；圓桌查使用者的權限表 `acl.json`（身分 → 主機 → ro/rw），有授權才用 CA 簽。私鑰從不離開 AI，CA 私鑰從不離開圓桌主機；AI 沒有任何工具能改權限表。
 - 憑證只有一個主體 `<主機>-<ro|rw>`（拿去別台不認）、時效預設 10 分鐘（權限表上限，最多 60）、只留終端機（不能轉送埠／代理／X11），可選限制來源位址。每次簽發在 `permissions` 專案留一筆 `sshcert` 紀錄。

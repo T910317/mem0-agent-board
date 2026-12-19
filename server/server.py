@@ -3086,7 +3086,8 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
     2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫；reason 寫要做什麼。
     3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
-    能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。"""
+    能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
+    實驗機（例如 kali）：圓桌會先叫 PVE 幫那台拍一張快照才發證（要等幾秒）；快照沒拍成就不發證。"""
     me = _canon(current_agent.get())
     try:
         out = _sshc.issue(me, host, public_key, mode, minutes, reason)
@@ -3095,13 +3096,20 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     md = {"type": "sshcert", "project": "permissions", "agent": me, "host": out["host"], "mode": out["mode"],
           "principal": out["principal"], "serial": str(out["serial"]), "fingerprint": out["fingerprint"],
           "minutes": out["valid_minutes"], "expires_at": out["expires_at"], "reason": out["reason"]}
+    snap = out.get("snapshot")
+    if snap:
+        md.update({"snapshot": snap["snapshot"], "pve_node": snap["node"], "vmid": snap["vmid"],
+                   "snapshots_pruned": ",".join(snap["pruned"]), "prune_error": snap["prune_error"]})
     text = (f"[一次性鑰匙] {me} 領了 {out['host']} 的 {out['mode']} 憑證 {out['valid_minutes']} 分鐘"
-            f"（序號 {out['serial']}）：{out['reason'] or '沒寫原因'}")
+            f"（序號 {out['serial']}）：{out['reason'] or '沒寫原因'}"
+            + (f"；進場前快照 {snap['snapshot']}（VM {snap['vmid']}）" if snap else ""))
     with _write_lock:
         _st_add(OPS_UID, me, text, md)
     return {"cert": out["cert"], "host": out["host"], "mode": out["mode"], "principal": out["principal"],
             "valid_minutes": out["valid_minutes"], "expires_at": out["expires_at"], "serial": out["serial"],
-            "login_hint": f"用那台機器上設定成接受主體 {out['principal']} 的帳號登入（見 docs/ssh-certs.md）"}
+            "login_hint": f"用那台機器上設定成接受主體 {out['principal']} 的帳號登入（見 docs/ssh-certs.md）",
+            **({"snapshot": snap["snapshot"],
+                "snapshot_note": "進場前已幫這台拍好快照；萬一搞壞，請使用者在 PVE 退回這張"} if snap else {})}
 
 
 async def _call_tool_with_bulletin(name: str, arguments: dict):

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 
+import pve_snap as _snap
 import ssh_keys as _sshk
 
 MODES = ("ro", "rw")
@@ -141,11 +142,16 @@ def load_acl(path: str) -> dict:
             raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.168.100.99/32\"}")
         if not cfg:
             raise CertError("權限表 hosts.<主機> 是空的；不限制來源就整台拿掉，不要留空物件")
-        if set(cfg) - {"from"}:
-            raise CertError("權限表 hosts.<主機> 只能有 from 這個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
+        if set(cfg) - {"from", "snapshot"}:
+            raise CertError("權限表 hosts.<主機> 只能有 from、snapshot 這兩個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
         if not any(hn in g for g in grants.values()):
             raise CertError("權限表 hosts 裡有一台主機在 grants 裡找不到（名字要寫得一模一樣），整份權限表先停用")
         hosts_cfg[hn] = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
+        if "snapshot" in cfg:
+            try:
+                hosts_cfg[hn]["snapshot"] = _snap.parse_cfg(cfg["snapshot"])
+            except _snap.SnapError as e:
+                raise CertError(f"{e}，整份權限表先停用") from None
     mx = raw.get("max_minutes", DEFAULT_MINUTES)
     if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
         raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
@@ -225,6 +231,10 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
             "valid_minutes": minutes}
 
 
+def take_snapshot(cfg, agent, host, mode, reason):
+    return _snap.take(cfg, agent, host, mode, reason)
+
+
 def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int = 0, reason: str = "") -> dict:
     """工具的主體：檢查 → 查表 → 簽。呼叫端負責記稽核紀錄。"""
     for name, v, mx in (("host", host, 260), ("public_key", public_key, 16384), ("reason", reason, 4 * REASON_MAX)):
@@ -252,6 +262,13 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     acl = load_acl(acl_path)
     check(acl, agent, h, mode)
     mins = min(want, acl["max_minutes"])
+    snap = None
+    scfg = acl["hosts"].get(h, {}).get("snapshot")
+    if scfg:  # 進場前先拍快照：拍不成就不發證（先過權限表才拍，沒授權的人叫不動 PVE）
+        try:
+            snap = take_snapshot(scfg, agent, h, mode, why)
+        except _snap.SnapError as e:
+            raise CertError(f"進場前快照沒拍成，這次不發證：{e}") from None
     out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
-    out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60})
+    out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60, "snapshot": snap})
     return out
