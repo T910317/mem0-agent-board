@@ -393,8 +393,11 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
     red = []
     if undo_rate is not None and undo_rate > RULES["undo_rate_red"]:
         red.append(f"自動整理被你復原 {auto_undo}/{auto_n}（{undo_rate:.0%}），規則太鬆")
-    if archive_cap and len(archive) >= archive_cap * 0.8:
-        red.append(f"封存區 {len(archive)} 筆，快到上限 {archive_cap}")
+    # 2026-12-20：封存區總數過了上限不會壞（Mem0 後端會改按「動手的 AI」分批撈），
+    # 真正的牆是「同一個 AI 自己在封存區就有上限那麼多筆」，紅燈改看這個。
+    top_agent, top_n = (Counter(a.get("agent_id") or "" for a in archive).most_common(1) or [("", 0)])[0]
+    if archive_cap and top_n >= archive_cap * 0.8:
+        red.append(f"封存區裡 {top_agent or '（沒作者）'} 一個就有 {top_n} 筆，快到單一作者上限 {archive_cap}：該調高上限了")
     return {
         "generated_at": now.astimezone(tz).isoformat(timespec="seconds"),
         "total": total,
@@ -408,7 +411,8 @@ def stats(items: list, archive: list, now: dt.datetime | None = None, weeks: int
         "dup_ratio": round(dup / total, 3) if total else 0,
         "labels": {k: labels.get(k, 0) for k in LABEL_NAMES},
         "label_names": LABEL_NAMES,
-        "archive": {"count": len(archive), "cap": archive_cap, "trash": len(trash)},
+        "archive": {"count": len(archive), "cap": archive_cap, "trash": len(trash),
+                    "top_agent": top_agent, "top_count": top_n},
         "curation": {"auto_deleted": auto_n, "user_restored": auto_undo, "undo_rate": undo_rate},
         "red": red,
     }

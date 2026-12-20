@@ -464,3 +464,15 @@ def test_carried_log_finishes_next_round(monkeypatch):
     assert C.plan(left, now=NOW + dt.timedelta(days=7))["auto"] == []  # 沒帶上一輪證據：卡住
     p2 = C.plan(left, now=NOW + dt.timedelta(days=7), carried_log=set(p1["carry_log"]))
     assert {x["id"] for x in p2["auto"]} == set(p1["carry_log"])
+
+
+def test_archive_red_light_uses_single_author_not_total():
+    """封存區總數過上限不會壞（會按作者分批撈），紅燈只在單一作者逼近上限時亮。"""
+    def arc(n, agent):
+        return [{"id": f"{agent}{i}", "agent_id": agent, "metadata": {"type": "memory_revision", "at": NOW.isoformat()}}
+                for i in range(n)]
+    s = C.stats([], arc(60, "a") + arc(60, "b"), now=NOW, archive_cap=100)
+    assert s["archive"]["count"] == 120 and s["archive"]["top_count"] == 60
+    assert not any("封存區" in r for r in s["red"])
+    s = C.stats([], arc(85, "a") + arc(5, "b"), now=NOW, archive_cap=100)
+    assert s["archive"]["top_agent"] == "a" and any("單一作者上限" in r for r in s["red"])
