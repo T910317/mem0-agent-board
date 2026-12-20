@@ -105,6 +105,7 @@ services:
       RT_SKILL_REVIEWERS: ${RT_SKILL_REVIEWERS:-}    # 能下技能盲審判定的身分（逗號分隔，例如金魚）
       RT_SKILL_ADMINS: ${RT_SKILL_ADMINS:-}          # 除了使用者，還能確認／下架／退版的 AI 身分（預設沒有）
       BOARD_AUTH_FILE: /board-auth/credential.json
+      RT_PURGE_VAULT_DIR: ${RT_PURGE_VAULT_DIR:-/vault}  # 回收桶清理前先存一份到這裡（只加不刪）；設空字串＝不存
     volumes:
       - ./data/ui:/ui
       - ./data/uploads:/uploads
@@ -113,7 +114,8 @@ services:
       - ./data/metrics:/metrics    # 運作監控與額度頁的資料（SQLite），重建容器不會掉
       - ./data/skills:/skills-repo:ro
       - ./data/skill-inbox:/skill-inbox    # 技能投稿待審區；正式書架照舊唯讀，由主機上的 tools/skills_publisher.py 搬上架
-      - ./data/ssh-ca:/ssh-ca:ro    # 一次性 SSH 鑰匙：CA 私鑰 ca_key＋權限表 acl.json（兩個都在才啟用，見 docs/ssh-certs.md）
+      - ./data/ssh-ca:/ssh-ca:ro
+      - ./data/vault:/vault    # 回收桶清理前的金庫；想直接放 NAS，用 docker-compose.override.yml 把這行換成 NAS 的掛載點    # 一次性 SSH 鑰匙：CA 私鑰 ca_key＋權限表 acl.json（兩個都在才啟用，見 docs/ssh-certs.md）
     ports:
       - "${RT_BIND:-127.0.0.1}:${RT_PORT:-8890}:8890"
     depends_on:

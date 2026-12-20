@@ -5373,6 +5373,37 @@ ARCHIVE_KEEP_DAYS = {"memory_revision": _keep_days("RT_REVISION_KEEP_DAYS", 180)
                      "memory_trash": _keep_days("RT_TRASH_KEEP_DAYS", 365)}
 ARCHIVE_PURGE_MAX = 500     # 一晚最多清幾筆，剩下的隔天再清
 _purge_last: dict = {}
+# 金庫（2026-12-20）：清掉之前，先把那批完整寫進金庫資料夾，寫成功才刪；金庫只往裡加、不覆蓋、不刪。
+# 平常不讀、不接回系統（不是「封存再解壓」功能），只是保險箱：要找就 grep 那個資料夾。空字串＝不寫金庫（回到改前行為）。
+PURGE_VAULT_DIR = (os.environ.get("RT_PURGE_VAULT_DIR") or "").strip()
+VAULT_README = """這裡是圓桌回收桶清理前的金庫（只往裡加，圓桌不會改也不會刪這裡的檔案）。
+每天清掉的改版舊稿（memory_revision）、刪除紀錄（memory_trash），清之前整筆寫進 purged-YYYY-MM-DD.jsonl，一行一筆。
+欄位：id、memory（封存當下的完整 JSON，裡面有原記憶全文）、metadata（誰刪、何時、為什麼、原專案）、agent_id、created_at、updated_at、purged_at。
+找東西：grep -h '關鍵字' purged-*.jsonl；或 jq -c 'select(.metadata.project=="專案名")' purged-*.jsonl
+要救回某筆：把 memory 欄位裡的原文用 memory_add 重新寫一次（金庫不接回系統）。
+"""
+
+
+def _vault_write(rows: list, now) -> str:
+    """把要清掉的那批完整附加到金庫當天的檔案，寫完 fsync；任何一步失敗就丟錯（呼叫端就不刪）。"""
+    os.makedirs(PURGE_VAULT_DIR, exist_ok=True)
+    readme = os.path.join(PURGE_VAULT_DIR, "README.txt")
+    if not os.path.exists(readme):
+        with open(readme, "w", encoding="utf-8") as f:
+            f.write(VAULT_README)
+    day = now.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+    path = os.path.join(PURGE_VAULT_DIR, f"purged-{day}.jsonl")
+    stamp = _now_tw()
+    lines = []
+    for a in rows:
+        rec = {k: a.get(k) for k in ("id", "memory", "metadata", "agent_id", "user_id", "created_at", "updated_at")}
+        rec["purged_at"] = stamp
+        lines.append(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("".join(lines))
+        f.flush()
+        os.fsync(f.fileno())
+    return path
 
 
 def _archive_purge_due(rows: list, now) -> list:
@@ -5404,6 +5435,12 @@ def _archive_purge(now=None, limit: int = ARCHIVE_PURGE_MAX) -> dict:
             due = _archive_purge_due(_archive_list(), now)[: min(MSG_ARCHIVE_BATCH, limit - gone)]
             if not due:
                 break
+            if PURGE_VAULT_DIR:
+                try:
+                    _vault_write(due, now)
+                except Exception as e:  # 金庫寫不進去就一筆都不刪，隔天再試
+                    err = f"金庫寫入失敗，這批沒刪：{e}"
+                    break
             for a in due:
                 if a["id"] in tried:  # 刪過還在：後端說成功卻沒刪掉，停下別空轉
                     err = f"{a.get('id')}：刪除後仍在回收桶"
@@ -5415,7 +5452,7 @@ def _archive_purge(now=None, limit: int = ARCHIVE_PURGE_MAX) -> dict:
                     err = f"{a.get('id')}：{e}"
                     break
                 gone += 1
-    res = {"at": _now_tw(), "purged": gone, "keep_days": ARCHIVE_KEEP_DAYS, "error": err}
+    res = {"at": _now_tw(), "purged": gone, "keep_days": ARCHIVE_KEEP_DAYS, "vault": PURGE_VAULT_DIR or None, "error": err}
     _purge_last.clear()
     _purge_last.update(res)
     print("[回收桶清理] " + json.dumps(res, ensure_ascii=False), flush=True)

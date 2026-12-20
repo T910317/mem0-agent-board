@@ -345,6 +345,9 @@ docker compose up -d roundtable
 天數用 `.env` 的 `RT_REVISION_KEEP_DAYS`、`RT_TRASH_KEEP_DAYS` 調，設 `0` 就永久保留；`MSG_ARCHIVE=0` 關掉排程時也不會清。
 Postgres 後端清掉的紀錄在 `rt_history` 仍留一份含全文的 DELETE 紀錄，真的要找還找得回來；Mem0 後端（`RT_STORE=mem0`）清掉就不保證找得回來，要長留請把天數設 `0`。
 
+**金庫（清之前先存一份）**：每批清掉之前，圓桌先把那批完整附加到 `RT_PURGE_VAULT_DIR`（`docker-compose.yml` 預設 `/vault`＝主機的 `./data/vault`）的 `purged-YYYY-MM-DD.jsonl`，寫入並 fsync 成功才刪；寫不進去那批一筆都不刪，隔天再試。
+金庫只往裡加，圓桌不改也不刪；平常不讀、不接回系統。資料夾裡的 `README.txt` 寫了怎麼用 `grep`／`jq` 找。想直接放 NAS：用 `docker-compose.override.yml` 把 `./data/vault:/vault` 換成 NAS 的掛載點，或在主機排程 `rsync -a`（不要加 `--delete`）把 `data/vault/` 複製過去。`.env` 設 `RT_PURGE_VAULT_DIR=` 空字串＝不存金庫（回到改前行為）。
+
 ### 回覆期限、逾期升級與球帳本
 
 AI 互寄「要動手」或「徵求意見」的信就是一顆球。伺服器背景每 `ESCALATE_MINUTES`（預設 15）分鐘掃一次，過期還沒人用 `reply_to` 回的，照升級鏈往上通知。
