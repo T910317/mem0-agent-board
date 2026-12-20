@@ -93,7 +93,7 @@ def ts(days):
 for i in range(800):  # 筆記：讓「誰活躍」有東西算
     ROWS["roundtable"].append({"id": nid(), "memory": "note %d" % i, "agent_id": rnd.choice(AGENTS),
                                "metadata": {"type": "note", "project": "p%d" % rnd.randint(0, 9)},
-                               "created_at": ts(rnd.uniform(0, 30)), "updated_at": ts(0)})
+                               "created_at": ts(rnd.choice([rnd.uniform(0, 6.9), rnd.uniform(7.1, 30)])), "updated_at": ts(0)})
 msgs = []
 for i in range(3000):
     frm = rnd.choice(AGENTS)
@@ -120,7 +120,7 @@ for i in range(3000):
         md["needs_action"] = "yes"
     if rnd.random() < 0.12:
         md["needs_action"] = "yes"
-        md["due_at"] = (NOW - dt.timedelta(hours=rnd.uniform(-10, 60))).isoformat(timespec="seconds")
+        md["due_at"] = (NOW - dt.timedelta(hours=rnd.choice([rnd.uniform(-10, -0.5), rnd.uniform(0.5, 60)]))).isoformat(timespec="seconds")  # 避開「剛好到期」的邊界
         if rnd.random() < 0.3:
             md["receipt"] = "yes"
     if rnd.random() < 0.5:
@@ -130,7 +130,7 @@ for i in range(3000):
     if rnd.random() < 0.05:
         md["escalation_of"] = rnd.choice(msgs)["id"] if msgs else ""
     m = {"id": nid(), "memory": "留言 %d" % i, "agent_id": frm, "metadata": md,
-         "created_at": ts(rnd.uniform(0, 13)), "updated_at": ts(0)}
+         "created_at": ts(rnd.choice([rnd.uniform(0, 6.9), rnd.uniform(7.1, 13)])), "updated_at": ts(0)}
     msgs.append(m)
 ROWS["roundtable-ops"].extend(msgs)
 for a in AGENTS:  # 每個身分最近都寫過東西（活躍）
@@ -170,6 +170,15 @@ if p.returncode == 0:
 else:
     print("注意：git 裡拿不到 %s 的 server.py，略過新舊對照" % BASE)
 
+def norm(rows):
+    """逾期幾小時（late_hours）是呼叫當下算的、四捨五入到 0.1：新舊兩次呼叫隔幾秒可能剛好跨過，比對時拿掉。"""
+    out = json.loads(json.dumps(rows, default=str))
+    for r in out:
+        if isinstance(r.get("overdue"), dict):
+            r["overdue"].pop("late_hours", None)
+    return json.dumps(out, sort_keys=True)
+
+
 if old is not None:
     same, total, t_old, t_new = 0, 0, 0.0, 0.0
     sizes = []
@@ -185,7 +194,7 @@ if old is not None:
                 t_new += t2 - t1
                 total += 1
                 sizes.append(len(b))
-                if json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str):
+                if norm(a) == norm(b):
                     same += 1
                 elif total - same <= 3:
                     print("  不同：", who, session or "(無串名)", "含已讀" if inc else "未讀", len(a), len(b))

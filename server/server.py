@@ -2466,7 +2466,7 @@ def _msg_index(items: list) -> tuple:
     for m in items:
         by_id[m.get("id")] = m
         rid = (m.get("metadata") or {}).get("reply_to")
-        if rid:
+        if rid and isinstance(rid, str):  # 壞資料（不是字串）本來就對不上任何編號，跳過免得整個收件匣壞掉
             replies.setdefault(rid, []).append(m)
     val = (by_id, replies, _active(items))
     with _msg_idx_lock:
@@ -5904,8 +5904,16 @@ def _tpe_date(ts):
 # 開機後白板第一次輪詢，每張進度卡（兩百多張）都要問一次 Mem0 歷史，一個請求卡好幾秒、部署後半小時都在補（12/21 查因）。
 # 現在每次畫白板最多當場查 RT_STATUS_HIST_SYNC 張（預設 3），其餘丟給背景一張一張慢慢補（每張間隔 RT_STATUS_HIST_GAP_S 秒），
 # 補好之前那張卡先沿用上次的次數（開機後第一次就是不顯示）。設 RT_STATUS_HIST_SYNC=-1 回到全部當場查。
-STATUS_HIST_SYNC = int(os.environ.get("RT_STATUS_HIST_SYNC", "3") or 0)
-STATUS_HIST_GAP_S = float(os.environ.get("RT_STATUS_HIST_GAP_S", "0.2") or 0)
+def _env_num(name, default, kind):
+    try:
+        return kind(os.environ.get(name, "") or default)
+    except ValueError:
+        print(f"[設定] {name} 看不懂，改用預設 {default}", flush=True)
+        return kind(default)
+
+
+STATUS_HIST_SYNC = _env_num("RT_STATUS_HIST_SYNC", 3, int)
+STATUS_HIST_GAP_S = _env_num("RT_STATUS_HIST_GAP_S", 0.2, float)
 _status_hist_want = {}  # 等背景補的：status id → 那一列
 _status_hist_lock = threading.Lock()
 _status_hist_busy = [False]
