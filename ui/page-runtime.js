@@ -143,6 +143,14 @@ if(host===window){
    const next=queue[i];createFrame(path,true).addEventListener('load',()=>idle(()=>setTimeout(step,next?next.gap:0)),{once:true})};
   idle(step);
  }
+ // 12/21 新版發布就直接上正式版（不再按採用）：開著的分頁不會知道，以前要切走再切回才比版次，使用者會一直看到舊版。
+ // 改成正在看的時候每分鐘比一次，從背景切回來、視窗拿回焦點也馬上比；舊了就重載（有草稿就跳提示，不吃掉字）。
+ let lastWatch=0;
+ function watch(){if(document.hidden||Date.now()-lastWatch<20000)return;lastWatch=Date.now();
+  versions(true).then(()=>{if(selected===initial)selfStale();else{const f=frames.get(selected);if(f&&f.dataset.rtLoaded)stale(f,selected)}}).catch(()=>{})}
+ setInterval(watch,60000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)watch()});
+ addEventListener('focus',watch);
  window.rtNavigate=navigate;
  // 等外殼自己的第一批資料抓完、畫好（例如公告欄留言）才開始預載，不跟它搶頻寬；最多等 15 秒。
  function settled(fn){const t0=Date.now(),chk=()=>{if((hub.done>0&&hub.inflight===0)||Date.now()-t0>15000)idle(fn);else setTimeout(chk,250)};chk()}
