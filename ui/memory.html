@@ -1328,7 +1328,7 @@ h+='<div class="mgc"><h3>交流層：訊息、告示牌、進度卡</h3><div cla
 +(cl.piled||[]).slice(0,3).map(x=>'<div class="mgrow"><span>'+E(x.agent)+' 在 '+E(x.project)+' 堆了</span><b>'+x.count+'</b></div>').join('')
 +'<div class="mgrow"><span>最近 7 天有動靜的專案</span><b>'+(+sc.active_projects||0)+'</b></div><div class="mgrow"><span>其中沒有新進度卡（只能翻訊息）</span><b>'+(+sc.missing_or_stale||0)+'</b></div></div></div>'
 +((sc.examples||[]).length?'<p class="mgnote">缺進度卡的例子：'+(sc.examples||[]).slice(0,5).map(x=>E(x.project)+'（'+E(x.card)+'，最常寫的是 '+E(x.busiest)+'）').join('、')+'</p>':'')+'</div>'}
-const ar=j.archive||{};if(ar.cap)h+='<p class="mgnote">封存區 '+(+ar.count||0)+' 筆（回收桶 '+(+ar.trash||0)+'，全部永久保留）・'+('top_count' in ar?'單一 AI 最多 '+(+ar.top_count||0)+' / '+ar.cap+' 筆（'+E(ar.top_agent||'沒作者')+'）・':'')+E(j.generated_at||'')+' 算的</p>';
+const ar=j.archive||{};if(ar.cap)h+='<p class="mgnote">封存區 '+(+ar.count||0)+' 筆（回收桶 '+(+ar.trash||0)+'，'+(kd=>{const r=+kd.memory_revision||0,t=+kd.memory_trash||0;return !r&&!t?'全部永久保留':'改版舊稿'+(r?'留 '+r+' 天':'永久留')+'、刪除紀錄'+(t?'留 '+t+' 天':'永久留')})(ar.keep_days||{memory_revision:180,memory_trash:365})+'）・'+('top_count' in ar?'單一 AI 最多 '+(+ar.top_count||0)+' / '+ar.cap+' 筆（'+E(ar.top_agent||'沒作者')+'）・':'')+E(j.generated_at||'')+' 算的</p>';
 b.innerHTML=h}
 let busy=false;async function load(){if(busy||!mount()&&!document.getElementById('sec-growth'))return;busy=true;
 try{const r=await fetch('/board/api/memory/stats?weeks=12',{cache:'no-store',headers:{Accept:'application/json'}});

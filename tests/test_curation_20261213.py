@@ -476,3 +476,12 @@ def test_archive_red_light_uses_single_author_not_total():
     assert not any("封存區" in r for r in s["red"])
     s = C.stats([], arc(85, "a") + arc(5, "b"), now=NOW, archive_cap=100)
     assert s["archive"]["top_agent"] == "a" and any("單一作者上限" in r for r in s["red"])
+
+
+def test_stats_reports_effective_keep_days(monkeypatch):
+    """網頁只在兩種期限都是 0 時才寫「全部永久保留」，所以報表要帶實際天數。"""
+    monkeypatch.setattr(server, "_list_all", lambda: [])
+    monkeypatch.setattr(server, "_archive_list", lambda: [])
+    monkeypatch.setattr(server, "ARCHIVE_KEEP_DAYS", {"memory_revision": 0, "memory_trash": 365})
+    s = server._curate_stats()
+    assert s["archive"]["keep_days"] == {"memory_revision": 0, "memory_trash": 365}

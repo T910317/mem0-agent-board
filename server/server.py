@@ -7706,6 +7706,7 @@ def _curate_stats(weeks=12) -> dict:
     cap = getattr(STORE, "cap", None)
     items = _list_all()
     data = _cur.stats(items, _archive_list(), weeks=weeks, tz=LOCAL_TZ, archive_cap=cap)
+    data.setdefault("archive", {})["keep_days"] = dict(ARCHIVE_KEEP_DAYS)  # 0＝永久保留；網頁照實際設定寫，不寫死
     data["ops"] = _cur.ops_stats(items)
     data["quiz"] = _quiz_summary()
     data.update({"enabled": True, "mode": _curate_mode(), "last_run": _curate_last()})
