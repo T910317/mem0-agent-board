@@ -556,9 +556,10 @@ def _list_refresh_bg() -> None:
         raise
 
 
-def _list_all() -> list:
+def _list_all(copy: bool = True) -> list:
     """兩層合併的全部記憶（收件匣、公告欄、認領、memory_get 等都讀這個，不用管東西在哪一層）。
-    有快取（見上面說明）；有快取時回傳的是拷貝，呼叫端可以放心改；關快取時是儲存層給的原列。"""
+    有快取（見上面說明）；有快取時回傳的是拷貝，呼叫端可以放心改；關快取時是儲存層給的原列。
+    copy=False：只讀的呼叫端直接拿快取那份（省掉每次複製幾千列，12/21 收信吃滿 CPU 的主因之一）；拿到的列不准改。"""
     if LIST_CACHE_S <= 0:  # 關快取：各自撈、不進鎖、不記；回傳儲存層給的原列（跟改前一模一樣，幾個舊測試靠這點直接改資料）
         with _list_meta_lock:
             _list_cache["fetches"] += 1
@@ -567,26 +568,29 @@ def _list_all() -> list:
         completed = _list_cache["completed"]
     rows = _list_cached_rows()
     if rows is not None:
-        return _copy_rows(rows)
+        return _copy_rows(rows) if copy else rows
     if LIST_STALE_S > 0:
         rows = _list_stale_rows()
         if rows is not None:  # 過期先給舊的，背景派一個人去撈
             _list_refresh_bg()
-            return _copy_rows(rows)
+            return _copy_rows(rows) if copy else rows
     _lock_t0 = time.perf_counter()
     with _list_fetch_lock:  # single-flight：同時只有一個人真的去撈，其他人等這一次的結果
         _diag.elapsed("list_lock_wait_ms", _lock_t0)
         rows = _list_cached_rows()  # 等鎖的這段時間別人可能剛撈好
         if rows is not None:
-            return _copy_rows(rows)
+            return _copy_rows(rows) if copy else rows
         with _list_meta_lock:
             # 同一批等待者共用剛完成的結果，即使撈取本身已超過 TTL；新來的呼叫仍照開始時間判定過期。
             rows = _list_cache["rows"]
             if rows is not None and _list_cache["store"] is STORE and _list_cache["completed"] != completed:
                 _list_cache["hits"] += 1
-                return _copy_rows(rows)
+                return _copy_rows(rows) if copy else rows
         rows = _list_fetch_store()
-    return _copy_rows(rows)
+    return _copy_rows(rows) if copy else rows
+
+
+_LIST_ALL_REAL = _list_all
 
 
 # ── 3.5：叫資料庫先篩（RT_STORE=pg-split 才有；其他後端照舊整批撈再篩，行為不變）──
@@ -626,19 +630,21 @@ def _inbox_fetch() -> list:
     return list(seen.values())
 
 
-def _inbox_rows() -> list:
+def _inbox_rows(copy: bool = True) -> list:
     """收件匣要用的列。後端不能篩：照舊 _list_all。能篩：
     - 整批快取剛好是新的就直接用（它是超集合，結果一樣，不用再問資料庫）；
     - 否則只問資料庫要留言＋最近 ACTIVE_DAYS 天寫過的，另記一份短快取（跟 _list_all 同一個版本號，本程序一寫入就作廢；
-      同時一群等信器來也只查一次）。"""
+      同時一群等信器來也只查一次）。
+    copy=False：只讀的呼叫端（收件匣）直接拿快取那份，不再每次把幾千列複製一遍；拿到的列不准改。"""
     if not _can_find():
-        return _list_all()
+        # 測試會把 _list_all 換成假的（不收 copy 參數）：換掉時照舊呼叫
+        return _list_all(copy=False) if not copy and _list_all is _LIST_ALL_REAL else _list_all()
     if LIST_CACHE_S <= 0:
         _find_stats["inbox_fetches"] += 1
         return _inbox_fetch()
     rows = _list_cached_rows()
     if rows is not None:
-        return _copy_rows(rows)
+        return _copy_rows(rows) if copy else rows
 
     def cached():
         with _list_meta_lock:
@@ -651,11 +657,11 @@ def _inbox_rows() -> list:
 
     rows = cached()
     if rows is not None:
-        return _copy_rows(rows)
+        return _copy_rows(rows) if copy else rows
     with _inbox_lock:
         rows = cached()
         if rows is not None:
-            return _copy_rows(rows)
+            return _copy_rows(rows) if copy else rows
         with _list_meta_lock:
             gen, t0 = _list_cache["gen"], time.monotonic()
         _find_stats["inbox_fetches"] += 1
@@ -663,7 +669,7 @@ def _inbox_rows() -> list:
         with _list_meta_lock:
             if _list_cache["gen"] == gen:  # 查的途中有人寫入就不存
                 _inbox_cache.update(rows=rows, at=t0, gen=gen, store=STORE)
-    return _copy_rows(rows)
+    return _copy_rows(rows) if copy else rows
 
 
 def _claim_guard(target: str):
@@ -2441,6 +2447,43 @@ def _escalate_loop() -> None:
             print(f"[逾期升級] 這輪失敗：{e}", flush=True)
 
 
+# ── 收件匣索引（12/21 圓桌卡頓查因）──
+# 等信器一小時約 2,800 次收信，以前每次都：複製全部列、重算誰活躍、而且每封「徵求意見／有期限」的信都從頭翻一遍全部留言找回覆。
+# 現在同一份快取列（同一個 list 物件）5 秒內只建一次索引：編號→列、reply_to→回覆、活躍身分；每封信只看自己的回覆。
+_msg_idx_cache = {"rows": None, "at": 0.0, "val": None, "builds": 0, "hits": 0}
+_msg_idx_lock = threading.Lock()
+MSG_INDEX_S = 5.0
+
+
+def _msg_index(items: list) -> tuple:
+    now = time.monotonic()
+    with _msg_idx_lock:
+        c = _msg_idx_cache
+        if c["rows"] is items and now - c["at"] < MSG_INDEX_S:
+            c["hits"] += 1
+            return c["val"]
+    by_id, replies = {}, {}
+    for m in items:
+        by_id[m.get("id")] = m
+        rid = (m.get("metadata") or {}).get("reply_to")
+        if rid:
+            replies.setdefault(rid, []).append(m)
+    val = (by_id, replies, _active(items))
+    with _msg_idx_lock:
+        _msg_idx_cache.update(rows=items, at=now, val=val, builds=_msg_idx_cache["builds"] + 1)
+    return val
+
+
+def _thread_rows(mid, replies: dict) -> list:
+    """這封信的回覆，加上「回覆的回覆」（寄件人追問後，收件人回追問也算回了原信，見 _repliers）。
+    _opinions／_owed／_overdue／_chain_resolved 只看 reply_to 落在這兩層的列，所以給這一小撮就跟給全部一樣。"""
+    first = replies.get(mid) or []
+    out = list(first)
+    for x in first:
+        out.extend(replies.get(x.get("id")) or [])
+    return out
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def inbox(include_read: bool = False, session: str = "", projects: str = "") -> list:
     """看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。"""
@@ -2454,8 +2497,8 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     scoped = (bool(label) and me in sub_ids) or bool((projects or "").strip())
     want = _proj_filter(projects) if scoped else (lambda proj: True)
     out = []
-    items = _inbox_rows()  # 3.5：能篩的後端只拿留言＋最近幾天寫過的，不再整批撈兩層
-    by_id = {m.get("id"): m for m in items}
+    items = _inbox_rows(copy=False)  # 3.5：能篩的後端只拿留言＋最近幾天寫過的；12/21 只讀、不再每次複製
+    by_id, replies, active0 = _msg_index(items)
     old = {}
 
     def parent_of(rid):  # 原信已經封存（回覆是封存後才寄的）就去封存區找，同一次收信只找一次
@@ -2469,7 +2512,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
             old[rid] = _unarchived(a) if a else None
         return old[rid]
 
-    active = _active(items) | {me}  # 正在收信的自己一定算活躍，久沒上線回來也看得到自己欠的回覆
+    active = active0 | {me}  # 正在收信的自己一定算活躍，久沒上線回來也看得到自己欠的回覆
     for m in items:
         md = m.get("metadata") or {}
         to = md.get("to") or ""
@@ -2498,11 +2541,12 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                 continue
             # 舊行為：整個身分共用，任何一串 ACK 過就算讀過
             read = me in readers or any(r.startswith(me + ":") for r in readers)
-        op = _opinions(m, items, active)
+        thread = _thread_rows(m.get("id"), replies)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
+        op = _opinions(m, thread, active)
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
         notice = _recall_notice(m, me, tag)  # 讀過才被撤回：再列一次叫他停手
-        od = _overdue(m, items, None, active) if md.get("due_at") else None
+        od = _overdue(m, thread, None, active) if md.get("due_at") else None
         late = bool(od) and any(_for_me(x, me) and (not label or _sub(x)[1] in ("", label)) for x in od["owed"])
         if (read or closed) and not include_read and not owe and not notice and not late:
             continue
@@ -5857,12 +5901,19 @@ def _tpe_date(ts):
         return None
 
 
-def _status_updates(m: dict):
-    """這筆 status 建立後被 project_set_status 改過幾次（數 Mem0 歷史裡的 UPDATE）；查不到回 None，頁面就不顯示。"""
+# 開機後白板第一次輪詢，每張進度卡（兩百多張）都要問一次 Mem0 歷史，一個請求卡好幾秒、部署後半小時都在補（12/21 查因）。
+# 現在每次畫白板最多當場查 RT_STATUS_HIST_SYNC 張（預設 3），其餘丟給背景一張一張慢慢補（每張間隔 RT_STATUS_HIST_GAP_S 秒），
+# 補好之前那張卡先沿用上次的次數（開機後第一次就是不顯示）。設 RT_STATUS_HIST_SYNC=-1 回到全部當場查。
+STATUS_HIST_SYNC = int(os.environ.get("RT_STATUS_HIST_SYNC", "3") or 0)
+STATUS_HIST_GAP_S = float(os.environ.get("RT_STATUS_HIST_GAP_S", "0.2") or 0)
+_status_hist_want = {}  # 等背景補的：status id → 那一列
+_status_hist_lock = threading.Lock()
+_status_hist_busy = [False]
+
+
+def _status_hist_count(m: dict):
     mid, ts = m.get("id"), m.get("updated_at") or m.get("created_at")
     hit = _status_hist.get(mid)
-    if hit and hit[0] == ts:
-        return hit[1]
     try:
         n = sum(1 for e in STORE.history(mid) if str(e.get("event")).upper() == "UPDATE")
         md = m.get("metadata") or {}
@@ -5873,9 +5924,62 @@ def _status_updates(m: dict):
     return n
 
 
+def _status_hist_worker() -> None:
+    try:
+        while True:
+            with _status_hist_lock:
+                if not _status_hist_want:
+                    _status_hist_busy[0] = False
+                    return
+                mid = next(iter(_status_hist_want))
+                m = _status_hist_want.pop(mid)
+            hit = _status_hist.get(mid)
+            if not (hit and hit[0] == (m.get("updated_at") or m.get("created_at"))):
+                _status_hist_count(m)
+                if STATUS_HIST_GAP_S > 0:
+                    time.sleep(STATUS_HIST_GAP_S)
+    except BaseException:
+        with _status_hist_lock:
+            _status_hist_busy[0] = False
+        raise
+
+
+def _status_hist_later(m: dict) -> None:
+    with _status_hist_lock:
+        _status_hist_want[m.get("id")] = m
+        if _status_hist_busy[0]:
+            return
+        _status_hist_busy[0] = True
+    try:
+        threading.Thread(target=_status_hist_worker, name="status-hist", daemon=True).start()
+    except BaseException:
+        with _status_hist_lock:
+            _status_hist_busy[0] = False
+        raise
+
+
+def _status_updates(m: dict, budget: list | None = None):
+    """這筆 status 建立後被 project_set_status 改過幾次（數 Mem0 歷史裡的 UPDATE）；查不到回 None，頁面就不顯示。
+    budget＝[這次還能當場查幾張]；用完就丟背景補，這次先給上次的數字。"""
+    mid, ts = m.get("id"), m.get("updated_at") or m.get("created_at")
+    hit = _status_hist.get(mid)
+    if hit and hit[0] == ts:
+        return hit[1]
+    if budget is not None and STATUS_HIST_SYNC >= 0:
+        if budget[0] <= 0:
+            try:
+                _status_hist_later(m)
+            except Exception:  # noqa: BLE001 開不了背景執行緒：這次先不顯示，下次輪詢再試
+                pass
+            return hit[1] if hit else None
+        budget[0] -= 1
+    return _status_hist_count(m)
+
+
 def _whiteboard(items: list) -> tuple:
     """白板：各專案 status（完成的排後面），以及 research 專案狀態裡「1. …」開頭的每一行當成一個研究主題。"""
     statuses, research = [], {"intro": "", "items": [], "when": "", "who": ""}
+    hist_budget = [STATUS_HIST_SYNC]  # 這次畫白板最多當場查幾張進度卡的歷史
     reviews = _review_board(items)  # 審查單：每張專案卡多一欄「審查」
     for m in items:
         md = m.get("metadata") or {}
@@ -5930,7 +6034,7 @@ def _whiteboard(items: list) -> tuple:
                          "name": html.escape(card["名稱"]), "lead": html.escape(card["主管"]), "doers": html.escape(card["做事"]),
                          "now": _rich(card["現在"]), "steps": steps[:30], "detail": _rich(_breaks(detail)),
                          "day": (end - start).days + 1 if start and end else 0,
-                         "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m),
+                         "since": start.strftime("%m-%d") if start else "", "updates": _status_updates(m, hist_budget),
                          "blocked_on_user": blocked, "blocked_why": html.escape(why),
                          "priority": _priority(md), "reviews": reviews.get(md.get("project") or "?")})
     statuses.sort(key=lambda s: (s["stage"] == "done", -s["epoch"]))
