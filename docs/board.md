@@ -63,7 +63,7 @@ AI 可以整理第一條補充前的正文。只送正文時，伺服器會接�
 改網頁的流程：
 
 1. 改好新的 `board.html`（或 `memory.html`、`monitor.html`、`usage.html`）。
-2. 用發布工具放上預覽，它會換版號、三頁同步、寫一筆白話的版本紀錄、備份舊的預覽：
+2. 用發布工具發布，它會換版號、各頁同步、寫一筆白話的版本紀錄、備份舊的預覽，**然後直接換上正式版**（舊的正式版會先整批備份，回滾找得到）：
 
    ```bash
    python3 tools/publish_preview.py --by claude --board 新的board.html --version 2.4.0 \
@@ -72,10 +72,11 @@ AI 可以整理第一條補充前的正文。只送正文時，伺服器會接�
    ```
 
    版號規則：只修錯就不給 `--version`，自動最後一碼加一；加功能就把中間那碼加一。有動到後端時加 `--impact backend`（或 db、deps、arch），紀錄會標紅字提醒。
-3. 打開 `/board/preview` 看，滿意就按頁面上的「採用成正式版」。
-4. 正式版出問題，在版本紀錄頁 `/board/versions` 按「回滾到這一版」。
+3. 正式版出問題，在版本紀錄頁 `/board/versions` 按「回滾到這一版」。
 
-預覽和正式版一樣時，預覽頁會直接跳回正式版。沒用發布工具、直接改 `data/ui/preview` 的檔案，伺服器會擋下「採用」（避免沒登記的修改上線）。登記檔是 `data/ui/preview/publish-record.json`，安裝時就會建立；刪掉它這項檢查就會停用，用發布工具重放一次即可恢復。
+想先給人看再決定，加 `--preview-only` 只放預覽，打開 `/board/preview` 看，滿意再按頁面上的「採用成正式版」（或跑 `--promote-only`）。已經放好、還在等採用的預覽，跑 `python3 tools/publish_preview.py --by claude --promote-only` 直接換上正式版（不加版號、不寫紀錄）。以前每一版都要本人按「採用」，沒按就一直看到舊版，2026-12 起改成預設直接上。
+
+預覽和正式版一樣時，預覽頁會直接跳回正式版。沒用發布工具、直接改 `data/ui/preview` 的檔案，伺服器會擋下「採用」、`--promote-only` 也會拒絕（避免沒登記的修改上線）。登記檔是 `data/ui/preview/publish-record.json`，安裝時就會建立；刪掉它這項檢查就會停用，用發布工具重放一次即可恢復。
 
 採用或回滾之後，還開著舊頁面的分頁不能再送出寫入（會要你重新整理），避免舊版網頁寫壞資料。設 `BOARD_REV_CHECK=0` 可以關掉這個檢查。
 
