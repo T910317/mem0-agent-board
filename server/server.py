@@ -5245,6 +5245,8 @@ class _MemoryBatch:
 def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("type") != "message":
         return False
+    if (m.get("agent_id") or "") == "user":  # 本人寫的留言永遠留在共用區（2026-12-20 本人決定）：他的回答被收走，AI 就會回頭重問；整串也跟著留下
+        return False
     d = _created(m)
     if d is None or now - d < dt.timedelta(days=MSG_ARCHIVE_DAYS):
         return False
