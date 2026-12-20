@@ -12,7 +12,11 @@
 - 三頁的 *-revision 是程式用的內部流水號（採用、回滾、標「正式版已包含」靠它），每次一起加一，不顯示。
 - --note 必填，至少一點；寫「改了什麼、使用者會看到什麼」，不寫內部代號。
 - 紀錄插在 versions.html 的 <!-- releases --> 標記下面，最新在上。
-- 只動 ui/preview。正式版只能由使用者在預覽頁按「採用成正式版」，AI 不 promote／rollback。
+- 放完預設直接換上正式版（12/21 使用者決定廢掉「每版都要本人按採用」：沒按就一直看到舊版）。
+  換之前把現在的正式版整批備份成 ui/stable/ui.bak-<時間>，公告欄「回滾」照樣找得到、退得回去。
+  只想放預覽給人先看、不上正式版，加 --preview-only（之後要上就按「採用」或跑 --promote-only）。
+  預覽已經放好、只差上正式版（例如舊的「待採用」），跑 --promote-only（不加新版號、不寫紀錄）。
+  回滾仍由使用者在公告欄按，AI 不 rollback。
 - 舊的三頁先備份到 data/preview-history/<時間>-r<舊流水號>/，還原就把那三個檔複製回 ui/preview
   （還原後預覽會顯示「有改動還沒寫進紀錄」，要再跑一次本工具登記）。
 - 放完會寫 ui/preview/publish-record.json（三頁 SHA）；server 用它檢查預覽是否被直接改過，沒登記的改動不能採用。
@@ -21,6 +25,7 @@
   紀錄會標紅字「⚠ 這版動到…」，使用者回滾或採用時確認視窗會特別警告。
 """
 import argparse
+import base64
 import datetime as dt
 import fcntl
 import hashlib
@@ -28,11 +33,13 @@ import html
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 
 ROOT = os.environ.get("MEM0_MCP_ROOT", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "data")))
 PREVIEW = os.path.join(ROOT, "ui", "preview")
+STABLE = os.path.join(ROOT, "ui", "stable")  # 正式版；格式跟 server.py 的 _ui_promote 一致
 HISTORY = os.path.join(ROOT, "preview-history")
 RECORD = os.path.join(PREVIEW, "publish-record.json")
 PAGES = (("board.html", "board"), ("memory.html", "memory"), ("versions.html", "release"), ("monitor.html", "monitor"), ("usage.html", "usage"))  # 10/23 加監控頁、10/25 加額度頁
@@ -106,6 +113,95 @@ def write_atomic(path, data):
     os.replace(tmp, path)
 
 
+OPTIONAL = ("monitor.html", "usage.html")  # 舊備份可能沒有這兩頁
+BACKUP_RE = re.compile(r"(?:ui\.(?:bak|rolledback)-\d{8}-\d{6}-\d{6}-[a-f0-9]{8}|board\.html\.(?:bak|rolledback)-\d{8}-\d{6}(?:-\d{6})?)")
+KEEP_BACKUPS = 20  # 跟 server.py 的 _ui_prune_backups 一樣
+
+
+def read_pages(folder):
+    out = {}
+    for name, _ in PAGES:
+        p = os.path.join(folder, name)
+        if os.path.exists(p) and not os.path.isfile(p):
+            fail("%s 不是一般檔案" % p)
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                out[name] = f.read()
+        else:
+            out[name] = None
+    return out
+
+
+def save_snapshot(path, snapshot):
+    """跟 server.py 的 _ui_save_snapshot 同格式，伺服器的回滾清單讀得懂。"""
+    data = {"schema": 1, "files": {n: None if v is None else base64.b64encode(v).decode("ascii") for n, v in snapshot.items()}}
+    write_atomic(path, json.dumps(data).encode("utf-8"))
+
+
+def write_pages(folder, snapshot):
+    for name, content in snapshot.items():
+        p = os.path.join(folder, name)
+        if content is None:
+            if os.path.exists(p):
+                os.unlink(p)
+        else:
+            write_atomic(p, content)
+
+
+def prune_backups():
+    entries = sorted((e.name for e in os.scandir(STABLE) if e.is_file(follow_symlinks=False) and BACKUP_RE.fullmatch(e.name)),
+                     key=lambda n: n.split("-", 1)[1])
+    entries = sorted(entries, key=lambda n: n.startswith("ui.bak-"))  # 先清舊格式，再清最舊的
+    for name in entries[:-KEEP_BACKUPS]:
+        os.unlink(os.path.join(STABLE, name))
+
+
+def promote():
+    """把已登記的預覽版整批換成正式版：先備份現在的正式版，寫到一半出事伺服器會用 ui.transaction.json 復原。"""
+    journal = os.path.join(STABLE, "ui.transaction.json")
+    if os.path.isfile(journal):
+        fail("正式版上次換到一半（有 %s）：先打開一次 /board 讓伺服器復原，再跑 --promote-only" % journal)
+    if not os.path.isfile(RECORD):
+        fail("預覽沒有登記檔，先用本工具放一次預覽")
+    with open(RECORD, encoding="utf-8") as f:
+        rec = json.load(f)
+    preview = read_pages(PREVIEW)
+    for name, kind in PAGES:
+        have = None if preview[name] is None else sha(preview[name])
+        if rec.get("sha256", {}).get(name) != have:
+            fail("預覽的 %s 跟登記不符（被直接改過），先用本工具重放一次預覽" % name)
+    ids = set()
+    for name, kind in PAGES:
+        if preview[name] is None:
+            if name in OPTIONAL:
+                continue
+            fail("預覽缺 %s" % name)
+        t = preview[name].decode("utf-8")
+        ids.add((head_meta(t, kind, "version"), head_meta(t, kind, "revision")))
+    if len(ids) != 1 or None in next(iter(ids)):
+        fail("預覽各頁的版號或流水號不一致")
+    version = next(iter(ids))[0]
+    os.makedirs(STABLE, exist_ok=True)
+    stable = read_pages(STABLE)
+    if preview == stable:
+        print("正式版已經是 v%s，不用換。" % version)
+        return
+    stamp = dt.datetime.now(TPE).strftime("%Y%m%d-%H%M%S-%f") + "-" + secrets.token_hex(4)
+    save_snapshot(os.path.join(STABLE, "ui.bak-" + stamp), stable)
+    save_snapshot(journal, stable)
+    try:
+        write_pages(STABLE, preview)
+    except Exception:
+        write_pages(STABLE, stable)
+        os.unlink(journal)
+        raise
+    os.unlink(journal)
+    if read_pages(STABLE) != preview:
+        fail("正式版讀回不符；公告欄按「回滾」可退回上一版（備份 ui.bak-%s）" % stamp)
+    prune_backups()
+    print("已上正式版：v%s（舊的正式版備份成 ui.bak-%s，公告欄「回滾」可以退回）。" % (version, stamp))
+
+
 def main():
     ap = argparse.ArgumentParser(description="放公告欄預覽版並自動寫版本更新紀錄")
     ap.add_argument("--by", required=True, help="誰放的（圓桌名字，例如 claude、codex-laptop）")
@@ -119,7 +215,18 @@ def main():
     ap.add_argument("--impact", action="append", default=[], choices=sorted(IMPACT),
                     help="這版動到哪裡：backend 後端程式、db 資料庫或資料格式、deps 依賴套件、arch 架構（可多個）")
     ap.add_argument("--dry-run", action="store_true", help="只顯示會怎麼改，不寫檔")
+    ap.add_argument("--preview-only", action="store_true", help="只放預覽、不換正式版（要先給人看再決定時用）")
+    ap.add_argument("--promote-only", action="store_true", help="不放新版，只把已登記的預覽版換上正式版")
     a = ap.parse_args()
+
+    if a.promote_only:
+        if a.preview_only or a.dry_run or a.note or any((a.board, a.memory, a.versions, a.monitor, a.usage, a.version, a.impact)):
+            fail("--promote-only 不能跟其他放預覽的選項一起用")
+        os.makedirs(HISTORY, exist_ok=True)
+        lock = open(os.path.join(HISTORY, ".lock"), "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        promote()
+        return
 
     notes = [n.strip() for n in a.note if n.strip()]
     if not notes:
@@ -238,7 +345,10 @@ def main():
             fail("%s 讀回不符，請用備份 %s 還原" % (name, backup))
     print("完成：預覽版現在是 v%s（內部流水號 %d）。備份在 %s" % (version, target, backup))
     print("還原：cp %s/{%s}.html %s/ 之後再跑一次本工具登記" % (backup, ",".join(n[:-len(".html")] for n, _ in PAGES), PREVIEW))
-    print("提醒：到 /board/preview 確認畫面，再請使用者決定要不要按「採用成正式版」。")
+    if a.preview_only:
+        print("提醒：只放了預覽（--preview-only）。到 /board/preview 確認，要上正式版就按「採用」或跑 --promote-only。")
+        return
+    promote()
 
 
 if __name__ == "__main__":

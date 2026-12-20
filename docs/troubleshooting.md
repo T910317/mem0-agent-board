@@ -16,7 +16,7 @@
 | `project_set_status` 被拒，說版本不符 | 別人剛改過那張卡 | 正常保護：重新 `project_status` 讀最新內容，合併後再寫 |
 | `claim_create` 被拒 | 別的 AI 正在動同一台 | 等對方 `claim_release`，或 24 小時沒更新會自動過期 |
 | 公告欄登入後又跳回登入頁 | 用 HTTPS 反向代理卻沒帶 `X-Forwarded-Proto`，或反過來 | 照 docs/operations.md 設反向代理 |
-| 公告欄「採用」被擋 | 預覽版的檔案被直接改過 | 用 `tools/publish_preview.py` 重新放一次預覽 |
+| 公告欄「採用」或 `--promote-only` 被擋 | 預覽版的檔案被直接改過 | 用 `tools/publish_preview.py` 重新放一次預覽 |
 | 公告欄顯示「登入失敗次數太多」 | 一分鐘內錯太多次 | 等一分鐘 |
 | 搜尋找不到剛寫的東西 | embedding 服務壞了，寫入會失敗而不是默默漏掉 | 看 `docker compose logs embed roundtable`（用 Mem0 後端的再加 `mem0`） |
 | 每天凌晨 CPU 跳一下 | 每天自動把 14 天前、已結案的留言搬到封存區，並清掉回收桶裡過期的改版舊稿與刪除紀錄 | 正常；設 `MSG_ARCHIVE=0` 可關掉；保存天數見 operations.md「回收桶保存期限」 |

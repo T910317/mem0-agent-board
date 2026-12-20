@@ -186,7 +186,7 @@ docker compose up -d --build
 ```
 
 - `.env` 和 `data/` 不會被動到。升級前建議先備份。
-- **公告欄網頁不會自動換新**：`data/ui` 裡是你正在用的版本（你可能改過）。要換成新版附的網頁，用發布工具放上預覽，再到預覽頁按「採用」：
+- **公告欄網頁不會自動換新**：`data/ui` 裡是你正在用的版本（你可能改過）。要換成新版附的網頁，跑發布工具（預設直接換上正式版；只想先放預覽看加 `--preview-only`）：
 
   ```bash
   python3 tools/publish_preview.py --by 你的名字 --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "換成 X.Y.Z 附的網頁"
@@ -239,7 +239,7 @@ WantedBy=timers.target
 
 `sudo systemctl daemon-reload && sudo systemctl enable --now roundtable-update.timer`；看紀錄 `journalctl -u roundtable-update`。不想用 systemd 就用 cron：`*/10 * * * * cd /opt/roundtable && ./install.sh update >> update.log 2>&1`。要暫停自動更新：`systemctl stop roundtable-update.timer`。
 
-公告欄網頁不會跟著自動換（照舊要放預覽、按採用）。
+公告欄網頁不會跟著自動換（要跑一次發布工具，它會直接換上正式版）。
 
 ### 從 1.0.0 升到 2.0.0（記憶從 Mem0 搬進圓桌自己的表）
 
