@@ -173,3 +173,23 @@ def test_operation_id_replay_with_files(monkeypatch):
             pass
     reqs = [json.loads(b) for b in fps if isinstance(b, bytes) and b.startswith(b"[")]
     assert reqs[0] == reqs[1] and reqs[0] != reqs[2] and reqs[3] == reqs[0][:-1]
+
+
+def test_archived_messages_still_listed(monkeypatch):
+    live = {"id": "m1", "created_at": "2026-12-22T00:00:00Z",
+            "metadata": {"type": "message", "from": "codex", "files": json.dumps(["filebox:codex/new.txt"])}}
+    old = {"id": "a1", "created_at": "2026-12-30T00:00:00Z",
+           "metadata": {"type": "message", "from": "claude", "files": json.dumps(["filebox:claude/old.txt"]),
+                        "orig_id": "m0", "orig_created": "2026-12-01T00:00:00Z"}}
+    dup = dict(old, id="a2", created_at="2026-12-31T00:00:00Z")
+    monkeypatch.setattr(server, "_list_all", lambda *a, **k: [live])
+    monkeypatch.setattr(server, "_list_uid", lambda uid: [dup, old] if uid == server.MSG_ARCHIVE_UID else [])
+    rows = server._filebox_rows()
+    assert [(r["name"], r["created"]) for r in rows] == [("filebox:codex/new.txt", "2026-12-22T00:00:00Z"),
+                                                         ("filebox:claude/old.txt", "2026-12-01T00:00:00Z")]
+
+
+def test_archive_failure_does_not_break_page(monkeypatch):
+    monkeypatch.setattr(server, "_list_all", lambda *a, **k: [])
+    monkeypatch.setattr(server, "_list_uid", lambda uid: (_ for _ in ()).throw(RuntimeError("down")))
+    assert server._filebox_rows() == []

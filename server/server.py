@@ -8353,14 +8353,20 @@ async def _board_login_ok(username, password, src: str = ""):
 
 def _filebox_rows(limit: int = 300) -> list:
     """檔案櫃分頁的資料：從留言裡抽出附的 NAS 位置，最新在前。只讀信件，不去讀 NAS。"""
-    rows = []
-    for m in _list_all(copy=False):
+    rows, seen = [], set()
+    try:  # 滿 14 天封存的舊留言也要列（檔案還在 NAS）；封存區讀不到不能讓整頁壞掉
+        archived = sorted(_list_uid(MSG_ARCHIVE_UID), key=lambda a: str(a.get("created_at")))
+    except Exception:
+        archived = []
+    for m in list(_list_all(copy=False)) + archived:
         md = m.get("metadata") or {}
-        if md.get("type") != "message" or not md.get("files") or _recalled(m):
+        mid = md.get("orig_id") or m.get("id")
+        if md.get("type") != "message" or not md.get("files") or _recalled(m) or mid in seen:
             continue
+        seen.add(mid)  # 同一則有好幾份封存副本只算一次
         for n in _files(m):
             rows.append({"name": n, "owner": _fb.owner(n), "url": _fb.link(n), "from": md.get("from") or "?",
-                         "subject": md.get("subject") or "", "created": m.get("created_at") or ""})
+                         "subject": md.get("subject") or "", "created": md.get("orig_created") or m.get("created_at") or ""})
     rows.sort(key=lambda r: str(r["created"]), reverse=True)
     return rows[:limit]
 
