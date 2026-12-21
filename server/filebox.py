@@ -23,9 +23,17 @@ OWNER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 BAD_CHARS = set('\\:*?"<>|%')  # Windows／SMB 不收的字，加上 %（避免 %2e%2e 這類先編碼再解開的花招）
 
 
+RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.I)  # Windows／SMB 的保留裝置名
+
+
 def _bad(seg: str) -> str:
-    if seg in (".", ".."):
+    wide = unicodedata.normalize("NFKC", seg)  # 全形點、全形斜線、除號斜線等「長得像」的字，折回半形再檢查一次
+    if seg in (".", "..") or wide.strip() in (".", ".."):
         return "不能用 . 或 .. 跳到別層"
+    if any(c in wide for c in "/\u2044\u2215\u2571\u29f8\u29f9\ufe68"):  # 斜線、分數斜線、除號斜線、框線斜線、小反斜線
+        return "不能有長得像斜線的字"
+    if RESERVED.fullmatch(wide.strip()):
+        return "不能用 CON、NUL、COM1 這類系統保留名稱"
     if not seg:
         return "不能有空的一層（例如 // 或結尾多一個 /）"
     if len(seg) > MAX_SEG:
@@ -34,7 +42,7 @@ def _bad(seg: str) -> str:
         return "每一層開頭結尾不能是空白，結尾不能是句點"
     if seg.startswith("~"):
         return "不能用 ~ 開頭"
-    for c in seg:
+    for c in seg + wide:
         cat = unicodedata.category(c)
         if c in BAD_CHARS:
             return f"不能有 {c!r} 這個字"

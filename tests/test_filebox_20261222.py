@@ -39,6 +39,14 @@ def test_good_names(raw):
     ("filebox:codex/a.", "句點"),
     ("filebox:codex/~root", "~"),
     ("filebox:codex/" + "a" * 121, "每一層"),
+    ("filebox:codex/\uff0e\uff0e/claude", ".."),        # 全形 ．．
+    ("filebox:codex/a\uff0fb", "斜線"),                  # 全形 ／
+    ("filebox:codex/a\u2215b", "斜線"),                  # 除號斜線
+    ("filebox:codex/a\uff3cb", "\\\\"),              # 全形 ＼
+    ("filebox:codex/a\ufe68b", "\\\\"),              # 小反斜線（折回半形＝\\）
+    ("filebox:codex/CON", "保留"),
+    ("filebox:codex/nul.txt", "保留"),
+    ("filebox:codex/COM1.log", "保留"),
     ("filebox:codex/" + "/".join(["a" * 100] * 3), "太長"),
 ])
 def test_bad_names_rejected(raw, why):
