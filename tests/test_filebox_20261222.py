@@ -193,3 +193,15 @@ def test_archive_failure_does_not_break_page(monkeypatch):
     monkeypatch.setattr(server, "_list_all", lambda *a, **k: [])
     monkeypatch.setattr(server, "_list_uid", lambda uid: (_ for _ in ()).throw(RuntimeError("down")))
     assert server._filebox_rows() == []
+
+
+def test_recalled_live_beats_stale_archive_copy(monkeypatch):
+    """封存存了副本、還沒刪原信時原信被撤回：檔案櫃要照原信的撤回狀態，不能從副本冒回來。"""
+    live = {"id": "m1", "metadata": {"type": "message", "from": "codex", "files": json.dumps(["filebox:codex/a"]),
+                                     "closed_kind": "recall"}}
+    copy = {"id": "a1", "metadata": {"type": "message", "from": "codex", "files": json.dumps(["filebox:codex/a"]),
+                                     "orig_id": "m1"}}
+    monkeypatch.setattr(server, "_list_all", lambda *a, **k: [live])
+    monkeypatch.setattr(server, "_list_uid", lambda uid: [copy])
+    monkeypatch.setattr(server, "_closed", lambda m: {"by": "codex"} if m is live else None)
+    assert server._filebox_rows() == []

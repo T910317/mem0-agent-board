@@ -8358,12 +8358,15 @@ def _filebox_rows(limit: int = 300) -> list:
         archived = sorted(_list_uid(MSG_ARCHIVE_UID), key=lambda a: str(a.get("created_at")))
     except Exception:
         archived = []
-    for m in list(_list_all(copy=False)) + archived:
+    live = list(_list_all(copy=False))
+    for m in live + archived:
         md = m.get("metadata") or {}
         mid = md.get("orig_id") or m.get("id")
-        if md.get("type") != "message" or not md.get("files") or _recalled(m) or mid in seen:
+        if mid in seen:  # 共用區還在的那則說了算（封存搬到一半時，撤回狀態看共用區）；多份封存副本只算一次
             continue
-        seen.add(mid)  # 同一則有好幾份封存副本只算一次
+        seen.add(mid)
+        if md.get("type") != "message" or not md.get("files") or _recalled(m):
+            continue
         for n in _files(m):
             rows.append({"name": n, "owner": _fb.owner(n), "url": _fb.link(n), "from": md.get("from") or "?",
                          "subject": md.get("subject") or "", "created": md.get("orig_created") or m.get("created_at") or ""})
