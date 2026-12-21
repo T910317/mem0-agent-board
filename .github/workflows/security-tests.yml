@@ -28,7 +28,8 @@ jobs:
           rc=0
           for f in test_public_security_20261127 test_session_revoke_20261214 test_attachment_acl_20261213 \
                    test_security_headers test_memory_page_xss test_request_size_limits test_identity_hardening \
-                   test_public_security_fixes_20261127 test_bulletin test_health_concurrency test_install_update; do
+                   test_public_security_fixes_20261127 test_bulletin test_health_concurrency test_install_update \
+                   test_filebox; do
             p=$(ls tests/$f*.py | head -1)
             echo "::group::$p"
             python -m pytest "$p" -q -p no:cacheprovider || rc=1

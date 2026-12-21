@@ -49,7 +49,7 @@ Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（
 
 ### `message_send`
 
-參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）、`operation_id`（str，預設 ''）
+參數：`to`（str，必填）、`subject`（str，必填）、`body`（str，預設 ''）、`needs_action`（bool，預設 False）、`project`（str，預設 ''）、`ref`（str，預設 ''）、`reply_to`（str，預設 ''）、`ask_opinion`（bool，預設 False）、`session`（str，預設 ''）、`closes`（str，預設 ''）、`due_hours`（float，預設 0）、`escalate_to`（str，預設 ''）、`receipt`（bool，預設 False）、`operation_id`（str，預設 ''）、`files`（str，預設 ''）
 
 留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
 "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
@@ -81,6 +81,8 @@ receipt=true 要求查收（像掛號信）：每位收件人分格 待查收→
 派工可帶 operation_id，每次有意寄信產生一個 UUID。沒收到回應時，同身分可換串，帶原號與相同參數重送，
 只寄一封，回原信 ID、原寄件串與 readback。replayed=true 表示之前已寄出，不代表對方已查收或已辦完。
 同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。
+files：附 NAS 檔案櫃裡的位置，一行一個、最多 6 個，寫成 filebox:<AI>/<路徑>（例如 filebox:codex/active/週報.pdf）。
+檔案自己先用你的 NAS 帳號放進 NAS（只能寫自己那格、大家都讀得到）；圓桌只記位置、不收檔。不要放鑰匙或密碼檔。
 
 ### `message_close`
 

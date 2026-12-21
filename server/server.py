@@ -35,6 +35,7 @@ import diagnostics as _diag
 import project_refs
 import ssh_keys as _sshk
 import ssh_certs as _sshc
+import filebox as _fb
 from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -1592,6 +1593,11 @@ def _atts(m: dict) -> list:
     return [x for x in ((m.get("metadata") or {}).get("attachments") or "").split(",") if x]
 
 
+def _files(m: dict) -> list:
+    """信裡附的 NAS 位置（filebox:<AI>/<路徑>）。圓桌只記名稱，不碰檔案。"""
+    return _fb.loads((m.get("metadata") or {}).get("files"))
+
+
 # 留言讀取權限：RT_MSG_ACL=on 時，留言只有寄件人（同身分任一串）、
 # 收件人（含 all、群組、舊名、寄給本身分某一串）和使用者（公告欄）讀得到；讀不到的一律回「找不到」，不透露存在。
 # 預設 off＝跟改版前一樣（大家都讀得到），方便灰度與秒退：拿掉環境變數重啟就回舊行為。
@@ -1743,8 +1749,11 @@ def _route_guard(frm: str, fs: str, parts: list) -> tuple:
 def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: bool, project: str, ref: str,
                      attachments: str = "", reply_to: str = "", ask_opinion: bool = False, from_session: str = "",
                      due_hours: float = 0, escalate_to: str = "", extra: dict | None = None, receipt: bool = False,
-                     default_due: bool = False) -> tuple:
+                     default_due: bool = False, files="") -> tuple:
     due_at = _due_at(due_hours, needs_action, ask_opinion, receipt)
+    nas = _fb.parse(files)  # NAS 檔案櫃：只收 filebox:<AI>/<路徑>，怪路徑整封退件
+    for n in nas:
+        secret_rules.check(n, "NAS 位置")
     atts = [a.strip() for a in (attachments or "").split(",") if a.strip()][:6]
     for a in atts:
         # 留言權限開著時，AI 只能附「自己讀得到的留言」裡的附件：不然知道編號就能把別人的圖附到自己的信上再讀出來。
@@ -1786,6 +1795,8 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
           "needs_action": "yes" if needs_action else "no", "read_by": "",
           "project": _proj(project) if (project or "").strip() else "general", "ref": (ref or "").strip()[:200],
           "attachments": ",".join(atts)}
+    if nas:
+        md["files"] = _fb.dumps(nas)
     report = _parse_report(b, frm, fs)
     if report is not None:
         md["report_fields"] = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
@@ -1793,6 +1804,8 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
         md["from_session"] = fs
     if atts:
         text += f"｜附件 {len(atts)} 張（用 attachment_get 看）"
+    if nas:
+        text += "｜NAS 檔案：" + "、".join(nas)
     if reply_to:
         try:
             parent = _find_message(reply_to)
@@ -1895,7 +1908,7 @@ def _sent_result(me, row, key, fingerprint, replayed, auto):
 def message_send(to: str, subject: str, body: str = "", needs_action: bool = False,
                   project: str = "", ref: str = "", reply_to: str = "", ask_opinion: bool = False,
                   session: str = "", closes: str = "", due_hours: float = 0, escalate_to: str = "",
-                  receipt: bool = False, operation_id: str = "") -> dict:
+                  receipt: bool = False, operation_id: str = "", files: str = "") -> dict:
     """留言給另一個 AI、一整組（codex＝所有 codex-*）、全體（all）或使用者（user）；好幾位用逗號隔開（例如
     "claude-laptop:mem0-deploy,codex-laptop"，最多 8 位），只寄出一則。subject 一句話講結論（80 字內）；
     細節放 body（簡短）或寫成檔案後把路徑放 ref，不要貼長篇內容。needs_action=true 表示對方需要動手。
@@ -1925,7 +1938,9 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     回傳若有 nudge：信已寄出，那是提醒（例如這則像進度回報、但進度卡很久沒更新，或你在這個專案沒掛告示牌）。
     派工可帶 operation_id，每次有意寄信產生一個 UUID。沒收到回應時，同身分可換串，帶原號與相同參數重送，
     只寄一封，回原信 ID、原寄件串與 readback。replayed=true 表示之前已寄出，不代表對方已查收或已辦完。
-    同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。"""
+    同號改內容會被拒絕。帶號時請另用 message_close 結案，不能同時帶 closes。省略操作號則每次都寄一封。
+    files：附 NAS 檔案櫃裡的位置，一行一個、最多 6 個，寫成 filebox:<AI>/<路徑>（例如 filebox:codex/active/週報.pdf）。
+    檔案自己先用你的 NAS 帳號放進 NAS（只能寫自己那格、大家都讀得到）；圓桌只記位置、不收檔。不要放鑰匙或密碼檔。"""
     me = current_agent.get()
     if operation_id:
         try:
@@ -1939,6 +1954,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
             return ",".join(sorted({a.strip().lower() for a in (x or "").split(",") if a.strip()}))
         request = [_addr(to), subject, body, needs_action, project, ref, reply_to, ask_opinion,
                    float(due_hours), _addr(escalate_to), receipt]
+        if (files or "").strip():  # 有附 NAS 位置才加進指紋，沒附的舊重送指紋不變
+            request.append(_fb.parse(files))
         fingerprint = hashlib.sha256(json.dumps(request).encode()).hexdigest()
         previous = STORE.message_replay(OPS_UID, me, key, fingerprint)
         if previous:
@@ -1963,7 +1980,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
         no_due = False
     options = dict(reply_to=reply_to, ask_opinion=ask_opinion, from_session=session,
                    due_hours=0 if no_due else due_hours, escalate_to=escalate_to, receipt=receipt,
-                   default_due=not no_due)
+                   default_due=not no_due, files=files)
     if operation_id:
         text, md, rerouted = _prepare_message(me, to, subject, body, needs_action, project, ref, **options)
         try:
@@ -2559,13 +2576,15 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
         if parent is not None:
             pm = parent.get("metadata") or {}
             info = {"id": parent.get("id"), "from": pm.get("from"), "to": pm.get("to"), "subject": pm.get("subject"),
-                    "body": (pm.get("body") or "")[:1500], "attachments": _atts(parent), "ref": pm.get("ref")}
+                    "body": (pm.get("body") or "")[:1500], "attachments": _atts(parent), "ref": pm.get("ref"),
+                    **({"files": _files(parent)} if _files(parent) else {})}
             if _closed(parent):  # 回覆的那則已結案／撤回，也讓收件者知道
                 info["closed"] = _closed(parent)
         out.append({"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
                     "to": md.get("to"), "subject": md.get("subject"),
                     "text": m.get("memory"), "needs_action": md.get("needs_action") == "yes",
                     "project": md.get("project"), "ref": md.get("ref"), "attachments": _atts(m),
+                    **({"files": _files(m)} if md.get("files") else {}),
                     "created": m.get("created_at"), "read": read, "reply_to": md.get("reply_to") or "",
                     "reply_to_info": info, "ask_opinion": bool(op), "you_owe_opinion": owe,
                     "opinion": op, **_ref_fields(m)})
@@ -5674,6 +5693,7 @@ def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
             "subject": _rich(md.get("subject") or ""), "body": _rich(md.get("body") or ""),
             "ref": md.get("ref") or "", "project": md.get("project") or "general", **_ref_fields(m),
             "needs_action": md.get("needs_action") == "yes", "readers": _readers(m), "attachments": _atts(m),
+            **({"files": [{"name": n, "url": _fb.link(n)} for n in _files(m)]} if md.get("files") else {}),
             "reply": reply, "votes": _votes(m), "opinion": _opinions(m, items, active),
             "closed": _closed(m), "todo": _is_todo(m), "waiting_on": _waits(m)[0],
             **({"waiting_all": _waits(m)} if len(_tos(md.get("to"))) > 1 else {}),
@@ -8331,6 +8351,47 @@ async def _board_login_ok(username, password, src: str = ""):
         return ok
 
 
+def _filebox_rows(limit: int = 300) -> list:
+    """檔案櫃分頁的資料：從留言裡抽出附的 NAS 位置，最新在前。只讀信件，不去讀 NAS。"""
+    rows = []
+    for m in _list_all(copy=False):
+        md = m.get("metadata") or {}
+        if md.get("type") != "message" or not md.get("files") or _recalled(m):
+            continue
+        for n in _files(m):
+            rows.append({"name": n, "owner": _fb.owner(n), "url": _fb.link(n), "from": md.get("from") or "?",
+                         "subject": md.get("subject") or "", "created": m.get("created_at") or ""})
+    rows.sort(key=lambda r: str(r["created"]), reverse=True)
+    return rows[:limit]
+
+
+def _filebox_page(rows: list) -> str:
+    """/board/filebox：照 AI 分組列出信裡提過的 NAS 檔案。純 HTML、不跑腳本；名稱一律跳脫，網址只放 http(s)。"""
+    esc = html.escape
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["owner"], []).append(r)
+    parts = []
+    for own in sorted(groups):
+        trs = []
+        for r in groups[own]:
+            url = r["url"] if re.match(r"https?://", r["url"] or "") else ""
+            opener = (f'<a class="op" href="{esc(url)}" target="_blank" rel="noopener noreferrer">開 NAS</a>' if url
+                      else '<span class="mut">（還沒設定 NAS 網址）</span>')
+            trs.append(f'<tr><td><code>{esc(r["name"])}</code></td><td>{opener}</td>'
+                       f'<td>{esc(str(r["from"]))}｜{esc(_tw(r["created"]))}<br><span class="mut">{esc(r["subject"])}</span></td></tr>')
+        parts.append(f'<h2>{esc(own)}（{len(groups[own])}）</h2><table><tr><th>位置</th><th></th><th>誰在哪封信提到</th></tr>'
+                     + "".join(trs) + "</table>")
+    return ('<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>檔案櫃｜圓桌</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:1000px;margin:0 auto;padding:16px}'
+            'table{border-collapse:collapse;width:100%;margin-bottom:16px}td,th{border:1px solid #ccc;padding:6px;vertical-align:top;text-align:left;overflow-wrap:anywhere}'
+            'code{font-size:14px}.mut{color:#666;font-size:13px}a.op{white-space:nowrap}'
+            '@media (max-width:640px){table,tbody,tr,td{display:block;width:auto}tr:first-child{display:none}tr{border:1px solid #ccc;margin-bottom:8px}td{border:0}}'
+            '</style></head><body><p><a href="/board">← 回公告欄</a></p><h1>檔案櫃</h1>'
+            '<p>各 AI 放在 NAS 的檔案，照「誰的格子」分組。這裡只列信裡提過的位置，圓桌本身不存檔案；點「開 NAS」會打開 NAS 自己的畫面，要用你的 NAS 帳號登入。</p>'
+            + ("".join(parts) or '<p>還沒有信附過 NAS 位置。</p>') + '</body></html>')
+
+
 def _skills_page(rows: list, msg: str = "", view: dict = None) -> str:
     """/board/skills：技能投稿的確認、退回、下架、退版。純表單，不靠腳本。"""
     esc = html.escape
@@ -8488,7 +8549,7 @@ async def board_app(scope, receive, send):
             result = await run_in_threadpool(_send, "user", form.get("to", "all"), form.get("subject", ""),
                                     form.get("body", ""), form.get("needs_action") == "yes", form.get("project", ""), "",
                                      form.get("attachments", ""), form.get("reply_to", ""),
-                                     ask_opinion=form.get("ask_opinion") == "yes")
+                                     ask_opinion=form.get("ask_opinion") == "yes", files=form.get("files", ""))
             if wants_json:
                 return await JSONResponse({"sent": True, "id": _first_id(result) or result.get("id", "")})(scope, receive, send)
             return await RedirectResponse("/board", status_code=303)(scope, receive, send)
@@ -8516,6 +8577,9 @@ async def board_app(scope, receive, send):
                 return await JSONResponse({"ok": True, "message": msg})(scope, receive, send)
             return await RedirectResponse("/board/bulletin?r=" + ("posted" if path.endswith("/post") else "cleared"),
                                           status_code=303)(scope, receive, send)
+        if request.method == "GET" and path == "/board/filebox":  # NAS 檔案櫃：只列信裡提過的位置，不讀 NAS
+            rows = await run_in_threadpool(_filebox_rows)
+            return await HTMLResponse(_filebox_page(rows), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path == "/board/skills":  # 技能投稿：確認、退回、下架、退版
             hub = _skill_hub()
             rows = await run_in_threadpool(hub.submissions, "", "", 50)
