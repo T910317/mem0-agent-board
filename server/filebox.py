@@ -23,7 +23,10 @@ OWNER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 BAD_CHARS = set('\\:*?"<>|%')  # Windows／SMB 不收的字，加上 %（避免 %2e%2e 這類先編碼再解開的花招）
 
 
-RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.I)  # Windows／SMB 的保留裝置名
+RESERVED = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?", re.I)  # Windows／SMB 的保留裝置名
+
+
+INVISIBLE = set("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u2800\u3164\uffa0")  # 不在 C 類、但看不見的字（只會造成看起來一樣的假名稱）
 
 
 def _bad(seg: str) -> str:
@@ -38,7 +41,7 @@ def _bad(seg: str) -> str:
         return "不能有空的一層（例如 // 或結尾多一個 /）"
     if len(seg) > MAX_SEG:
         return f"每一層最多 {MAX_SEG} 個字"
-    if seg != seg.strip() or seg.endswith("."):
+    if seg != seg.strip() or wide != wide.strip() or seg.endswith(".") or wide.endswith("."):
         return "每一層開頭結尾不能是空白，結尾不能是句點"
     if seg.startswith("~"):
         return "不能用 ~ 開頭"
@@ -46,7 +49,7 @@ def _bad(seg: str) -> str:
         cat = unicodedata.category(c)
         if c in BAD_CHARS:
             return f"不能有 {c!r} 這個字"
-        if cat[0] == "C" or cat in ("Zl", "Zp"):
+        if cat[0] == "C" or cat in ("Zl", "Zp") or c in INVISIBLE or 0xFE00 <= ord(c) <= 0xFE0F or 0xE0100 <= ord(c) <= 0xE01EF:
             return "不能有控制字元或看不見的字元"
     return ""
 
@@ -60,7 +63,7 @@ def parse_one(raw: str) -> str:
     if len(name) > MAX_LEN:
         raise ValueError(f"NAS 位置太長（上限 {MAX_LEN} 字）：{shown!r}…")
     owner, *segs = name[len(PREFIX):].split("/")
-    if not OWNER_RE.fullmatch(owner):
+    if not OWNER_RE.fullmatch(owner) or RESERVED.fullmatch(owner):
         raise ValueError(f"NAS 位置的第一層要是 AI 名稱（小寫英數、- 或 _，40 字內）：{shown!r}")
     for seg in segs:
         why = _bad(seg)

@@ -47,6 +47,13 @@ def test_good_names(raw):
     ("filebox:codex/CON", "保留"),
     ("filebox:codex/nul.txt", "保留"),
     ("filebox:codex/COM1.log", "保留"),
+    ("filebox:codex/CON .txt", "保留"),
+    ("filebox:codex/conin$", "保留"),
+    ("filebox:nul/a", "AI 名稱"),
+    ("filebox:codex/x\ufe52", "句點"),                   # 小句點折回半形＝結尾句點
+    ("filebox:codex/a\u3164b", "看不見"),
+    ("filebox:codex/a\u2800b", "看不見"),
+    ("filebox:codex/a\u034fb", "看不見"),
     ("filebox:codex/" + "/".join(["a" * 100] * 3), "太長"),
 ])
 def test_bad_names_rejected(raw, why):
@@ -140,3 +147,29 @@ def test_recalled_messages_hidden(monkeypatch):
     monkeypatch.setattr(server, "_list_all", lambda *a, **k: [msg])
     monkeypatch.setattr(server, "_closed", lambda m: {"by": "codex"})
     assert server._filebox_rows() == []
+
+
+def test_operation_id_replay_with_files(monkeypatch):
+    """同一個 operation_id 帶同樣的 files 重送只寄一封；files 不同就是改內容，要拒絕。"""
+    seen = {}
+
+    def replay(uid, me, key, fp):
+        return seen.get(key, {}).get(fp) or (seen.get(key) and (_ for _ in ()).throw(ValueError("同號改內容")))
+    calls = []
+    monkeypatch.setattr(server.STORE, "message_replay", replay, raising=False)
+    import uuid
+    key = str(uuid.uuid4())
+    fps = []
+    real = server.hashlib.sha256
+
+    def spy(b=b""):
+        fps.append(b)
+        return real(b)
+    monkeypatch.setattr(server.hashlib, "sha256", spy)
+    for files in ("filebox:codex/a.txt", "filebox:codex/a.txt", "filebox:codex/b.txt", ""):
+        try:
+            server.message_send("claude", "x", files=files, operation_id=key)
+        except Exception:
+            pass
+    reqs = [json.loads(b) for b in fps if isinstance(b, bytes) and b.startswith(b"[")]
+    assert reqs[0] == reqs[1] and reqs[0] != reqs[2] and reqs[3] == reqs[0][:-1]
