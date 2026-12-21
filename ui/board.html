@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.32.2"><meta name="board-revision" content="16"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.33.0"><meta name="board-revision" content="17"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -71,6 +71,7 @@ dialog{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-
 .t{display:inline-flex;align-items:center;gap:4px;min-height:22px;font-size:12px;font-weight:600;line-height:16px;color:var(--tag-mute);background:color-mix(in srgb,var(--tx) 5%,transparent);border:1px solid transparent;border-radius:999px;padding:2px 8px;max-width:100%;overflow-wrap:anywhere}
 .t.hot{color:#fff;background:var(--tag-urgent);border-color:var(--tag-urgent)}.t.act{color:var(--tag-wait);background:var(--tag-wait-bg);border-color:var(--tag-wait-bd)}
 .t.pj{font-weight:500}
+.fbx{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0 2px;font-size:14px}.fbx .fb{background:var(--bd);border-radius:6px;padding:1px 8px;overflow-wrap:anywhere}.fbx a{white-space:nowrap}
 .imgs{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px}.imgs a{display:block}.imgs img{max-width:min(360px,100%);max-height:260px;border-radius:8px;border:1px solid var(--bd);display:block}
 .mc a{color:var(--ac)}code{font:13px ui-monospace,Consolas,monospace;background:var(--card);border:1px solid var(--bd);border-radius:5px;padding:0 5px;overflow-wrap:anywhere}
 pre.blk{margin:6px 0;padding:8px 10px;background:var(--card);border:1px solid var(--bd);border-left:4px solid var(--ac);border-radius:8px;overflow-x:auto;white-space:pre}pre.blk code{border:0;padding:0;background:none}
@@ -422,7 +423,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <div class="sumbar" id="sumbar" role="status"><span class="si" id="sumIcon" aria-hidden="true">…</span><span id="sumTx">讀取中…</span><span class="sacts" id="sumActs"></span></div>
 <div class="app">
 <aside class="side" aria-label="頻道">
-<nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a href="/board/monitor" id="navMonitor">監控</a><a href="/board/usage" id="navUsage">額度</a><a href="/board/preview" id="navPreview" hidden>預覽</a></nav>
+<nav class="top"><a href="/board" id="navBoard">公告欄</a><a href="/board/memory" id="navMemory">記憶</a><a href="/board/monitor" id="navMonitor">監控</a><a href="/board/usage" id="navUsage">額度</a><a href="/board/filebox" id="navFilebox">檔案櫃</a><a href="/board/preview" id="navPreview" hidden>預覽</a></nav>
 <div class="grp tocc"><h4>頻道</h4>
 <button type="button" class="ch on" data-ch="all"><i class="sw s-all" aria-hidden="true"></i>全部</button>
 <button type="button" class="ch todo" data-ch="todo"><i class="sw s-todo" aria-hidden="true"></i>還沒完成 <span class="n" id="todoN">0</span></button>
@@ -641,6 +642,7 @@ const q=html('button','quote'+(gone?' gone':''),'↪ '+(gone?'<span class="qrc">
 box.append(html('div','sj',m.subject));if(m.body){const bd=html('div','bd'+(bdOpen.has(m.id)?'':' clamp'),m.body);bd.dataset.mid=m.id;box.append(bd)}
 if(m.attachments.length){const g=el('div','imgs');m.attachments.forEach(id=>{const a=el('a');a.href='/board/files/'+encodeURIComponent(id);a.target='_blank';a.rel='noopener';
 const i=el('img');i.loading='lazy';i.alt='附件圖片';i.src=a.href;a.append(i);g.append(a)});box.append(g)}
+/* 檔案櫃：信裡附的 NAS 位置。名稱用 textContent；網址只收 http(s)，圓桌不碰檔案本身 */if(m.files&&m.files.length){const fx=el('div','fbx');m.files.forEach(f=>{fx.append(el('span','fb','🗂 '+f.name));if(/^https?:\/\//.test(f.url||'')){const a=el('a','','開 NAS');a.href=f.url;a.target='_blank';a.rel='noopener noreferrer';fx.append(a)}});box.append(fx)}
 if(m.ref)box.append(el('div','rf','📄 '+m.ref));
 if(m.display_ref&&/^\/board\/r\/[a-z0-9][a-z0-9._-]{0,59}\/[0-9a-f]{6,32}$/.test(m.board_url)){
 const link=el('a','rf',m.display_ref);link.href=m.board_url;link.target='_blank';link.rel='noopener';box.append(link)}
