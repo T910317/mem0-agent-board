@@ -222,3 +222,25 @@ sys.exit(C.main())
     time.sleep(0.3)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid), 0)                                             # 假 ssh 也被收掉了
+
+
+def test_ssh_ignores_user_config_identities(tmp_path):
+    """本機 ssh 設定檔裡的長期鑰匙不能混進來：指令固定帶 -F none，交給真的 ssh -G 核對只剩那一把。"""
+    src = Path(C.__file__).read_text(encoding="utf-8")
+    assert 'argv = ["ssh", "-F", "none", "-i", key,' in src
+    if not shutil.which("ssh"):
+        pytest.skip("沒有 ssh")
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh/config").write_text("Host *\n  IdentityFile ~/.ssh/longlived\n")
+    key = tmp_path / "k"
+    key.write_text("x")                                                 # 檔案要存在，ssh -G 才會照實列出
+    cfg = str(home / ".ssh/config")
+
+    def ids(conf):
+        out = subprocess.run(["ssh", "-F", conf, "-i", str(key), "-o", "IdentitiesOnly=yes", "-G", "x@127.0.0.1"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        return [line.split(None, 1)[1] for line in out.splitlines() if line.startswith("identityfile ")]
+
+    assert "~/.ssh/longlived" in ids(cfg)                               # 不擋的話，設定檔的鑰匙真的會混進來
+    assert ids("none") == [str(key)]

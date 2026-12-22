@@ -403,7 +403,9 @@ def ssh_run(a) -> int:
         # 伺服器回的字先洗過再印：不讓它夾控制字元改終端機畫面
         print(f"[rt-ssh] {clean(out.get('principal'), 80)}，{clean(out.get('valid_minutes'), 6)} 分鐘內有效 → {user}@{addr}",
               file=sys.stderr)
-        argv = ["ssh", "-i", key, "-o", f"CertificateFile={key}-cert.pub",
+        # -F none：不讀 ~/.ssh/config 和系統的 ssh 設定。那裡面寫的 IdentityFile 會被加進「要試的鑰匙」，
+        # 憑證被拒時就會偷偷改用長期鑰匙登入成功。代價：設定檔裡的跳板、別名在這條指令不生效（位址寫在 client.json）。
+        argv = ["ssh", "-F", "none", "-i", key, "-o", f"CertificateFile={key}-cert.pub",
                 "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",      # 只用這張憑證，不順手試本機其他鑰匙
                 "-o", "ControlMaster=no", "-o", "ControlPath=none",          # 不留共用連線：鑰匙刪了連線也要跟著結束
                 "-o", "ForwardAgent=no", "-o", "PasswordAuthentication=no",
