@@ -1121,8 +1121,6 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
     with _claim_guard(t), _write_lock:  # 先拿資料庫鎖再拿本程序鎖：等別台時不擋住本程序其他寫入
         mine, stale = None, []
         rows = _claim_rows()
-        over = [m for m in rows if _claim_fresh(m) and _claim_overlap(_claim_target(m), t)
-                and (m.get("agent_id") not in _names(me) or (sess and (m.get("metadata") or {}).get("session") not in (None, "", sess)))]
         for m in [m for m in rows if _norm(_claim_target(m)) == _norm(t)]:
             if m.get("agent_id") in _names(me):  # 舊名開的 claim 也算自己的
                 other_sess = (m.get("metadata") or {}).get("session") or ""
@@ -1134,6 +1132,9 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
                 raise ValueError(f"{m.get('agent_id')} 已在處理 {t}（專案 {other}），請先問使用者")
             else:
                 stale.append(_fmt(m))
+        own = sess or ((mine or {}).get("metadata") or {}).get("session") or ""  # 續期沒帶 session：照原本那串判斷
+        over = [m for m in rows if _claim_fresh(m) and _claim_overlap(_claim_target(m), t)
+                and (m.get("agent_id") not in _names(me) or (own and (m.get("metadata") or {}).get("session") not in (None, "", own)))]
         if mine:
             _st_update(mine["id"], text, {**(mine.get("metadata") or {}), **md})  # 續期沒帶 session：沿用原本的串名
             return {"by": me, "renewed": mine["id"], "previous": mine.get("memory"), **_claim_over_note(over),
@@ -3420,7 +3421,7 @@ def _claim_expiry_letters() -> int:
         if k in told:
             _claim_warned.add(k)
             continue
-        who, sess = m.get("agent_id") or "", (m.get("metadata") or {}).get("session") or ""
+        who, sess = _canon(m.get("agent_id") or ""), (m.get("metadata") or {}).get("session") or ""
         to = f"{who}:{sess}" if sess and LABEL_RE.match(sess) else who
         groups.setdefault((to, (m.get("metadata") or {}).get("project") or "general"), []).append((k, m))
     sent = 0
@@ -3439,6 +3440,9 @@ def _claim_expiry_letters() -> int:
             _send(CLAIM_WATCHER, to, f"{to[:40]} 有 {len(got)} 張告示牌快過期或剛過期", body, False, proj, "",
                   extra={"claim_notice": ",".join(k for k, _ in got)})
             sent += 1
+        except json.JSONDecodeError:  # 也是 ValueError，但代表儲存層回了怪東西：下一輪再寄
+            print(f"[門牌] 過期提醒這輪沒寄成（{to}），下輪再試：JSONDecodeError", flush=True)
+            continue
         except ValueError as e:  # 身分已停用之類：重試也沒用，記一次就好
             print(f"[門牌] 過期提醒寄不出給 {to}：{type(e).__name__}", flush=True)
         except Exception as e:  # 儲存層一時寫不進去：不記，下一輪再寄

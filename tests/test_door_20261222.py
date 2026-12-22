@@ -254,3 +254,18 @@ def test_renew_keeps_session_and_still_warns_overlap(db):
     mine = claim("claude", "max:a", 21, session="deploy")
     out = _as("claude", server.claim_create, "pk", "max:a", "續")
     assert out["renewed"] == mine["id"] and "overlap_warning" in out and mine["metadata"]["session"] == "deploy"
+    claim("claude", "vm1", session="s2")
+    claim("claude", "vm1:a", session="s1")
+    assert "overlap_warning" in _as("claude", server.claim_create, "pk", "vm1:a", "續")  # 不帶 session 也照原本那串判斷
+
+
+def test_expiry_letter_bad_json_retried_and_renamed_agent(db, monkeypatch):
+    import json
+    rows, claim, _ = db
+    monkeypatch.setattr(server, "ALIAS_SETS", [{"codex", "codex-old"}])
+    claim("codex-old", "a:x", 21)
+    real = server._st_add
+    monkeypatch.setattr(server, "_st_add", lambda *a, **k: json.loads("<html>"))
+    assert server._claim_expiry_letters() == 0
+    monkeypatch.setattr(server, "_st_add", real)
+    assert server._claim_expiry_letters() == 1 and rows[-1]["metadata"]["to"] == "codex"
