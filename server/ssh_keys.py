@@ -316,7 +316,7 @@ def normalize(fingerprint: str = "", public_key: str = "", hosts: str = "", clus
     if bool((fingerprint or "").strip()) == bool((public_key or "").strip()):
         raise SshKeyError("fingerprint 和 public_key 二選一給一個（只給公開的那部分）")
     if (public_key or "").strip():
-        if "\n" in public_key.strip():
+        if len(public_key.strip().splitlines()) > 1:
             raise SshKeyError("public_key 一次只給一行（一把鑰匙）")
         fp, algo = fp_from_public_key(public_key)
     else:

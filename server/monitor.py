@@ -458,8 +458,8 @@ class Collector:
 
         def _snap():
             if self.snapshot_fn and _bucket(now) != self._last_snapshot and now - _bucket(now) < 120:
-                self._last_snapshot = _bucket(now)
                 self.take_snapshot(now)
+                self._last_snapshot = _bucket(now)  # 拍成功才算數：失敗的話這一桶的時間內還會再試
 
         def _clean():
             if now - self._last_cleanup > 3600:
@@ -746,15 +746,17 @@ class Collector:
             r = c.execute("SELECT max(ts) FROM agg_5m").fetchone()
             start = _bucket(self.started_at or now)
             self._last_agg = max(r[0], start - 300) if r and r[0] is not None else start - 300
-        b = self._last_agg + 300
+        last = self._last_agg
+        b = last + 300
         n = 0
         while b + 300 + 60 <= now and n < 12:
             c.execute("INSERT OR REPLACE INTO agg_5m (ts, data) VALUES (?, ?)", (b, json.dumps(self._agg_bucket(b), ensure_ascii=False)))
-            self._last_agg = b
+            last = b
             b += 300
             n += 1
         if n:
             c.commit()
+            self._last_agg = last  # 真的存進去才前進：中途出錯會整批退回，先前進就永遠補不回來
             with self._cache_lock:
                 self._cache.clear()
 
@@ -1632,7 +1634,8 @@ def _month_core(c, a: float, b: float, key: str) -> dict:
     for d, x in rows:  # 格式不對的舊日子跳過，不讓整個月報壞掉
         try:
             blob = json.loads(x)
-            blob["calls"]["human"], blob["search_ms"], blob["tool_ms"], blob["emb"]["primary"], blob["errors"]
+            blob["calls"]["human"], blob["calls"]["poll"], blob["emb"]["primary"], blob["emb"]["calls"], blob["errors"]
+            blob["search_ms"]["p50"], blob["search_ms"]["p95"], blob["tool_ms"]["p50"], blob["tool_ms"]["p95"]
         except (TypeError, KeyError, ValueError):
             continue
         days.append((d, blob))

@@ -277,7 +277,8 @@ class Mem0Store(Store):
         """這種錯誤發生時，Mem0 可能已經存好了（逾時、連線斷、5xx）。4xx 是確定沒存。"""
         if isinstance(exc, httpx.HTTPStatusError):
             return exc.response.status_code >= 500
-        return isinstance(exc, httpx.TransportError)
+        # 回 2xx 但內容看不懂（JSONDecodeError）：很可能已經存了，當成確定沒存就會寫兩筆
+        return isinstance(exc, (httpx.TransportError, json.JSONDecodeError))
 
     def add_once(self, uid, agent_id, text, metadata, operation_id, fingerprint):
         """回 (那一列, 這次是否新建)。同號同內容只會有一筆；同號不同內容拒絕；結果不確定時不寫、請呼叫端稍後同號重送。"""
@@ -302,8 +303,9 @@ class Mem0Store(Store):
         elif c["kind"] in ("pending", "stale"):
             found = self._op_find(uid, agent_id, key, text)
             if found:
+                reply = self._op_reply(found[0], fingerprint, uid, agent_id)  # 內容不對會在這裡拒絕，不能先記成完成
                 led.commit(key, found[0].get("id"))
-                return self._op_reply(found[0], fingerprint, uid, agent_id), False
+                return reply, False
             if c["kind"] == "pending":
                 # 別的程序正在寫同一號：最多等 RT_OP_WAIT_S 秒（預設 8）看帳本變 committed，等到就回原 ID
                 deadline = time.monotonic() + float(os.environ.get("RT_OP_WAIT_S") or 8)
