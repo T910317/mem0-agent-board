@@ -29,3 +29,17 @@ os.environ.update({
     "MSG_ARCHIVE": "0",
     "MONITOR_DIR": os.path.join(_tmp, "metrics"),  # 額度看板（usage.db）寫在暫存資料夾
 })
+
+
+def mcp_call(server, name, arguments):
+    """走 MCP SDK 的 tools/call 處理器（參數驗證、工具、結果轉換、橫幅都經過），回 JSON-RPC 裡的 result。"""
+    import asyncio
+    from mcp import types
+    out = asyncio.run(server.mcp._handle_call_tool(None, types.CallToolRequestParams(name=name, arguments=arguments)))
+    return out.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+def mcp_result(content, structured=None):
+    """假裝工具跑完的結果，給測橫幅、提醒的測試用。"""
+    from mcp import types
+    return types.CallToolResult(content=content, structured_content=structured)

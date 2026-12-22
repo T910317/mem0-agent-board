@@ -81,7 +81,9 @@ def run(dsn, kind="pg"):
     for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "starlette.responses",
               "mcp", "mcp.server", "mcp.server.transport_security"]:
         _stubmod(n)
-    _stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+    _stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+    _stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+    _stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
     _stubmod("experience_store", register=lambda *a, **k: None)
     os.environ.update({"RT_STORE": kind, "DATABASE_URL": dsn, "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "EMB_DIMS": str(DIMS), "MSG_ARCHIVE": "0",
                        "MCP_TOKEN_CLAUDE": "t1", "MCP_TOKEN_CODEX_MAX": "t2", "MCP_TOKEN_HERMES": "t3"})

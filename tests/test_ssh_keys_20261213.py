@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import server
+from conftest import mcp_call
 import ssh_keys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,33 +227,18 @@ def test_board_html_renders_keys_with_textcontent():
 
 def test_tool_call_end_to_end_does_not_echo_private_key(db):
     """走 MCP 的 tools/call：私鑰被拒時，回給呼叫端的錯誤也不含私鑰內容。"""
-    from mcp import types
-    handler = server.mcp._mcp_server.request_handlers[types.CallToolRequest]
-    req = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(
-        name="ssh_key_report", arguments={"public_key": FAKE_PRIV, "hosts": "r740"}))
-    tok = server.current_agent.set("codex")
-    try:
-        out = asyncio.run(handler(req))
-    finally:
-        server.current_agent.reset(tok)
-    dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
-    assert out.root.isError and "私鑰" in dump and "b3BlbnNzaC1rZXktdjE" not in dump and db == []
+    out = _as("codex", mcp_call, server, "ssh_key_report", {"public_key": FAKE_PRIV, "hosts": "r740"})
+    dump = json.dumps(out, ensure_ascii=False)
+    assert out["isError"] and "私鑰" in dump and "b3BlbnNzaC1rZXktdjE" not in dump and db == []
 
 
 def test_wrong_type_validation_error_not_echoed(db):
     """參數型別不對（例如把私鑰包成清單）：框架的驗證錯誤會引用輸入，這裡要換成固定訊息。"""
-    from mcp import types
-    handler = server.mcp._mcp_server.request_handlers[types.CallToolRequest]
     seed = base64.b64encode(_SEED).decode()
     for args in ({"public_key": [seed], "hosts": "r740"}, {"fingerprint": {"k": seed}, "hosts": "r740"}):
-        req = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(name="ssh_key_report", arguments=args))
-        tok = server.current_agent.set("codex")
-        try:
-            out = asyncio.run(handler(req))
-        finally:
-            server.current_agent.reset(tok)
-        dump = json.dumps(out.root.model_dump(mode="json"), ensure_ascii=False)
-        assert out.root.isError and seed not in dump and seed[:20] not in dump and "型別不對" in dump
+        out = _as("codex", mcp_call, server, "ssh_key_report", args)
+        dump = json.dumps(out, ensure_ascii=False)
+        assert out["isError"] and seed not in dump and seed[:20] not in dump and "型別不對" in dump
     assert db == []
 
 

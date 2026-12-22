@@ -43,8 +43,10 @@ from http_pool import ClientPool
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.mcpserver import MCPServer, Image
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import MCPError
 from mcp import types as _mcp_types
 from starlette.responses import FileResponse, JSONResponse
 from store import make_store  # 儲存層：RT_STORE=pg 直連 Postgres＋pgvector，RT_STORE=mem0 走 Mem0（Mem0 的設定都在 store.py）
@@ -136,24 +138,36 @@ def _agent_for(authorization: str):
     return found
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
+current_quiet: contextvars.ContextVar[bool] = contextvars.ContextVar("quiet", default=False)  # 腳本來的請求：公告、摘要、門牌都不夾（見 _is_script）
+_SCRIPT_UA = ("python-urllib", "curl/", "python-requests", "wget/", "powershell")
+_SCRIPT_UA_NODE = ("node-fetch/", "undici/", "axios/")
+
+
+def _is_script(headers: dict) -> bool:
+    """這個請求是不是腳本送的。腳本常只讀第一段或逐段當 JSON 解析，前後多夾文字就會壞；AI 用的 MCP 用戶端照夾。
+    標頭 X-RT-Bulletin: 1（要夾）／0（不要）說了算；沒寫才看 User-Agent。"""
+    want = headers.get(b"x-rt-bulletin", b"").strip()
+    if want in (b"1", b"0"):
+        return want == b"0"
+    ua = headers.get(b"user-agent", b"").decode("latin-1").strip().lower()
+    if ua in ("node", "undici") or ua.startswith(_SCRIPT_UA_NODE):  # node 要完全相等，"claude-code/… (node)" 是 AI
+        return True
+    return any(k in ua for k in _SCRIPT_UA)
+
 
 DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"
              "（一項一張，寫「機器:服務」，不要整台），做完 claim_release；只查記憶不算查過。"
              "開工先看 inbox，讀完就 message_ack，做完用 reply_to 回；收工更新進度卡。")
 
-mcp = FastMCP(
+mcp = MCPServer(
     "roundtable-memory",
     # 每個 AI 連上時看得到的提示：固定一句開工規矩＋自訂的 MCP_INSTRUCTIONS
     instructions="\n".join(x for x in (DOOR_RULE, os.environ.get("MCP_INSTRUCTIONS", "").strip()) if x),
-    host="0.0.0.0",
-    port=8890,
-    stateless_http=True,
-    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
 
 # ── 工具改在執行緒池跑（LOOP-1，2026-10-29）──
-# mcp 1.30.0 把同步的工具函式直接放在事件迴圈上呼叫（func_metadata.call_fn_with_arg_validation 的 else 分支），
+# MCP SDK 1.x 把同步的工具函式直接放在事件迴圈上呼叫，
 # 工具在等 Mem0 的那幾秒，整台伺服器（含公告欄全部 HTTP）都停住。這裡把每個同步工具包成 async，
 # 真正的工作丟到 starlette 的執行緒池；身分（current_agent 這個 contextvar）由 anyio 複製到執行緒，工具裡照常 get。
 # 模組層級留的仍是原本的同步函式（測試、_as_user 直接呼叫），只有登記給 mcp 的那份是 async 包裝。
@@ -189,12 +203,17 @@ def _threaded_tool(*a, **k):
 
     def deco(fn):
         if inspect.iscoroutinefunction(fn):
-            return reg(fn)
+            raise TypeError(f"{fn.__name__}：圓桌的工具一律寫成同步函式（會丟到執行緒池跑）")
 
         @functools.wraps(fn)
         async def in_thread(*args, **kwargs):
             _diag.dispatch()
-            return await anyio.to_thread.run_sync(functools.partial(_run_tool_sync, fn, args, kwargs), limiter=TOOL_LIMITER)
+            try:
+                return await anyio.to_thread.run_sync(functools.partial(_run_tool_sync, fn, args, kwargs), limiter=TOOL_LIMITER)
+            except (ToolError, MCPError):
+                raise
+            except Exception as e:  # SDK 2.x 只把 ToolError 的訊息回給呼叫端；不轉的話 AI 看不到「版本衝突」「找不到」這些原因
+                raise ToolError(str(e)) from e
 
         reg(in_thread)
         return fn
@@ -3505,19 +3524,20 @@ def _claim_watch_loop() -> None:
             print(f"[門牌] 這輪過期提醒失敗：{type(e).__name__}", flush=True)
 
 
-async def _call_tool_with_bulletin(name: str, arguments: dict):
+async def _call_tool_with_bulletin(name: str, arguments: dict, *args, **kwargs):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅；
     發布站有額度警訊、而且輪到這個身分時（見 _digest_due），再加一段額度摘要（在公告之後）。
     - 只在最前面加文字區塊，原本的內容一個字都不動；JSON 解析回應的程式（轉送站、等信器）讀不到 JSON 就略過那塊。
-    - 有結構化輸出（structuredContent）且是 dict 時，另加 bulletin／digest 欄位，只看結構化結果的用戶端也看得到。"""
+    - 有結構化輸出（structuredContent）且是 dict 時，另加 bulletin／digest 欄位，只看結構化結果的用戶端也看得到。
+    - 工具出錯的回應、腳本來的請求（見 _is_script）不加。"""
     try:
-        res = await _mcp_call_tool_orig(name, arguments)
+        res = await _mcp_call_tool_orig(name, arguments, *args, **kwargs)
     except Exception as e:
         # SSH 盤點工具：參數型別不對時，框架的驗證錯誤會引用輸入原文（可能是誤貼的私鑰），換成固定訊息、不串原例外
         if name.startswith(("ssh_key_", "ssh_cert_")) and "validation error" in str(e).lower():
-            raise ValueError("參數缺少或型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
+            raise ToolError("參數缺少或型別不對：每個參數都要是一段文字（字串）。私鑰不要貼，只給指紋或 .pub 那一行。") from None
         raise
-    if isinstance(res, _mcp_types.CallToolResult):
+    if not isinstance(res, _mcp_types.CallToolResult) or res.is_error or current_quiet.get():
         return res
     extra, fields = [], {}
     if name not in BULLETIN_SKIP_TOOLS:
@@ -3549,19 +3569,14 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
         return res
     tail = [_mcp_types.TextContent(type="text", text=door)] if door else []
     blocks = [_mcp_types.TextContent(type="text", text=t) for t in extra]
-    if isinstance(res, tuple) and len(res) == 2:
-        unstructured, structured = res
-        if isinstance(structured, dict):
-            structured = {**structured, **{k: v for k, v in fields.items() if k not in structured}}
-        return ([*blocks, *list(unstructured), *tail], structured)
-    if isinstance(res, dict):  # 只有結構化結果：照低階伺服器的做法補上 JSON 文字，再把橫幅放最前面
-        return ([*blocks, _mcp_types.TextContent(type="text", text=json.dumps(res, indent=2)), *tail],
-                {**res, **{k: v for k, v in fields.items() if k not in res}})
-    return [*blocks, *list(res), *tail]
+    update = {"content": [*blocks, *res.content, *tail]}
+    if isinstance(res.structured_content, dict):
+        update["structured_content"] = {**fields, **res.structured_content}
+    return res.model_copy(update=update)
 
 
 _mcp_call_tool_orig = mcp.call_tool
-mcp._mcp_server.call_tool(validate_input=False)(_call_tool_with_bulletin)
+mcp.call_tool = _call_tool_with_bulletin  # SDK 2.x 收到 tools/call 時呼叫的就是這一個
 
 
 def _bulletin_html(rows: list) -> bytes:
@@ -9853,10 +9868,13 @@ class AuthMiddleware:
         if scope["path"].startswith("/skills/") and scope["path"].endswith(".tar.gz"):
             return await skill_bundle_app(scope, receive, send)
         token = current_agent.set(agent)
-        nd = current_no_digest.set(dict(scope["headers"]).get(b"x-rt-digest", b"").strip() == b"0")
+        headers = dict(scope["headers"])
+        nd = current_no_digest.set(headers.get(b"x-rt-digest", b"").strip() == b"0")
+        quiet = current_quiet.set(_is_script(headers))
         try:
             await self.app(scope, receive, send)
         finally:
+            current_quiet.reset(quiet)
             current_no_digest.reset(nd)
             current_agent.reset(token)
 
@@ -9902,7 +9920,7 @@ EXPERIENCE = register_experience_tools(_ExpToolProxy(mcp), STORE, current_agent.
 
 # ── 監控 ──
 # 運作監控（監控頁 /board/monitor 的資料來源）。程式都在 monitor.py，這裡只掛鉤：
-# 1. 包住 FastMCP 的工具呼叫計時（每次呼叫只多一筆 append 進記憶體佇列，寫檔、彙總都在背景執行緒）；
+# 1. 包住 MCP SDK 的工具呼叫計時（每次呼叫只多一筆 append 進記憶體佇列，寫檔、彙總都在背景執行緒）；
 # 2. 最外層 ASGI 包一層，記來源 IP（分辨等信器輪詢）、數 /mcp 回錯的次數；
 # 3. 每 5 分鐘從 STORE 取兩區記憶總數、收件匣堆積、認領數；
 # 4. 每晚考題用正式的 memory_search 跑 monitor_eval.run_nightly。
@@ -9965,7 +9983,7 @@ def _mon_snapshot() -> dict:
 
 
 def _mon_eval_search(query: str, user_id: str, limit: int) -> list:
-    """每晚考題的搜尋：直接呼叫 memory_search（FastMCP 回傳的就是原函式），和人用的是同一條路。題庫全在 USER_ID 區。"""
+    """每晚考題的搜尋：直接呼叫 memory_search（登記工具時回傳的就是原函式），和人用的是同一條路。題庫全在 USER_ID 區。"""
     if user_id != USER_ID:
         raise ValueError(f"題庫的區 {user_id!r} 不是 {USER_ID!r}")
     return memory_search(query, limit=limit)
@@ -10286,7 +10304,11 @@ def _mon_start():
                    on_version_change=_mon_version_note if notes_on else None)
 
 
-app = AuthMiddleware(mcp.streamable_http_app())
+app = AuthMiddleware(mcp.streamable_http_app(
+    host="0.0.0.0",
+    stateless_http=True,  # 必須維持 True（見檔頭）
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+))
 if _monitor is not None:
     app = _monitor.wrap_asgi(app)  # ── 監控 ── 記來源 IP、數 /mcp 的錯誤回應；失敗一律放行
 

@@ -110,7 +110,7 @@ check("5 小時和每週各自最多 40 筆、每週的沒被擠掉",
 
 # Codex 只信一個來源：探針 30 分鐘內好好的，電腦端送的額度 % 不收；探針太久沒報就照收
 tp = r3 + H
-usage.put({"source": "vm819-probe", "providers": [{"id": "codex", "windows": [win(40, r3)], "probe": {"ok": True}}]}, "probe", now=tp)
+usage.put({"source": "server1-probe", "providers": [{"id": "codex", "windows": [win(40, r3)], "probe": {"ok": True}}]}, "probe", now=tp)
 g = usage.put({"source": "pc", "providers": [{"id": "codex", "windows": [win(30, r3)], "note": "電腦端"}]}, "pc", now=tp + 600)
 w3 = [p for p in usage.view(now=tp + 600)["providers"] if p["id"] == "codex"][0]
 check("探針新鮮：電腦端的 % 不收、其他欄位照收", w3["windows"][0]["used"] == 40 and w3["note"] == "電腦端"

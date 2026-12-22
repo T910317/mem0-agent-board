@@ -7,6 +7,7 @@ import uuid
 import pytest
 
 import server
+from conftest import mcp_result
 
 
 def _iso(hours_ago):
@@ -53,13 +54,14 @@ def _run(tool, who="claude", args=None, no_digest=False, structured=False):
 
     async def plain(name, arguments):
         u = [types.TextContent(type="text", text='[{"id": "m1"}]')]
-        return (u, {"result": [1]}) if structured else u
+        return mcp_result(u, {"result": [1]} if structured else None)
 
     t1, t2 = server.current_agent.set(who), server.current_no_digest.set(no_digest)
     old = server._mcp_call_tool_orig
     server._mcp_call_tool_orig = plain
     try:
-        return asyncio.run(server._call_tool_with_bulletin(tool, args or {}))
+        out = asyncio.run(server._call_tool_with_bulletin(tool, args or {}))
+        return (out.content, out.structured_content) if structured else out.content
     finally:
         server._mcp_call_tool_orig = old
         server.current_no_digest.reset(t2)

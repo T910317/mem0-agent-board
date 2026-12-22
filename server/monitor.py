@@ -234,7 +234,7 @@ def log_mcp_400(scope, body: bytes) -> str:
 
 
 def install(tool_manager, agent_fn) -> None:
-    """包住 FastMCP 的 ToolManager.call_tool 來計時（FastMCP.call_tool 每次都從 _tool_manager 取方法，換掉這個就夠）。"""
+    """包住 MCP SDK 的 ToolManager.call_tool 來計時（MCPServer.call_tool 每次都從 _tool_manager 取方法，換掉這個就夠）。"""
     orig = tool_manager.call_tool
 
     async def call_tool(name, arguments, *a, **k):

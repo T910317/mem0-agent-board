@@ -41,7 +41,9 @@ class FastMCP:
 
 for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
-_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+_stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
 REVIEWS = tempfile.mkdtemp(prefix="board-reviews-")
 os.environ.update({"RT_STORE": "mem0", "MEM0_API_KEY": "fake", "MEM0_URL": "http://fake", "MCP_ALIASES": "claude,claude-laptop", "PERSONA_OWNERS": "hermes-gamma:gamma;claude:alpha", "PERSONA_NAMES": "alpha,beta,gamma", "UI_DIR": UI, "REVIEW_DIR": REVIEWS,
                    "BOARD_USER": "u", "BOARD_PASSWORD": "p" * 16})

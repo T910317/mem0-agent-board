@@ -76,7 +76,7 @@ def db(monkeypatch):
 
 def test_registered_mcp_tool_keeps_order_and_errors(db):
     ids = f"{FIRST},{MISSING[:8]},{SECOND[:8]}"
-    parts = asyncio.run(s.mcp.call_tool("memory_get", {"ids": ids}))
+    parts = asyncio.run(s._mcp_call_tool_orig("memory_get", {"ids": ids})).content
     rows = [json.loads(part.text) for part in parts]
     assert [r["id"] for r in rows] == [FIRST, MISSING[:8], SECOND]
     assert rows[0]["text"] == "甲" and rows[2]["text"] == "乙"

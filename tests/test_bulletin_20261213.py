@@ -17,6 +17,7 @@ import pytest
 from starlette.testclient import TestClient
 
 import server
+from conftest import mcp_call, mcp_result
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "test-token-claude-0123456789abcdef0123456789"
@@ -74,18 +75,9 @@ def _as(who, fn, *a, **k):
 
 
 def _call(tool, args, token=TOKEN):
-    """走 MCP 低階伺服器的 tools/call 處理器（跟線上同一條路：參數驗證、工具、結果轉換、橫幅），
+    """走 MCP SDK 的 tools/call 處理器（跟線上同一條路：參數驗證、工具、結果轉換、橫幅），
     再照線上的樣子包成 JSON-RPC 回應字串，給轉送站／等信器的解析器吃。"""
-    from mcp import types
-    who = server.TOKENS[token]
-    handler = server.mcp._mcp_server.request_handlers[types.CallToolRequest]
-    req = types.CallToolRequest(method="tools/call", params=types.CallToolRequestParams(name=tool, arguments=args))
-    tok = server.current_agent.set(who)
-    try:
-        out = asyncio.run(handler(req))
-    finally:
-        server.current_agent.reset(tok)
-    result = out.root.model_dump(mode="json", by_alias=True, exclude_none=True)
+    result = _as(server.TOKENS[token], mcp_call, server, tool, args)
     return json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}, ensure_ascii=False)
 
 
@@ -326,17 +318,12 @@ def test_structured_results_get_bulletin_field(db, monkeypatch):
     plain = [types.TextContent(type="text", text='{"a": 1}')]
 
     async def tup(name, args):
-        return (plain, {"result": [1]})
-
-    async def only(name, args):
-        return {"a": 1}
+        return mcp_result(plain, {"result": [1]})
 
     monkeypatch.setattr(server, "_mcp_call_tool_orig", tup)
-    u, st = asyncio.run(server._call_tool_with_bulletin("x", {}))
+    out = asyncio.run(server._call_tool_with_bulletin("x", {}))
+    u, st = out.content, out.structured_content
     assert u[0].text.startswith("📢") and u[1:] == plain and st["result"] == [1] and st["bulletin"]["active"][0]["title"] == "W680 下線"
-    monkeypatch.setattr(server, "_mcp_call_tool_orig", only)
-    u, st = asyncio.run(server._call_tool_with_bulletin("x", {}))
-    assert u[0].text.startswith("📢") and json.loads(u[1].text) == {"a": 1} and st["a"] == 1 and "bulletin" in st
 
 
 def test_tool_exit_never_waits_for_store(db, monkeypatch):
