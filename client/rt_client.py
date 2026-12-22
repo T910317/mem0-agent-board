@@ -9,7 +9,7 @@
   python3 rt_client.py skill-push <技能資料夾> [--note 說明] [--base-sha 舊版指紋]
       把本機一個技能資料夾（裡面要有 SKILL.md）交到圓桌共用技能庫的待審區（skill_submit），金魚審過才上架。
       資料夾名稱就是技能名稱；只收文字檔，隱藏檔與 .rt-sha 標記會略過。
-  python3 rt_client.py ssh <主機> [--rw] [--reason 要做什麼] [--addr 位址] [--user 帳號] [-- 命令 …]
+  python3 rt_client.py ssh <主機> [--rw | --as 帳號] [--reason 要做什麼] [--addr 位址] [--user 帳號] [-- 命令 …]
       一行做完「領一次性 SSH 憑證 → 連過去 → 用完刪掉臨時鑰匙」（ssh_cert_request，見 docs/ssh-certs.md）。
       <主機> 是權限表上的名字；不給命令就開互動終端機。臨時私鑰只待在本機的暫存資料夾，不會送出去、不會印出來。
 
@@ -346,8 +346,12 @@ def ssh_addr(host: str) -> str:
 def ssh_run(a) -> int:
     """領一張只開這一台、幾分鐘就過期的憑證，連過去，用完把臨時鑰匙刪掉。回傳遠端命令的結束碼；沒連成回 3。"""
     host = a.host.strip().lower()
-    mode = "rw" if a.rw else "ro"
-    user = a.user or f"claude-{mode}"
+    acct = (getattr(a, "as_user", "") or "").strip().lower()
+    if acct and (a.rw or a.user or not SSH_USER.match(acct)):
+        print("--as 後面接那台機器上的帳號名，而且不能跟 --rw、--user 一起用", file=sys.stderr)
+        return 3
+    mode = f"as-{acct}" if acct else ("rw" if a.rw else "ro")
+    user = acct or a.user or f"claude-{mode}"
     addr = a.addr or ssh_addr(host)
     if not SSH_HOST.match(host) or not SSH_HOST.match(addr) or not SSH_USER.match(user) or not 1 <= a.port <= 65535:
         print("主機、位址、帳號或埠號的寫法不對（不能有空白、@，開頭不能是 -）", file=sys.stderr)
@@ -445,6 +449,7 @@ def main() -> int:
     s = sub.add_parser("ssh", help="領一次性 SSH 憑證並連線，用完刪掉臨時鑰匙")
     s.add_argument("host", help="權限表上的主機名")
     s.add_argument("--rw", action="store_true", help="要可寫（預設唯讀）")
+    s.add_argument("--as", dest="as_user", default="", help="用那台既有的帳號登入（例如 --as hermes）；權限表要有 as-帳號")
     s.add_argument("--reason", default="", help="要做什麼（會記在圓桌的領證紀錄）")
     s.add_argument("--minutes", type=int, default=10)
     s.add_argument("--addr", default="", help="實際要連的位址；沒給就查 client.json 的 ssh_hosts，再沒有就用主機名")

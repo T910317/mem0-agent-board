@@ -27,6 +27,18 @@ import secret_rules
 import ssh_keys as _sshk
 
 MODES = ("ro", "rw")
+# 第三種：as-<帳號>＝用那台機器上「既有的某個帳號」登入（例如 as-hermes）。給人或要用服務帳號身分做事的場合。
+# root 不給（管理員等級另案）；兩個訪客帳號走 ro／rw，不走這條。
+_AS_RE = re.compile(r"^as-([a-z_][a-z0-9_-]{0,31})$")
+_AS_DENY = frozenset({"root", "toor", "admin", "claude-ro", "claude-rw"})
+
+
+def mode_ok(mode: str) -> bool:
+    if mode in MODES:
+        return True
+    m = _AS_RE.fullmatch(mode or "")   # fullmatch：結尾夾換行也不算
+    return bool(m) and m.group(1) not in _AS_DENY
+
 DEFAULT_MINUTES = 10
 HARD_MAX_MINUTES = 60
 REASON_MAX = 120
@@ -184,8 +196,8 @@ def load_acl(path: str) -> dict:
             seen_hosts.add(key)
             ms = modes if isinstance(modes, list) else [modes]
             ms = [str(m).strip().lower() for m in ms]
-            if not ms or any(m not in MODES for m in ms):
-                raise CertError("權限表的模式只能是 ro 或 rw，整份權限表先停用")
+            if not ms or any(not mode_ok(m) for m in ms):
+                raise CertError("權限表的模式只能是 ro、rw 或 as-帳號（不能是 root），整份權限表先停用")
             for hn in targets:  # 同一台從「單獨寫」和「主機組」各拿到一些：合起來算
                 g[hn] = sorted(set(g.get(hn, [])) | set(ms))
         for m in members:  # 同一個身分從「單獨寫」和「所屬的組」各拿到一些：合起來算
@@ -235,8 +247,8 @@ def load_acl(path: str) -> dict:
 
 
 def check(acl: dict, agent: str, host: str, mode: str) -> None:
-    if mode not in MODES:
-        raise CertError("mode 只能是 ro（唯讀）或 rw（可寫）")
+    if not mode_ok(mode):
+        raise CertError("mode 只能是 ro（唯讀）、rw（可寫）或 as-帳號（用那台既有的帳號登入；不能是 root）")
     allowed = acl["grants"].get(agent, {}).get(host, [])
     if mode not in allowed:
         have = acl["grants"].get(agent, {})

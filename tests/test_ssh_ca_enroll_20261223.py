@@ -532,3 +532,39 @@ def test_cleanup_never_touches_uid_zero():
     text = SCRIPT.read_text(encoding="utf-8")
     assert '[ "\\$uid" -ne 0 ] || continue' in text
     assert 'for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do   # 兩個都查' in text
+
+
+def test_add_and_drop_account(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    r = run(box, "add-account", "--name", "vm213", "--account", "hermes")
+    assert r.returncode != 0 and "先跑 install" in r.stderr              # 沒接入的機器不給開
+    assert run(box, "install", "--name", "vm213", "--ca", str(ca)).returncode == 0
+    before = cfg(box)
+    r = run(box, "add-account", "--name", "vm213", "--account", "hermes")
+    assert r.returncode == 0, r.stderr
+    f = box / "etc/ssh/principals/hermes"
+    assert f.read_text().splitlines() == ["# roundtable-ssh-ca account", "vm213-as-hermes"]
+    assert cfg(box) == before                                           # sshd 設定一個字都沒動
+    assert "account_as=hermes principals=vm213-as-hermes" in run(box, "check").stdout
+    assert run(box, "drop-account", "--account", "hermes").returncode == 0 and not f.exists()
+    assert run(box, "drop-account", "--account", "hermes").returncode == 0   # 重複收回不出錯
+
+
+@pytest.mark.parametrize("acct", ["root", "toor", "admin", "claude-ro", "claude-rw", "Hermes", "a b", "-x", "../x", ""])
+def test_add_account_refuses_bad_names(box, tmp_path, acct):
+    assert run(box, "install", "--name", "vm213", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    r = run(box, "add-account", "--name", "vm213", "--account", acct)
+    assert r.returncode != 0
+    assert sorted(p.name for p in (box / "etc/ssh/principals").iterdir()) == ["claude-ro", "claude-rw"]
+
+
+def test_add_account_never_overwrites_foreign_file_and_rollback_cleans(box, tmp_path):
+    assert run(box, "install", "--name", "vm213", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    d = box / "etc/ssh/principals"
+    (d / "alice").write_text("someone-else\n")                           # 別人放的主體檔
+    r = run(box, "add-account", "--name", "vm213", "--account", "alice")
+    assert r.returncode != 0 and (d / "alice").read_text() == "someone-else\n"
+    assert run(box, "drop-account", "--account", "alice").returncode != 0 and (d / "alice").exists()
+    assert run(box, "add-account", "--name", "vm213", "--account", "hermes").returncode == 0
+    assert run(box, "rollback").returncode == 0
+    assert not (d / "hermes").exists() and (d / "alice").exists()        # 自己放的收掉，別人的留著

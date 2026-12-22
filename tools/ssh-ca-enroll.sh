@@ -9,6 +9,7 @@
 #                                                   接入：--name 是權限表（acl.json）上這台的名字
 #   ssh-ca-enroll.sh add-ca --ca new_ca.pub         換章第一步：新舊兩顆都認
 #   ssh-ca-enroll.sh drop-ca --fingerprint SHA256:… 換章第二步：新章測通後，把舊章拿掉
+#   ssh-ca-enroll.sh add-account --name w680 --account hermes   讓既有帳號也能用圓桌的證登入（收回：drop-account）
 #   ssh-ca-enroll.sh rollback                       退回 install 之前的 sshd 設定（帳號留著但鎖住）
 #
 # install 的選項：--modes ro,rw（預設兩個都開；只要唯讀就寫 ro）、--max-session 20（連線最多活幾分鐘，預設 20）、
@@ -47,7 +48,7 @@ declare -A USER_OF=([ro]=claude-ro [rw]=claude-rw)
 
 die() { echo "✗ $*" >&2; exit 1; }
 say() { echo "$*"; }
-usage() { sed -n '2,15p' "$0"; exit 2; }
+usage() { sed -n '2,16p' "$0"; exit 2; }
 fake() { [[ -n $ROOT ]]; }
 val() { [[ $# -ge 2 && -n $2 ]] || die "$1 後面要接一個值"; printf '%s' "$2"; }  # 選項的值；沒給就講清楚，不要默默結束
 
@@ -222,7 +223,7 @@ reload_sshd() {
 # ── check：只看不改 ──
 cmd_check() {
   need_linux
-  local maj min u mode n
+  local maj min u mode n f
   read -r maj min < <(ssh_version)
   say "openssh=$maj.$min"
   if [[ -f $CA_FILE ]]; then
@@ -241,10 +242,14 @@ cmd_check() {
       say "account_$mode="
     fi
   done
+  for f in "$PRINC_DIR"/*; do
+    [[ -f $f ]] || continue
+    if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "account_as=$(basename "$f") principals=$(grep -v '^#' "$f" | paste -sd, -)"; fi
+  done
   fake && return 0
   # 還剩幾把長期鑰匙：只數行數，不印內容。這個數字降到 0（或只剩緊急那把）才算真的改成中心發放。
   n=0
-  local c f home
+  local c home
   while IFS=: read -r u _ _ _ _ home _; do
     for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
       [[ -f $f ]] || continue
@@ -493,6 +498,56 @@ cmd_add_ca() {
   say "  sshd 每次登入都重讀這個檔，不用重新載入。用新章簽一張測通之後，再跑 drop-ca 拿掉舊的。"
 }
 
+# 讓這台「既有的某個帳號」也能用圓桌的證登入（權限表上的模式是 as-帳號）。只多放一個主體檔：
+# 那個帳號原本的鑰匙、密碼、sshd 設定一樣都不動；它也不受訪客帳號那些限制（那是它本來就有的權限）。
+ACCT_MARK="# roundtable-ssh-ca account"
+acct_ok() {
+  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "帳號名寫法不對：$1"
+  case $1 in root|toor|admin|"${USER_OF[ro]}"|"${USER_OF[rw]}") die "這個帳號不能用這條路：$1（root 不開放；訪客帳號用 install）" ;; esac
+}
+
+cmd_add_account() {
+  local name="" acct=""
+  while [[ $# -gt 0 ]]; do case $1 in --name) name=$(val "$@"); shift 2 ;; --account) acct=$(val "$@"); shift 2 ;; *) usage ;; esac; done
+  need_root; need_linux
+  [[ $name =~ ^[a-z0-9][a-z0-9.-]{0,62}$ ]] || die "--name 要寫權限表上這台的名字（小寫英數、點、減號）"
+  acct_ok "$acct"
+  [[ -f $CA_FILE ]] || die "這台還沒接入（沒有 $CA_FILE_REAL），先跑 install"
+  grep -qxF -- "$TOP_BEGIN" <(tr -d '\r' < "$SSHD_CONFIG") || die "sshd 設定裡沒有圓桌那一段，先跑 install"
+  if ! fake; then
+    id "$acct" >/dev/null 2>&1 || die "這台沒有 $acct 這個帳號（這支不會幫忙建）"
+    [[ $(id -u "$acct") -ne 0 ]] || die "帳號 $acct 的 UID 是 0，等於 root，不開放"
+  fi
+  local f=$PRINC_DIR/$acct
+  if [[ -e $f ]] && ! head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then die "$PRINC_DIR_REAL/$acct 已經有別人放的檔案，這支不去蓋它"; fi
+  mkdir -p "$PRINC_DIR"
+  printf '%s\n%s\n' "$ACCT_MARK" "$name-as-$acct" > "$f"
+  chmod 644 "$f"
+  say "✓ $acct 現在可以用圓桌的證登入這台（主體 $name-as-$acct）。sshd 每次登入都重讀，不用重新載入。"
+  say "  權限表 grants 要給：\"$name\": [\"as-$acct\"]。$acct 原本的鑰匙和密碼沒動；要收回：drop-account --account $acct"
+}
+
+cmd_drop_account() {
+  local acct=""
+  while [[ $# -gt 0 ]]; do case $1 in --account) acct=$(val "$@"); shift 2 ;; *) usage ;; esac; done
+  need_root; need_linux
+  acct_ok "$acct"
+  local f=$PRINC_DIR/$acct
+  [[ -f $f ]] || { say "$acct 本來就沒有開"; return 0; }
+  head -1 "$f" | grep -qxF -- "$ACCT_MARK" || die "$PRINC_DIR_REAL/$acct 不是這支放的，不刪"
+  rm -f "$f"
+  say "✓ 已收回：$acct 不能再用圓桌的證登入這台（已經連著的連線不會斷）。"
+}
+
+# rollback 時一併收掉 add-account 放的主體檔。
+drop_all_accounts() {
+  local f
+  for f in "$PRINC_DIR"/*; do
+    [[ -f $f ]] || continue
+    if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then rm -f "$f"; fi
+  done
+}
+
 cmd_drop_ca() {
   local want=""
   while [[ $# -gt 0 ]]; do case $1 in --fingerprint) want=$(val "$@"); shift 2 ;; *) usage ;; esac; done
@@ -530,6 +585,7 @@ cmd_rollback() {
   rm -f "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}" "$CRON" "$CLEANUP" "$LOGIND" "$POLKIT_RULE" "$POLKIT_PKLA" \
         "$UNIT_DIR/$TIMER" "$UNIT_DIR/${TIMER%.timer}.service"
   if ! fake && [[ -d /run/systemd/system ]]; then systemctl daemon-reload || true; fi
+  drop_all_accounts
   rmdir "$PRINC_DIR" 2>/dev/null || true
   if ! fake; then
     local u home
@@ -555,6 +611,8 @@ case $cmd in
   install) cmd_install "$@" ;;
   add-ca) cmd_add_ca "$@" ;;
   drop-ca) cmd_drop_ca "$@" ;;
+  add-account) cmd_add_account "$@" ;;
+  drop-account) cmd_drop_account "$@" ;;
   rollback) cmd_rollback "$@" ;;
   *) usage ;;
 esac
