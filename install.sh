@@ -19,7 +19,7 @@ export RT_COMMIT="${RT_COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || ec
 say() { printf '%s\n' "$*"; }
 die() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 rnd() { openssl rand -hex "$1" 2>/dev/null || head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
-probe_host() { local b; b=$(envget "${1:-RT_BIND}"); case "${b:-127.0.0.1}" in 0.0.0.0|::|'[::]') printf 127.0.0.1 ;; *) printf '%s' "${b:-127.0.0.1}" ;; esac; }  # 自我檢查連哪個位址：只綁某個 IP 時 127.0.0.1 連不到
+probe_host() { local b; b=$(envget "${1:-RT_BIND}"); case "${b:-127.0.0.1}" in 0.0.0.0|::|'[::]') printf 127.0.0.1 ;; \[*) printf '%s' "$b" ;; *:*) printf '[%s]' "$b" ;; *) printf '%s' "${b:-127.0.0.1}" ;; esac; }  # 自我檢查連哪個位址：只綁某個 IP 時 127.0.0.1 連不到
 envget() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | sed -E "s/^'([^']*)'([[:space:]]+#.*)?\$/\1/;t;s/[[:space:]]+#.*\$//;s/[[:space:]]+\$//" || true; }   # 沒這個鍵就印空字串；不加 || true 的話 pipefail 會讓 p=$(envget …) 這種賦值把整個腳本停掉（1.0.0 的 .env 沒有 COMPOSE_PROFILES，upgrade 就在這裡默默結束）
 envset() { sed -i "/^$1=/d" .env; [ -z "$(tail -c1 .env)" ] || echo >> .env; printf '%s=%s\n' "$1" "$2" >> .env; }        # 改一個值（沒有就加在最後）
 envdefault() { grep -qE "^$1=.+" .env || envset "$1" "$2"; }                    # 沒設（或是空的）才補預設值
@@ -30,7 +30,7 @@ base_url() {  # 有 RT_PUBLIC_URL 用它；只綁本機（預設）就給 127.0.
   local u b; u=$(envget RT_PUBLIC_URL); b=$(envget RT_BIND)
   if [ -n "$u" ]; then printf '%s' "$u"
   elif [ "${b:-127.0.0.1}" = 0.0.0.0 ]; then printf 'http://%s:%s' "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(port)"
-  else printf 'http://%s:%s' "${b:-127.0.0.1}" "$(port)"; fi
+  else printf 'http://%s:%s' "$(probe_host)" "$(port)"; fi
 }
 store_kind() { local s; s=$(envget RT_STORE); printf '%s' "${s:-pg}"; }        # pg（預設）、pg-split（3.5 按種類拆表）或 mem0
 pg_user() { local u; u=$(envget PG_USER); printf '%s' "${u:-roundtable}"; }
