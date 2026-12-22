@@ -22,13 +22,15 @@
 
 參數：`project`（str，預設 ''）、`target`（str，預設 ''）
 
-查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。
+查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim（含 overlap：範圍包住你或被你包住）就停下來問使用者。
+兩個都不填只列 7 天內的牌子；stale=true 是超過 24 小時沒續、已過期。
 
 ### `claim_create`
 
 參數：`project`（str，必填）、`target`（str，必填）、`summary`（str，必填）、`session`（str，預設 ''）
 
-開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
+開工標記：宣告你正在動某個目標。target 寫到服務或資料夾，一項一張（例如 vm219:relay、max:/models/x），不要整台機器一把鎖。
+別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。24 小時過期，還在做就用同樣的 project、target 再呼叫一次續掛。
 Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
 做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。
 
