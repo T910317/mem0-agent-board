@@ -543,9 +543,9 @@ def test_add_and_drop_account(box, tmp_path):
     r = run(box, "add-account", "--name", "vm213", "--account", "hermes")
     assert r.returncode == 0, r.stderr
     f = box / "etc/ssh/principals/hermes"
-    assert f.read_text().splitlines() == ["# roundtable-ssh-ca account", "vm213-as-hermes"]
+    assert f.read_text().splitlines() == ["# roundtable-ssh-ca account", "hermes@vm213"]
     assert cfg(box) == before                                           # sshd 設定一個字都沒動
-    assert "account_as=hermes principals=vm213-as-hermes" in run(box, "check").stdout
+    assert "account_as=hermes principals=hermes@vm213" in run(box, "check").stdout
     assert run(box, "drop-account", "--account", "hermes").returncode == 0 and not f.exists()
     assert run(box, "drop-account", "--account", "hermes").returncode == 0   # 重複收回不出錯
 

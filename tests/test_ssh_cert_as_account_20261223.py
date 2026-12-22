@@ -1,5 +1,5 @@
 """一次性 SSH 憑證的第三種模式 as-<帳號>（2026-12-23）：用那台既有的帳號登入（給人、或要用服務帳號身分做事時）。
-- 權限表寫 "as-hermes" 才領得到；主體是 <主機>-as-<帳號>，來源限制照樣寫進憑證
+- 權限表寫 "as-hermes" 才領得到；主體是 <帳號>@<主機>，來源限制照樣寫進憑證
 - root 與兩個訪客帳號不能走這條；寫法不對整份權限表停用
 """
 import json
@@ -33,11 +33,11 @@ def ca(tmp_path, monkeypatch):
 
 def test_issue_as_account(ca, tmp_path):
     out = ssh_certs.issue("lh-x3d", "vm213", _keygen(tmp_path / "k"), "as-hermes", 5, "登入 agy")
-    assert out["principal"] == "vm213-as-hermes" and out["mode"] == "as-hermes"
+    assert out["principal"] == "hermes@vm213" and out["mode"] == "as-hermes"
     p = tmp_path / "c-cert.pub"
     p.write_text(out["cert"] + "\n")
     info = subprocess.run(["ssh-keygen", "-L", "-f", str(p)], capture_output=True, text=True, check=True).stdout
-    assert "vm213-as-hermes" in info and "source-address 192.0.2.30/32" in info
+    assert "hermes@vm213" in info and "source-address 192.0.2.30/32" in info
     assert "vm213-ro" not in info and "vm213-rw" not in info         # 只有這一個主體
 
 
@@ -68,3 +68,19 @@ def test_bad_modes_refused_everywhere(ca, tmp_path, mode):
 def test_plain_modes_unchanged():
     assert ssh_certs.mode_ok("ro") and ssh_certs.mode_ok("rw") and ssh_certs.mode_ok("as-hermes")
     assert not ssh_certs.mode_ok("as-hermes\n") and not ssh_certs.mode_ok("as-A")   # 沒先整理過的寫法不收
+
+
+def test_principals_cannot_collide(ca, tmp_path):
+    """主機名、帳號名都能有減號：不同的（主機、帳號）不能簽出同一個主體，也不能撞到訪客帳號的主體。"""
+    acl = {"max_minutes": 15, "hosts": {},
+           "grants": {"x": {"a-as-b": ["as-c", "ro"], "a": ["as-b-as-c", "as-b-ro", "ro", "rw"], "a-as-b-as-c": ["ro"]}}}
+    (ca / "acl.json").write_text(json.dumps(acl), encoding="utf-8")
+    seen = {}
+    for host, modes in acl["grants"]["x"].items():
+        for mode in modes:
+            ssh_certs._recent.clear()
+            p = ssh_certs.issue("x", host, _keygen(tmp_path / f"k{len(seen)}"), mode, 5, "t")["principal"]
+            assert p not in seen, f"{(host, mode)} 和 {seen.get(p)} 簽出同一個主體 {p}"
+            seen[p] = (host, mode)
+    assert seen["c@a-as-b"] == ("a-as-b", "as-c") and seen["b-as-c@a"] == ("a", "as-b-as-c")
+    assert all(("@" in p) == m.startswith("as-") for p, (_h, m) in seen.items())

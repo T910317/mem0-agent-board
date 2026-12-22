@@ -521,9 +521,9 @@ cmd_add_account() {
   local f=$PRINC_DIR/$acct
   if [[ -e $f ]] && ! head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then die "$PRINC_DIR_REAL/$acct 已經有別人放的檔案，這支不去蓋它"; fi
   mkdir -p "$PRINC_DIR"
-  printf '%s\n%s\n' "$ACCT_MARK" "$name-as-$acct" > "$f"
+  printf '%s\n%s\n' "$ACCT_MARK" "$acct@$name" > "$f"
   chmod 644 "$f"
-  say "✓ $acct 現在可以用圓桌的證登入這台（主體 $name-as-$acct）。sshd 每次登入都重讀，不用重新載入。"
+  say "✓ $acct 現在可以用圓桌的證登入這台（主體 $acct@$name）。sshd 每次登入都重讀，不用重新載入。"
   say "  權限表 grants 要給：\"$name\": [\"as-$acct\"]。$acct 原本的鑰匙和密碼沒動；要收回：drop-account --account $acct"
 }
 

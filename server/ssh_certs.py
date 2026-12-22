@@ -301,7 +301,10 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
     """用 CA 簽公鑰。回傳 {cert, principal, serial, key_id, fingerprint, valid_minutes}。"""
     key, fp = clean_public_key(public_key)
     clean = key + "\n"
-    principal = f"{host}-{mode}"
+    # as-帳號的主體寫成「帳號@主機」：主機名和帳號名都可能有減號，用減號串起來會撞名
+    # （主機 a-as-b 的帳號 c、主機 a 的帳號 b-as-c 會變成同一串）；@ 兩邊都不可能出現，也不會跟 <主機>-ro／-rw 撞。
+    am = _AS_RE.fullmatch(mode)
+    principal = f"{am.group(1)}@{host}" if am else f"{host}-{mode}"
     serial = secrets.randbits(62)
     key_id = f"roundtable:{agent}:{principal}:{serial}"
     args = [ssh_keygen, "-q", "-s", ca_key, "-I", key_id, "-n", principal, "-V", f"-1m:+{minutes}m",
