@@ -70,7 +70,7 @@ window.fetch=async(input,init={})=>{
    return response(value,false);
   }).finally(()=>{hub.inflight--;hub.done++;if(hub.requests.get(key)===work)hub.requests.delete(key);if(hub.latest.get(key)===marker)hub.latest.delete(key)});if(shared)hub.requests.set(key,work);return work;
  };
- if(cached&&!force){hub.done++;if(Date.now()-cached.at>=FRESH){badge(cached.at);network().then(r=>emit(r.ok?'rt:refresh-ok':'rt:refresh-failed',url.pathname+url.search),()=>emit('rt:refresh-failed',url.pathname+url.search))}else hideBadge();return response(cached,true)}
+ if(cached&&!force){hub.done++;if(Date.now()-cached.at>=FRESH){badge(cached.at);network().then(r=>{if(r.ok)hideBadge();/* 搭別頁正在抓的那一趟時，自己這頁的提示也要收 */emit(r.ok?'rt:refresh-ok':'rt:refresh-failed',url.pathname+url.search)},()=>emit('rt:refresh-failed',url.pathname+url.search))}else hideBadge();return response(cached,true)}
  return (await network()).clone();
 };
 // 原生 document.hidden 加上此頁是否藏在其他頁後面，既有計時器可沿用。
