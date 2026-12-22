@@ -34,7 +34,7 @@ function save(key,value){try{
  while(rows.length>=12)sessionStorage.removeItem(rows.shift().k);
  if(value.text.length<750000)sessionStorage.setItem(key,JSON.stringify(value));
 }catch(e){/* 存滿、停用儲存時照常走網路。 */}}
-function response(value,cached){return new Response(value.text,{status:200,headers:{'Content-Type':'application/json','X-RT-Saved-At':String(value.at),'X-RT-Cached':cached?'1':'0'}})}
+function response(value,cached){return new Response(value.text,{status:200,headers:{'Content-Type':'application/json','X-RT-Saved-At':String(value.at),'X-RT-Began':String(value.from||value.at),'X-RT-Cached':cached?'1':'0'}})}
 function badge(at){if(!document.body)return;let node=document.getElementById('rt-cache-note');if(!node){node=document.createElement('div');node.id='rt-cache-note';node.setAttribute('role','status');node.style.cssText='position:fixed;bottom:8px;left:50%;transform:translateX(-50%);z-index:120;background:#29364b;color:#fff;padding:6px 12px;border-radius:8px;font:13px system-ui;max-width:90vw';document.body.append(node)}node.textContent='先顯示 '+Math.max(1,Math.round((Date.now()-at)/60000))+' 分鐘前的資料，正在更新';}
 function hideBadge(){document.getElementById('rt-cache-note')?.remove()}
 const allowed=/^\/board\/api\/(feed|usage|monitor\/series|memory-data|memory-writes|experience|review\/list)$/;
@@ -65,7 +65,7 @@ window.fetch=async(input,init={})=>{
    const text=await r.clone().text();let json;try{json=JSON.parse(text)}catch(e){return r}if(json?.error)return r;
    if(generation!==hub.generation)return Response.json({error:'資料已變更，請重試'},{status:409});
    if(hub.latest.get(key)!==marker)return r;// 有更新的請求在路上：資料照給，只是不存進快取
-   const value={text,at:begun};// 記開始抓的時間：公告欄靠它分辨這份是不是比自己剛做的動作還舊
+   const value={text,at:Date.now(),from:begun};// at＝拿到的時間，算新不新鮮；from＝開始抓的時間，公告欄靠它分辨這份是不是比自己剛做的動作還舊
    save(key,value);hideBadge();if(cached&&cached.text!==text)emit('rt:data-updated',url.pathname+url.search);
    return response(value,false);
   }).finally(()=>{hub.inflight--;hub.done++;if(hub.requests.get(key)===work)hub.requests.delete(key);if(hub.latest.get(key)===marker)hub.latest.delete(key)});if(shared)hub.requests.set(key,work);return work;
