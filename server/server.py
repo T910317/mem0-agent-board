@@ -2081,7 +2081,7 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     挑不到就寄預設收件人，回傳的 auto 欄會寫挑了誰、為什麼。寄之前想先看候選，用 session_lookup。
     due_hours：要對方在幾小時內回（只給 needs_action 或 ask_opinion 的信，上限 168；不能只寄給 user）。
     沒填時，要動手或徵求意見的信自動用預設期限（RT_DEFAULT_DUE_HOURS，預設 48 小時；只寄給 user、或收件人含 all 的不套），
-    逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
+    逾期只往升級鏈第一層通知一次（自己填 escalate_to 的才走完整條鏈）；真的不需要期限就填 due_hours=-1。預設期限的信簽收（message_ack）就不算欠，一定要他回信就自己寫 due_hours。誰手上有哪些球用 ball_list 看。過期還有人沒用 reply_to 回，
     這則就算「逾期」：收件人的 inbox 會一直列出並標 overdue，寄件人用 message_overdue 看得到誰還欠；伺服器也會自動
     寄一封彙整給 escalate_to 的第一層；之後每再過一個期限長度還沒人回，就往下一層寄（例如
     "claude-laptop:owner-thread,claude-laptop:deputy,claude-laptop:navigator,user"，最多 4 層，每層只寄一次；
@@ -2341,7 +2341,8 @@ def _repliers(m: dict, items: list, after=None) -> set:
 def _owed(m: dict, items: list, active: set | None = None) -> list:
     """還欠回覆的收件人：徵求意見＝還沒回的（含沒連線的，逾期就是要讓人看到誰失聯）；一般要動手的信＝收件人裡
     還沒有 reply_to 回覆的那幾位（ACK 只是讀了，不算回）。寄給某一串（身分:串名）的要那一串回才算；寄給身分或群組的，
-    成員任何一串回都算（寄件人自己不算）。使用者不在這裡催。"""
+    成員任何一串回都算（寄件人自己不算）。只要求查收、或期限是系統自動給的：簽收也算還清。使用者不在這裡催。
+    items 給全部，或只給 _rows_of 挑出來的那幾封，結果一樣；要逐封算的一律用後者，不然每封都翻一遍全部留言。"""
     md = m.get("metadata") or {}
     op = _opinions(m, items, active)
     if op is not None:  # 沒連線的只在「點名寄給他」時算欠（像失聯的對帳對象）；群組／all 裡沒連線的不擋
@@ -2354,7 +2355,7 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
         t = next((x for x in items if x.get("id") == md["ref"][7:]), None)
         done = _tk_json((t or {}).get("metadata") or {}, "verdicts", {})
         return [r for r in _tos(md.get("to")) if _sub(r)[0] != "user" and _canon(r) not in done and not _answered_by(r, got, sender)]
-    if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清（寄件人自己簽的不算）
+    if _signing_settles(md):  # 簽收或回覆都算還清（寄件人自己簽的不算）
         return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
                 and not _handled(t, _signers(m, t))]
     return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)]
@@ -2418,7 +2419,7 @@ def message_overdue(session: str = "", everyone: bool = False) -> list:
     me = _canon(current_agent.get())
     label = _label(session)
     items = _list_all()
-    active = _active(items)
+    active, (by_id, replies) = _active(items), _reply_index(items)
     now = dt.datetime.now(dt.timezone.utc)
     out = []
     for m in items:
@@ -2430,7 +2431,7 @@ def message_overdue(session: str = "", everyone: bool = False) -> list:
                 continue
             if label and (md.get("from_session") or "") != label:
                 continue
-        od = _overdue(m, items, now, active)
+        od = _overdue(m, _rows_of(m, by_id, replies), now, active)
         if od:
             out.append({"id": m.get("id"), "from": md.get("from"), "from_session": md.get("from_session") or "",
                         "to": md.get("to"), "subject": md.get("subject"), "project": md.get("project"), **od})
@@ -2444,11 +2445,11 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
     誰丟的、主旨、丟出幾小時、期限、逾期幾小時、升級到第幾層、對方讀了沒。holder 只看某位（身分或身分:串名，前綴也行），
     project 只看某專案，overdue_only=true 只看逾期的，days 看最近幾天寄出的（預設 30）。
     不同於 message_overdue（只看你寄的、有期限的）：這裡連沒寫期限的也列（標 due=none，球最容易掉在這裡）。
-    球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。
+    球接住的方法：收件人用 reply_to 回原信；寄件人不等了就 message_close。期限是系統給的（due_default）、又不是徵求意見，簽收也算接住。
     回傳 total（幾顆）、overdue、no_due、by_holder（每人幾顆、逾期幾顆、沒期限幾顆）、balls（逾期久的在前，最多 100 顆，
     超過標 truncated=true）；days 會限制在 1～365。"""
     items = _list_all()
-    active = _active(items)
+    active, (by_id, replies) = _active(items), _reply_index(items)
     now = dt.datetime.now(dt.timezone.utc)
     try:
         nd = int(days if days is not None else BALL_DAYS)
@@ -2471,14 +2472,15 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
             continue
         if want_p and md.get("project") != want_p:
             continue
-        owed = _owed(m, items, active)
-        if not owed or _chain_resolved(m, items):
+        thread = _rows_of(m, by_id, replies)
+        owed = _owed(m, thread, active)
+        if not owed or _chain_resolved(m, thread):
             continue
         if want_h:
             owed = [x for x in owed if _canon(x).startswith(want_h) or (x != "all" and _sub(want_h)[0] in _members(x))]
             if not owed:
                 continue
-        od = _overdue(m, items, now, active) if md.get("due_at") else None
+        od = _overdue(m, thread, now, active) if md.get("due_at") else None
         if overdue_only and not od:
             continue
         readers = _readers(m)
@@ -2535,13 +2537,14 @@ def _escalate_overdue(now=None) -> list:
     寄不出去（例如對象就是寄件人自己）也記下、算過這一層，不重試。回這輪處理的原信編號。"""
     now = now or dt.datetime.now(dt.timezone.utc)
     items = _list_all()
-    active = _active(items)
+    active, (by_id, replies) = _active(items), _reply_index(items)
     done = []
     for m in items:
         md = m.get("metadata") or {}
         if not md.get("due_at") or _is_test(m):
             continue
-        od = _overdue(m, items, now, active)
+        thread = _rows_of(m, by_id, replies)
+        od = _overdue(m, thread, now, active)
         if not od:
             if md.get("escalated_at") and not md.get("escalation_done"):
                 _close_escalations(m, items)  # 原信解決或結案了：升級信跟著收掉，不留在別人的待辦
@@ -2559,7 +2562,7 @@ def _escalate_overdue(now=None) -> list:
         if now < _ts(od["due_at"]) + step * level:
             continue
         target = chain[level]
-        ronly = _receipt_only(md)
+        ronly = _signing_settles(md) and md.get("ask_opinion") != "yes"
         subj = f"逾期沒{'查收' if ronly else '回'}（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
         # 大象金魚：升級信要讓沒看過前情的人（金魚）也看得懂，原信主旨、內文摘錄、誰欠、晚多久、能做什麼都寫在信裡
         orig = (md.get("body") or "").strip()
@@ -2567,9 +2570,9 @@ def _escalate_overdue(now=None) -> list:
                 + (f"原信內文摘錄：{orig[:ESCALATE_EXCERPT]}{'…' if len(orig) > ESCALATE_EXCERPT else ''}\n" if orig else "")
                 + (f"原信附檔／路徑：{md.get('ref')}\n" if md.get("ref") else "")
                 + f"寄件：{md.get('from')}{':' + md['from_session'] if md.get('from_session') else ''} → {md.get('to')}"
-                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要求查收' if ronly else '要動手'}，原信編號 {m.get('id')}）\n"
+                f"（{'徵求意見' if md.get('ask_opinion') == 'yes' else '要求查收' if _receipt_only(md) else '要動手'}，原信編號 {m.get('id')}）\n"
                 f"期限 {_due_label(od['due_at'])}，已晚 {od['late_hours']} 小時；{'還沒簽收也沒回' if ronly else '還沒回'}：{'、'.join(od['owed'])}。\n"
-                + (f"查收進度：{_receipt_line(m, items)}\n" if md.get("receipt") == "yes" else "")
+                + (f"查收進度：{_receipt_line(m, thread)}\n" if md.get("receipt") == "yes" else "")
                 + (f"之前已升級給：{'、'.join(chain[:level])}，都還沒解決。\n" if level else "")
                 + "你可以：直接替他們回原信（reply_to 原信編號，回了就算解決、不再往下升級）、催原收件人、或請寄件人 message_close 放棄等待。"
                 "這封由伺服器自動寄出，每層只寄一次。")
@@ -2654,6 +2657,17 @@ _msg_idx_lock = threading.Lock()
 MSG_INDEX_S = 5.0
 
 
+def _reply_index(items: list) -> tuple:
+    """(編號→列, 被回的編號→回它的列)。"""
+    by_id, replies = {}, {}
+    for m in items:
+        by_id[m.get("id")] = m
+        rid = (m.get("metadata") or {}).get("reply_to")
+        if rid and isinstance(rid, str):  # 壞資料（不是字串）本來就對不上任何編號，跳過免得整個收件匣壞掉
+            replies.setdefault(rid, []).append(m)
+    return by_id, replies
+
+
 def _msg_index(items: list) -> tuple:
     now = time.monotonic()
     with _msg_idx_lock:
@@ -2661,13 +2675,7 @@ def _msg_index(items: list) -> tuple:
         if c["rows"] is items and now - c["at"] < MSG_INDEX_S:
             c["hits"] += 1
             return c["val"]
-    by_id, replies = {}, {}
-    for m in items:
-        by_id[m.get("id")] = m
-        rid = (m.get("metadata") or {}).get("reply_to")
-        if rid and isinstance(rid, str):  # 壞資料（不是字串）本來就對不上任何編號，跳過免得整個收件匣壞掉
-            replies.setdefault(rid, []).append(m)
-    val = (by_id, replies, _active(items))
+    val = (*_reply_index(items), _active(items))
     with _msg_idx_lock:
         _msg_idx_cache.update(rows=items, at=now, val=val, builds=_msg_idx_cache["builds"] + 1)
     return val
@@ -2688,6 +2696,11 @@ def _ticket_rows(md: dict, by_id: dict) -> list:
     ref = str(md.get("ref") or "")
     t = by_id.get(ref[7:]) if ref.startswith("ticket:") else None
     return [t] if t else []
+
+
+def _rows_of(m: dict, by_id: dict, replies: dict) -> list:
+    """算「這封誰回了、誰還欠、逾期沒」要看的那幾列，不用每封都翻一遍全部留言（幾千封時差幾十倍）。"""
+    return _thread_rows(m.get("id"), replies) + _ticket_rows(m.get("metadata") or {}, by_id)
 
 
 def _session_sub_ids() -> set:
@@ -2751,7 +2764,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                 continue
             # 舊行為：整個身分共用，任何一串 ACK 過就算讀過
             read = me in readers or any(r.startswith(me + ":") for r in readers)
-        thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
+        thread = _rows_of(m, by_id, replies)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
         op = _opinions(m, thread, active)
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
@@ -3712,6 +3725,12 @@ def _signers(m: dict, to: str, marks: list | None = None) -> list:
 def _receipt_only(md: dict) -> bool:
     """只要求查收（沒勾要動手、沒徵求意見）：逾期以「沒簽收也沒回」算；其他信照舊以「沒回」算。"""
     return md.get("receipt") == "yes" and md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes"
+
+
+def _signing_settles(md: dict) -> bool:
+    """這封簽收了就不算欠：只要求查收的，和期限是系統自動給的（使用者要抓的是「沒人簽收」，不是每封例行回報都得回信）。
+    寄件人自己寫 due_hours 的、徵求意見的、審查信，照舊要回了才算。"""
+    return _receipt_only(md) or md.get("due_default") == "yes"
 
 
 def _receipt_rows(m: dict, items: list, times: bool = True) -> list:
@@ -5163,7 +5182,7 @@ def _receipt_mine(session: str = "") -> list:
     me = _canon(current_agent.get())
     label = _label(session)
     items = _list_all()
-    active = _active(items)
+    active, (by_id, replies) = _active(items), _reply_index(items)
     rows = []
     for m in items:
         md = m.get("metadata") or {}
@@ -5171,14 +5190,14 @@ def _receipt_mine(session: str = "") -> list:
             continue
         if _canon(_sub(md.get("from") or "")[0]) != me or (label and (md.get("from_session") or "") != label):
             continue
-        od = _overdue(m, items, None, active) if md.get("due_at") else None
+        od = _overdue(m, _rows_of(m, by_id, replies), None, active) if md.get("due_at") else None
         rows.append((m, od))
     rows.sort(key=lambda x: str(x[0].get("created_at") or ""), reverse=True)  # 新的在前
     rows.sort(key=lambda x: -x[1]["late_hours"] if x[1] else 1)  # 逾期的排最前面，晚越多越前
     out = []
     for m, od in rows[:RECEIPT_MINE_MAX]:  # 只替要回的那幾封算細節
         md = m.get("metadata") or {}
-        rr = _receipt_rows(m, items, times=True)
+        rr = _receipt_rows(m, _rows_of(m, by_id, replies), times=True)
         row = {"id": m.get("id"), "to": md.get("to"), "subject": md.get("subject"), "created": m.get("created_at"),
                "summary": _receipt_summary(rr), "waiting": [r["to"] for r in rr if r["stage"] in ("pending", "delivered", "acked")]}
         if od:
@@ -5747,6 +5766,7 @@ def _archive_due(items: list, now) -> list:
 def _archive_threads(items: list, now) -> list:
     """可以封存的留言，一串一個清單，舊的在前；上一輪搬失敗的那幾串排最後，免得一則壞的擋住後面全部。原信和回覆算一整串，整串都可以封存才一起搬：
     收件匣、公告欄靠原信判斷回覆是給誰的，徵求意見也要數回覆，不能只搬走一半。"""
+    by_id, replies = _reply_index(items)
     msgs = {m.get("id"): m for m in items if (m.get("metadata") or {}).get("type") == "message"}
     up = {}
 
@@ -5765,7 +5785,7 @@ def _archive_threads(items: list, now) -> list:
     out = []
     for ms in threads.values():
         try:
-            due = all(_archive_due_one(m, now, items) for m in ms)
+            due = all(_archive_due_one(m, now, _rows_of(m, by_id, replies)) for m in ms)
         except Exception as e:  # 欄位壞掉、判斷不了的：那一串留著，別的照搬
             print(f"[舊留言封存] {ms[0].get('id')} 這串判斷不了，留著不搬：{type(e).__name__}", flush=True)
             continue
@@ -6213,7 +6233,7 @@ def _mailbox_rows(items: list) -> dict:
             return
         owed, late = set(), False
         if (md.get("needs_action") == "yes" or md.get("ask_opinion") == "yes") and not md.get("escalation_of"):
-            thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)
+            thread = _rows_of(m, by_id, replies)
             if not _chain_resolved(m, thread):
                 for x in _owed(m, thread, active):
                     who = {_canon(_sub(n)[0]) for n in _members(x)}
@@ -6361,16 +6381,21 @@ def _mailbox_close_dead(who: str, undo: bool = False) -> dict:
     return {"done": done, "failed": failed, "left": len(todo) - done}
 
 
-def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
+def _message_feed(m: dict, items: list, active: set | None = None, index: tuple | None = None) -> dict:
+    """一則留言給公告欄的資料。一次要很多則時，index 帶 _reply_index(items)，不然每則都重建。"""
     md = m.get("metadata") or {}
+    by_id, replies = index or _reply_index(items)
+    thread = _rows_of(m, by_id, replies)
+    if active is None:
+        active = _active(items)
     reply = None
     if md.get("reply_to"):
-        try:
-            parent = _find_message(md["reply_to"], items)
-            pmd = parent.get("metadata") or {}
+        parent = by_id.get(md["reply_to"]) or {}
+        pmd = parent.get("metadata") or {}
+        if pmd.get("type") == "message":
             reply = {"id": parent["id"], "from": pmd.get("from", "?"), "from_session": pmd.get("from_session") or "",
                      "subject": _rich(pmd.get("subject") or "")}
-        except ValueError:
+        else:
             reply = _archived_reply(md["reply_to"])
     return {"id": m.get("id"), "from": md.get("from", "?"), "from_session": md.get("from_session") or "",
             "to": md.get("to", "?"), "who": _who(md.get("from")),
@@ -6379,10 +6404,10 @@ def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
             "ref": md.get("ref") or "", "project": md.get("project") or "general", **_ref_fields(m),
             "needs_action": md.get("needs_action") == "yes", "readers": _readers(m), "attachments": _atts(m),
             **({"files": [{"name": n, "url": _fb.link(n)} for n in _files(m)]} if md.get("files") else {}),
-            "reply": reply, "votes": _votes(m), "opinion": _opinions(m, items, active),
+            "reply": reply, "votes": _votes(m), "opinion": _opinions(m, thread, active),
             "closed": _closed(m), "todo": _is_todo(m), "waiting_on": _waits(m)[0],
             **({"waiting_all": _waits(m)} if len(_tos(md.get("to"))) > 1 else {}),
-            **({"receipt": _receipt_feed(m, items)} if md.get("receipt") == "yes" else {})}
+            **({"receipt": _receipt_feed(m, thread)} if md.get("receipt") == "yes" else {})}
 
 
 def _receipt_feed(m: dict, items: list) -> list:
@@ -6560,13 +6585,13 @@ def _feed(limit: int, multi: bool = False) -> dict:
             todo += 1
             for w in _waits(m):
                 todo_by[w] = todo_by.get(w, 0) + 1
-    active = _active(items)
+    active, index = _active(items), _reply_index(items)
     out = []
     n = max(10, min(limit, 500))
     # 已讀不是結案：比最近 n 則更舊、但還沒結案的待辦也一起送，排在最前面（照時間舊到新），
     # 不然「還沒完成」只篩得到最近 n 則，更舊的待辦會被說成「沒有待辦」。
     for m in [m for m in msgs[:-n] if _is_todo(m)] + msgs[-n:]:
-        out.append(_message_feed(m, items, active))
+        out.append(_message_feed(m, items, active, index))
     claims, hidden = [], 0
     for m in items:
         md = m.get("metadata") or {}
