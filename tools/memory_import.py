@@ -80,9 +80,14 @@ def normalize(row: dict, default_project: str) -> dict:
     return {"line": row.get("line"), "type": typ, "project": proj, "text": text + mark, "core": text}
 
 
+def core_fp(text: str) -> str:
+    """比重複用的指紋：匯入檔的日期欄會被接到開頭，同一句話不同日期算同一筆，所以開頭日期不算。"""
+    return C.fingerprint(re.sub(r"^\d{4}-\d{2}-\d{2}\s*", "", C.body(text)))
+
+
 def triage(rows: list, existing: list, default_project: str = "imported") -> list:
     seen = {((m.get("metadata") or {}).get("project") or "",
-             C.fingerprint(re.sub(r"（(?:來源：[^（）]*，)?匯入）\s*$", "", m.get("memory") or ""))): m.get("id")
+             core_fp(re.sub(r"（(?:來源：[^（）]*，)?匯入）\s*$", "", m.get("memory") or ""))): m.get("id")
             for m in existing}
     out = []
     for row in rows:
@@ -91,7 +96,7 @@ def triage(rows: list, existing: list, default_project: str = "imported") -> lis
             continue
         r = normalize(row, default_project)
         core = r.pop("core")
-        key = (r["project"], C.fingerprint(core))
+        key = (r["project"], core_fp(core))
         if not C.normalize(core):
             r.update(lane="bad", why="內容是空的")
         elif any(x.search(r["text"]) for x in SECRET_RES):

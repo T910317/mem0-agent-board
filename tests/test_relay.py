@@ -107,7 +107,7 @@ check("使用者的信寄件人寫使用者", by["board-ui:00000003-0000-0000-00
 it6 = by["codex-laptop:00000006-0000-0000-0000-000000000000"]
 check("Codex 的信標 is_codex；沒指定串號的維持空串號、也不退信", it6["is_codex"] is True and it6["session"] == ""
       and it6["bounce"] == "")
-check("撤回的信標 recall", by["navigator:00000005-0000-0000-0000-000000000000"]["recall"] is True)
+check("撤回的信標 recall", by["navigator:00000005-0000-0000-0000-000000000000!recall"]["recall"] is True)
 # 5. 同一封不排兩次
 check("再看一輪不重複排", rl.poll_once(now=1030.0) == 0 and len(rl.queue) == 5)
 # 6. 收件人自己讀掉的（不在收件匣了）、還沒交出去的，從佇列拿掉
@@ -116,7 +116,7 @@ rl.poll_once(now=1060.0)
 check("已讀掉的信從佇列拿掉", "mem0-deploy:00000004-0000-0000-0000-000000000000" not in {it["key"] for it in rl.queue})
 # 7. 狀態檔：重新載入還在
 rl2 = R.Relay(cfg_for("c4"))
-check("重啟後佇列和排過的紀錄都還在", len(rl2.queue) == 4 and len(rl2.seen) == 5)
+check("重啟後佇列和排過的紀錄都還在", len(rl2.queue) == 4 and len(rl2.seen) == 4)  # 讀掉的那封忘掉：之後又出現就是又有事
 # 8. 單一收件匣出錯不影響別的
 box[("tok-claude", "navigator")] = RuntimeError("圓桌回錯誤：權杖不對")
 box[("tok-claude", "board-ui")] = [msg(7, act=True)]
@@ -339,7 +339,7 @@ box[("tok-claude", "board-ui")] += [msg(36, act=True, created="2020-01-01T00:00:
 check("寄出時間沒帶時區或在未來：不信它，從第一次看到起算", rg_b.poll_once(now=T + 2000) == 0 and rg_b.health()["pending"] == 2)
 check("……滿寬限期才排", rg_b.poll_once(now=T + 2000 + 601) == 2 and rg_b.health()["pending"] == 0)
 box[("tok-claude", "board-ui")].append(msg(38, act=True, created=iso(T + 3000 - 50), closed={"kind": "recall"}))
-check("撤回的信一樣等寬限期", rg_b.poll_once(now=T + 3000) == 0 and key_of(38) in rg_b.pending)
+check("撤回的信一樣等寬限期", rg_b.poll_once(now=T + 3000) == 0 and key_of(38) + "!recall" in rg_b.pending)
 # 寬限期過了但這小時名額滿：留著（不算在寬限期裡），下一小時再排
 rk = R.Relay(cfg_for("c13b", GRACE_SECONDS="600", MAX_PER_HOUR="1"))
 box.clear()

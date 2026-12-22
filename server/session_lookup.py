@@ -92,7 +92,7 @@ def rank(query: str, routes: dict, cards: list, agents: list, claude_base: str =
         if not isinstance(v, dict):
             continue
         label = str(v.get("label") or "")
-        if not label or label.startswith("inbox-test"):
+        if not label or label.startswith("inbox-test") or v.get("archived"):
             continue
         projects = [str(p) for p in (v.get("projects") or []) if p and p != "*"]
         for p in projects:
@@ -133,6 +133,6 @@ def rank(query: str, routes: dict, cards: list, agents: list, claude_base: str =
 def navigator(routes: dict) -> str:
     """預設收件人串的 label（projects 有 * 的那一串）；沒有就回空字串。"""
     for v in (routes or {}).values():
-        if isinstance(v, dict) and "*" in (v.get("projects") or []) and v.get("label"):
+        if isinstance(v, dict) and "*" in (v.get("projects") or []) and v.get("label") and not v.get("archived"):
             return str(v["label"])
     return ""

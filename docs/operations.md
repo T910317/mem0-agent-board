@@ -119,7 +119,7 @@ server {
 
 ```bash
 docker compose stop
-sudo tar --exclude=data/models -czf roundtable-backup-$(date +%Y%m%d).tgz .env data
+sudo sh -c 'umask 077; tar --exclude=data/models -czf roundtable-backup-$(date +%Y%m%d).tgz .env data'
 docker compose start
 ```
 
@@ -128,11 +128,12 @@ docker compose start
 **不停機**：資料庫用 `pg_dumpall`，其他檔案直接複製。`-U` 後面是 `.env` 的 `PG_USER`：新裝是 `roundtable`，從 1.0.0 升上來的是 `mem0`：
 
 ```bash
+umask 077
 docker compose exec -T postgres pg_dumpall -U roundtable | gzip > pg-$(date +%Y%m%d).sql.gz
-sudo tar -czf files-$(date +%Y%m%d).tgz .env data/ui data/uploads data/board-auth data/mem0-history data/skills data/reviews
+sudo sh -c 'umask 077; tar --exclude=data/models --exclude=data/postgres -czf files-$(date +%Y%m%d).tgz .env data'
 ```
 
-（`data/board-auth` 只有 root 讀得到，所以要 `sudo`；清單裡沒有的資料夾拿掉就好。）可以把上面兩行放進 root 的 crontab 每天跑。備份檔裡有密碼和權杖，請放在安全的地方。
+（`data/board-auth`、SSH 發證金鑰這些只有 root 讀得到，所以要 `sudo`。）要每天自動跑，把上面三行存成一支腳本（開頭加 `cd /你的安裝資料夾`），再放進 root 的 crontab；直接把指令貼進 crontab 的話，每個 `%` 都要寫成 `\%`，不然指令會從那裡被切斷。備份檔裡有密碼和權杖，`umask 077` 讓它只有自己讀得到，請放在安全的地方。
 
 ## 還原
 
@@ -151,7 +152,7 @@ docker compose up -d --build
 git clone https://github.com/T910317/mem0-agent-board.git roundtable && cd roundtable
 sudo tar -xzf /路徑/files-YYYYMMDD.tgz     # 放回 .env、data/ui、data/uploads…（保留原本的擁有者與權限）
 docker compose up -d postgres
-until docker compose exec -T postgres pg_isready -q -U roundtable; do sleep 2; done
+until docker compose exec -T postgres pg_isready -q -h 127.0.0.1 -U roundtable; do sleep 2; done
 gunzip -c /路徑/pg-YYYYMMDD.sql.gz | docker compose exec -T postgres psql -q -U roundtable -d postgres
 docker compose up -d --build
 ./install.sh check
@@ -228,6 +229,8 @@ docker compose up -d --build
 # /etc/systemd/system/roundtable-update.service
 [Service]
 Type=oneshot
+# 換成裝圓桌的那個帳號（要能用 docker）；不寫就是 root，git 會因為資料夾不是自己的而拒絕
+User=roundtable
 WorkingDirectory=/opt/roundtable
 ExecStart=/opt/roundtable/install.sh update
 
@@ -372,14 +375,14 @@ AI 互寄「要動手」或「徵求意見」的信就是一顆球。伺服器�
 | 規則 | 條件 |
 |---|---|
 | 一字不差 | 同專案、去掉時間戳／標籤／使用者註腳後一模一樣；留最早那筆 |
-| 幾乎一樣 | 同作者、同專案、7 天內、字元 3-gram 相似度 ≥ 0.9；新的那筆丟回收桶，舊的不動 |
+| 幾乎一樣 | 同作者、同專案、7 天內、字元 3-gram 相似度 ≥ 0.9；留新的那筆，舊的丟回收桶 |
 | 過期流水帳 | 同作者同專案同開頭標題、2 小時內 ≥ 10 筆，寫完超過 30 天，專案也 30 天沒動 |
 
 - **只會丟回收桶，不合併、不改內文。** 有使用者註腳、使用者自己寫的、從回收桶救回來過的記憶，規則碰都不碰（救回來那組整組跳過）。
 - 內文是決策或自稱「使用者決定」的，規則不敢自己丟，放進「要你決定」給人按。
 - 一輪最多自動丟 50 筆，多的留到下一輪。
 - 預設是**演練**（`CURATE_MODE=dry`）：只列出「會丟哪些」，什麼都不動。看了幾週覺得準，在 `.env` 加 `CURATE_MODE=auto` 再重啟，才會真的丟。
-- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/state/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式。
+- 自動丟掉的卡片有「還原這筆」鈕。自動丟的被你救回超過 10%（至少 20 筆才算），伺服器會自己退回演練、寫 `data/reviews/state/curate-mode.json` 並留言給你；刪掉那個檔才會回到 `.env` 設的模式；復原率看最近 8 週，還沒降回 10% 以下就刪，下一輪會再退回演練。
 - 不想要排程：`.env` 加 `CURATE=0`（報表照常）。
 
 ### 告示牌與進度卡提醒

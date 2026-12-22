@@ -110,7 +110,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
   0.6.0 起可分流：`only=headless` 只領無頭身分（名字 `codex`、`gemini` 開頭，`HEADLESS_PREFIXES` 可改；舊寫法 `only=codex` 同義）的信、
   `only=claude` 只領 Claude 串的信，`labels=a,b` 只領這幾個收件串／身分的信。不帶就跟以前一樣全部都領。
   有兩個最後一哩時（例如個人電腦管 Claude 串、常駐機跑金魚審查員），兩邊要各帶自己的 `only`，不然會互搶。
-  每封：`key`（標籤:信編號，ack 用）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
+  每封：`key`（標籤:信編號，撤回通知與第二次以後的叫醒會多一段尾碼；原樣拿去 ack，不要自己拼）、`label`（串名或身分名）、`session`（對話串編號；身分層的信是空字串）、`id`、`subject`、
   `from`（使用者，或 身分:串名）、`is_codex`、`reason`（白話原因）、`needs_action`、`ask_opinion`、`recall`、`project`、`ref`、
   `reply_to`、`attachments`、`text`（本文，最多 4000 字）、`created`、`queued_at`、`attempts`（第幾次交）、`ping`（第幾次叫）、
   `pings_max`（這封最多叫幾次）、`receipt`（1.2.0：寄件人要求查收，送達後轉送站會蓋「已投遞」章）、`bounce`（1.1.0：寄 `身分:串號` 但串號格式錯或指定多串時的退信原因，正常是空字串；指定串號且正確時 `session` 就是那個串號）。
