@@ -9931,7 +9931,9 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
         return {"error": "text 和 ids 給一種就好"}
     if TOOL_SERIAL:
         return {"error": "圓桌開了一次只跑一件（RT_TOOL_SERIAL=1），叫本地模型會卡住大家，先不提供"}
-    if not local_llm.enabled() or mode not in local_llm.PROMPTS or local_llm.busy() or len(text or "") > local_llm.MAX_TEXT:
+    if local_llm.busy():  # 忙線就在這裡回，不能再往下叫：鎖可能剛好放開，沒掃過祕密的原文就送出去了
+        return {"error": "本地模型正在忙別的，過一分鐘再試", "busy": True}
+    if not local_llm.enabled() or mode not in local_llm.PROMPTS or len(text or "") > local_llm.MAX_TEXT:
         return local_llm.ask(mode, text or "x")  # 會被擋的先回錯誤，不白讀資料、不白掃祕密
     skipped: dict = {}
     want: list = []

@@ -91,9 +91,10 @@ def ask(mode: str, text: str) -> dict:
 def parse_kinds(text: str, ids: list) -> dict:
     """把分類輸出對回每一封：漏掉、類別不對、同一封給了不同答案的，一律當「不確定」。不認得的 id 丟掉。"""
     got: dict = {}
-    for m in re.finditer(r"\{[^{}]*\}", text):  # 一封就是一個沒有巢狀的小物件；包成陣列或排版過的也認得
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):  # 從每個 { 試著讀一個物件；包成陣列、排版過、理由裡有大括號都認得
         try:
-            d = json.loads(m.group(0))
+            d, _ = dec.raw_decode(text, m.start())
         except (ValueError, RecursionError):
             continue
         i = d.get("id") if isinstance(d, dict) else None

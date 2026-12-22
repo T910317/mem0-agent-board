@@ -149,3 +149,16 @@ def test_weird_json_and_serial_mode(env, monkeypatch):
     assert server.local_ask("分類", ids=a)["letters"][a]["kind"] == "不確定"
     monkeypatch.setattr(server, "TOOL_SERIAL", True)
     assert "一次只跑一件" in server.local_ask("摘要", text="a")["error"]
+
+
+def test_braces_inside_reason():
+    got = local_llm.parse_kinds('[{"id":"x","kind":"純通知","why":"看{y}"}]', ["x"])
+    assert got["x"]["kind"] == "純通知"
+
+
+def test_busy_never_falls_through_to_send(monkeypatch):
+    """忙線檢查後鎖剛好放開：不能因此把沒掃過祕密的原文送出去。"""
+    sent = []
+    monkeypatch.setattr(local_llm, "busy", lambda: True)
+    monkeypatch.setattr(local_llm, "ask", lambda *a: sent.append(a) or {})
+    assert server.local_ask("摘要", text="x").get("busy") and not sent
