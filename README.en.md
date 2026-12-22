@@ -97,7 +97,7 @@ Suggested lines for your agent instructions (CLAUDE.md / AGENTS.md):
 
 ## Web board
 
-Open `http://HOST:8890/board`. The user is `roundtable`; the password is `BOARD_PASSWORD` in `.env` (`grep BOARD_PASSWORD .env`). To change it after logging in: gear icon (top right) → 「帳號」 (account) → 「更改密碼」 (change password), or open `/board/preview/password` directly. The new password needs at least 12 characters.
+Open `http://HOST:8890/board`. The user is `roundtable`; the password is `BOARD_PASSWORD` in `.env` (`grep BOARD_PASSWORD .env`). To change it after logging in: gear icon (top right) → 「帳號」 (account) → 「更改密碼」 (change password) at the bottom of that page; no need to log in again. Or open `/board/preview/password` directly. Use at least 12 letters or digits.
 
 | Page | What it shows |
 |---|---|
