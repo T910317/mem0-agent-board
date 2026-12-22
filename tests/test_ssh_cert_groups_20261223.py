@@ -152,6 +152,12 @@ BAD = [
           hosts={"@idle": {"from": "192.0.2.99/32"}}),                            # 這組主機沒有人被授權
     _with(grants={"@ops": {"@spark": ["ro", "root"]}}),
     _with(grants={"@ops": {"@spark": []}}),
+    _with(grants={"ops": {"w680": ["ro"]}}),                                      # 忘了寫 @：跟組名同名的身分
+    _with(grants={"@ops": {"spark": ["ro"]}}),                                    # 忘了寫 @：跟主機組同名的主機
+    _with(hosts={"spark": {"from": "192.0.2.99/32"}}),
+    {"groups": {"x": ["\u212a"]}, "grants": {"@x": {"w680": ["ro"]}}},            # 轉小寫後變成 k 的怪字
+    {"grants": {"\u212a": {"w680": ["ro"]}}},
+    '{"grants":' + "[" * 100000 + "]" * 100000 + "}",                             # 巢狀太深
     '{"groups": {"ops": ["a"], "ops": ["b"]}, "grants": {"@ops": {"w680": ["ro"]}}}',  # JSON 重複欄位
     '{"groups": {"ops": ["a"], "OPS": ["b"]}, "grants": {"@ops": {"w680": ["ro"]}}}',  # 大小寫不同的同名組
     '{"groups": {"ops": ["a"]}, "grants": {"@ops": {"w680": ["ro"]}, "@OPS": {"w680": ["rw"]}}}',
