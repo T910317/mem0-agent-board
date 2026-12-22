@@ -244,3 +244,17 @@ def test_ssh_ignores_user_config_identities(tmp_path):
 
     assert "~/.ssh/longlived" in ids(cfg)                               # 不擋的話，設定檔的鑰匙真的會混進來
     assert ids("none") == [str(key)]
+
+
+def test_as_account(env):
+    """--as hermes：向圓桌要 as-hermes 的證，用 hermes 帳號登入。"""
+    assert C.ssh_run(args(as_user="hermes", command=["id"])) == 7
+    assert env["seen"]["args"]["mode"] == "as-hermes"
+    assert json.loads(env["log"].read_text())["argv"][-3:] == ["hermes@w680", "--", "id"]
+
+
+@pytest.mark.parametrize("kw", [dict(as_user="hermes", rw=True), dict(as_user="hermes", user="bob"),
+                                dict(as_user="-oProxyCommand=x"), dict(as_user="a b"), dict(as_user="x@y")])
+def test_as_account_bad_combinations_refused(env, kw):
+    assert C.ssh_run(args(**kw)) == 3
+    assert not env["log"].exists() and not env["seen"]               # 沒去領證，也沒跑 ssh

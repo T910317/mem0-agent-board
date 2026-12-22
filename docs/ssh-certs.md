@@ -180,6 +180,23 @@ Match User claude-ro,claude-rw
 - 「ro」只靠帳號本身的檔案權限；AI 在那台仍然能執行任何那個帳號能跑的命令。
 - 憑證過期只擋**新的**登入；已經連上的連線（含 ControlMaster 共用連線）會撐到斷線為止。真正收掉它們的是上面「必做」的定期清程序（`ChannelTimeout` 只斷閒置連線；`ClientAliveInterval` 只斷「對方已死」的連線，都擋不住）。
 
+### 讓既有的帳號也能用證登入（`as-帳號`）
+
+兩個訪客帳號是給 AI 的。人自己要從電腦連進去，或要用某個服務帳號（例如 `hermes`）的身分做事，用第三種模式：
+
+1. 那台機器（已經 `install` 過）：`sudo bash ssh-ca-enroll.sh add-account --name vm213 --account hermes`。只多放一個檔 `/etc/ssh/principals/hermes`，不重新載入 sshd。
+2. 權限表給誰：`"grants": {"lh-x3d": {"vm213": ["as-hermes"]}}`。
+3. 連線：`python3 rt_client.py ssh vm213 --as hermes --reason "…"`。
+
+要知道的事：
+- 這張證拿到的就是那個帳號**原本的權限**（它能 sudo，持證的人就能 sudo），所以 `as-帳號` 只給信得過的身分。`root` 不開放。
+- 憑證本身照樣只允許開終端機與跑命令（不能轉埠、不能轉送 agent、不能 X11），來源限制也照樣寫在憑證裡。但機器端給訪客帳號的那些限制（定時清場、連線時間上限、不能排程）**不套用**在這種帳號上：憑證過期只擋新的登入，已經連上的不會被踢。
+- 憑證裡的主體是 `帳號@主機`（例如 `hermes@vm213`），跟訪客帳號的 `主機-ro`／`主機-rw` 不會撞名。
+- 那個帳號原本的鑰匙和密碼照舊可用，這支不動它們；要不要收，另外決定。
+- **這不是「拿不走的短效權限」**：持證的人登入後可以自己往那個帳號的 `authorized_keys` 加一把鑰匙，之後憑證過期、權限表收回、`drop-account` 都擋不住那把鑰匙。訪客帳號沒有這個問題（它們的 `authorized_keys` 被關掉了）。所以 `as-帳號` 是「少發一把長期鑰匙、每次進門留紀錄」，不是用來防持證的人；`check` 會列出每個帳號還有幾把長期鑰匙，可以定期對。
+- `add-account` 的 `--name` 要跟 `install` 時一樣，寫錯會被拒絕。
+- 收回：`drop-account --account hermes`，或把權限表那一項拿掉。`rollback` 會一併收掉。
+
 ## 三、AI 怎麼用
 
 **一行做完**（建議）：把 `client/rt_client.py` 複製到 AI 那台，它會臨時產生鑰匙、向圓桌領憑證、連過去、用完把臨時鑰匙刪掉：
