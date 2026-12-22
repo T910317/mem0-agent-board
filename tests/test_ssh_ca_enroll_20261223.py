@@ -492,3 +492,43 @@ def test_guest_block_closes_key_command(box, tmp_path):
     assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
     block = cfg(box).split("Match User")[1]
     assert "AuthorizedKeysCommand none" in block and "AuthorizedPrincipalsCommand none" in block
+
+
+def test_failed_reinstall_keeps_old_cleanup_policy(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    assert run(box, "install", "--name", "w680", "--ca", str(ca), "--max-session", "120").returncode == 0
+    script = box / "usr/local/sbin/roundtable-ssh-cleanup"
+    cron = box / "etc/cron.d/roundtable-ssh-cleanup"
+    before, cron_before = script.read_text(), cron.read_text()
+    bindir = tmp_path / "stub"
+    bindir.mkdir()
+    real = shutil.which("chmod")
+    (bindir / "chmod").write_text(f'#!/bin/sh\n[ "$1" = 644 ] && exit 1\nexec {real} "$@"\n')   # 寫排程檔那一步失敗
+    (bindir / "chmod").chmod(0o755)
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+    r = run(box, "install", "--name", "w680", "--ca", str(ca), "--max-session", "5", env=env)
+    assert r.returncode != 0
+    assert script.read_text() == before and "120 * 60" in before and cron.read_text() == cron_before
+
+
+def test_rollback_skips_incomplete_backup(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    assert run(box, "install", "--name", "w680", "--ca", str(ca)).returncode == 0
+    bindir = tmp_path / "stub"
+    bindir.mkdir()
+    (bindir / "cp").write_text("#!/bin/sh\nexit 1\n")
+    (bindir / "cp").chmod(0o755)
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+    assert run(box, "install", "--name", "w680", "--ca", str(ca), env=env).returncode != 0
+    base = box / "root"
+    left = [d for d in base.iterdir() if d.name.startswith("backup-rt-ssh-ca-")]
+    assert len(left) == 1 and (left[0] / ".complete").exists()          # 失敗那次的半套備份不留
+    (base / "backup-rt-ssh-ca-29991231-000000-zzzzzz").mkdir()          # 就算留下半套（沒有記號），退回也要找得到好的那份
+    r = run(box, "rollback")
+    assert r.returncode == 0 and cfg(box) == ORIG, r.stderr
+
+
+def test_cleanup_never_touches_uid_zero():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert '[ "\\$uid" -ne 0 ] || continue' in text
+    assert 'for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do   # 兩個都查' in text

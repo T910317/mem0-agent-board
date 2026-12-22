@@ -144,34 +144,45 @@ effective() {  # 這個帳號實際生效的 sshd 設定
     | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication) ' || true
 }
 
+# 動手前要抄走、失敗時要放回去的檔案：「原檔|備份裡的檔名」。清場腳本和排程也算，重跑失敗不能偷改掉原本的時間上限。
+saved_files() {
+  printf '%s\n' "$CA_FILE|roundtable_ca.pub" "$PRINC_DIR/${USER_OF[ro]}|principals-ro" "$PRINC_DIR/${USER_OF[rw]}|principals-rw" \
+    "$CLEANUP|cleanup.sh" "$CRON|cleanup.cron" "$UNIT_DIR/$TIMER|cleanup.timer" "$UNIT_DIR/${TIMER%.timer}.service|cleanup.service"
+}
+
 backup() {
-  local d f
+  local d
   mkdir -p "$BACKUP_BASE"
-  # 這個函式是在 $( ) 裡被叫的，那裡面「出錯就停」不生效，所以每一步都自己檢查
   d=$(mktemp -d "$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)-XXXXXX") || return 1   # 同一秒跑兩次也不會互相蓋掉
+  # 這個函式是在 $( ) 裡被叫的，那裡面「出錯就停」不生效，所以每一步都自己檢查；抄到一半失敗就整包丟掉，不留半套
+  if backup_into "$d"; then echo "$d"; else rm -rf "$d"; return 1; fi
+}
+
+backup_into() {
+  local d=$1 pair src
   chmod 700 "$d" || return 1
   cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$d/sshd_config" || return 1   # -L：sshd_config 是連結時要抄內容，不是抄連結
   [[ ! -L $d/sshd_config ]] && cmp -s "$SSHD_CONFIG" "$d/sshd_config" || return 1
-  # 章和兩個主體檔也抄：sshd 每次登入都重讀它們，改到一半失敗要能放回去
-  for f in "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}"; do
-    if [[ -f $f ]]; then
-      cp -L --preserve=mode,timestamps "$f" "$d/$(basename "$f")" && cmp -s "$f" "$d/$(basename "$f")" || return 1
+  while read -r pair; do
+    src=${pair%%|*}
+    if [[ -f $src ]]; then
+      cp -L --preserve=mode,timestamps "$src" "$d/${pair##*|}" && cmp -s "$src" "$d/${pair##*|}" || return 1
     fi
-  done
-  echo "$d"
+  done < <(saved_files)
+  : > "$d/.complete" || return 1   # 有這個記號才算一份完整的備份
 }
 
 # install 做到一半失敗（任何一步）：把 sshd 設定、章、主體檔放回動手前的樣子。接入前沒有的檔案就刪掉。
 UNDO=""
 undo_partial() {
-  local rc=$? f saved
+  local rc=$? pair src saved
   [[ -n $UNDO && $rc -ne 0 ]] || return 0
   cat "$UNDO/sshd_config" > "$SSHD_CONFIG"
-  for f in "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}"; do
-    saved=$UNDO/$(basename "$f")
-    if [[ -f $saved ]]; then cat "$saved" > "$f"; else rm -f "$f"; fi
-  done
-  echo "✗ 接入沒有完成：sshd 設定、章、主體檔都已放回動手前的樣子，sshd 沒有重新載入" >&2
+  while read -r pair; do
+    src=${pair%%|*}; saved=$UNDO/${pair##*|}
+    if [[ -f $saved ]]; then cp --preserve=mode,timestamps "$saved" "$src"; else rm -f "$src"; fi
+  done < <(saved_files)
+  echo "✗ 接入沒有完成：sshd 設定、章、主體檔、清場腳本與排程都已放回動手前的樣子，sshd 沒有重新載入" >&2
 }
 trap undo_partial EXIT
 
@@ -183,7 +194,12 @@ scheduler() {
   echo none
 }
 
-latest_backup() { find "$BACKUP_BASE" -maxdepth 1 -type d -name 'backup-rt-ssh-ca-*' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-; }
+latest_backup() {   # 只認抄完整的（有 .complete 記號）
+  local d
+  while read -r d; do
+    if [[ -f $d/.complete ]]; then echo "$d"; return 0; fi
+  done < <(find "$BACKUP_BASE" -maxdepth 1 -type d -name 'backup-rt-ssh-ca-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+}
 
 sshd_test() { fake && [[ -z ${RT_ENROLL_SSHD_TEST:-} ]] && return 0; sshd -t -f "$SSHD_CONFIG" ${RT_ENROLL_SSHD_TEST:+-h "$RT_ENROLL_SSHD_TEST"}; }
 
@@ -273,7 +289,7 @@ cmd_install() {
     [[ -z $cur || $cur == none || $cur == "$PRINC_DIR_REAL/%u" ]] \
       || die "這台的 sshd 已經設了別的 AuthorizedPrincipalsFile（$cur），這支不會去蓋它"
     # 帳號已存在就檢查：在高權限群組裡等於拿到 root，不能當訪客帳號。
-    for u in "${users[@]}"; do
+    for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do   # 兩個都查：就算這次只開唯讀，清場腳本兩個帳號都會掃
       id "$u" >/dev/null 2>&1 || continue
       for g in $(id -nG "$u"); do
         [[ " $BAD_GROUPS " == *" $g "* ]] && die "帳號 $u 在高權限群組 $g 裡（等於拿到 root），先把它移出來再跑"
@@ -415,6 +431,7 @@ EOF
 MAX=\$(( ${maxsess} * 60 ))
 for u in ${USER_OF[ro]} ${USER_OF[rw]}; do
   uid=\$(id -u "\$u" 2>/dev/null) || continue
+  [ "\$uid" -ne 0 ] || continue   # 萬一這個名字被設成 UID 0，絕不清（那會清到 root 的程序）
   loginctl disable-linger "\$u" 2>/dev/null
   procs=\$(ps -o etimes= -u "\$u" 2>/dev/null) || continue
   [ -n "\$procs" ] || continue
