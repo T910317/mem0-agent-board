@@ -4527,8 +4527,8 @@ def persona_get(name: str, kind: str = "soul") -> dict:
     if len(groups) > 1:
         full = [g for g in groups.values()
                 if len({(x.get("metadata") or {}).get("part") for x in g}) == int((g[0].get("metadata") or {}).get("parts") or 0)]
-        if full:
-            parts = max(full, key=lambda g: max(str(x.get("created_at") or "") for x in g))
+        # 沒有一版齊全時取最新的那一版：各拿一段會拼出誰都沒寫過的人格
+        parts = max(full or list(groups.values()), key=lambda g: max(str(x.get("created_at") or "") for x in g))
     # 重送時舊的刪不掉，同一版會有兩份：每段只取一份
     parts = sorted({int((m.get("metadata") or {}).get("part") or 0): m for m in parts}.items())
     parts = [m for _, m in parts]
@@ -6645,7 +6645,7 @@ def _status_hist_count(m: dict):
         md = m.get("metadata") or {}
         n = max(0, n - int(md.get("pingpong_flips") or 0) - int(md.get("priority_flips") or 0))  # 改優先序（和已移除的乒乓開關留下的切換次數）也是一次 UPDATE，不算進度更新
     except Exception:
-        return hit[1] if hit else None
+        return hit[1] if hit and hit[0] == ts else None  # 卡片改過了，舊次數就不能用
     _status_hist[mid] = (ts, n)
     return n
 
@@ -10233,7 +10233,12 @@ def laya_classify(text: str) -> dict:
         return {"error": "沒有設定 LAYA_URL，這個工具沒有啟用"}
     try:
         r = httpx.post(LAYA_URL + "/predict", json={"text": text}, timeout=15)
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            data = (r.text or "")[:200]
+            if r.status_code == 200:
+                return {"error": "Laya 回的不是 JSON", "detail": data}
     except Exception as e:
         return {"error": f"Laya 沒回應：{type(e).__name__}: {str(e)[:160]}"}
     if r.status_code != 200:

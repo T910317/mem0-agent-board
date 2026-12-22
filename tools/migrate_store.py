@@ -406,7 +406,7 @@ def compare_search(s_hits: list, p_hits: list, mode: str) -> tuple:
     if s_ids == p_ids:
         return True, f"前 {len(s_ids)} 筆順序一致"
     overlap = len(set(s_ids) & set(p_ids))
-    if set(s_ids) == set(p_ids) and [round(h[1], 6) for h in s_hits] == [round(h[1], 6) for h in p_hits]:
+    if {h[0]: round(h[1], 6) for h in s_hits} == {h[0]: round(h[1], 6) for h in p_hits}:  # 每一筆自己的分數都要一樣
         return True, f"前 {len(s_ids)} 筆相同，只有同分的順序不同"
     if mode == "rest" and overlap >= max(1, len(s_ids) - 1):
         return True, f"前 {len(s_ids)} 筆有 {overlap} 筆相同（REST 路向量是重算的，邊界差一筆算正常）"

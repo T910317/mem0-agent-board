@@ -178,6 +178,8 @@ def load_state(path: Path) -> dict:
     st["history"] = [h for h in st.get("history") if isinstance(h, dict)] if isinstance(st.get("history"), list) else []
     tr = st.get("tries") if isinstance(st.get("tries"), dict) else {}
     st["tries"] = {k: v for k, v in tr.items() if isinstance(v, int) and not isinstance(v, bool)}
+    dn = st.get("done") if isinstance(st.get("done"), dict) else {}
+    st["done"] = {k: v for k, v in dn.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and time.time() - v < 7 * 86400}
     return st
 
 
@@ -368,6 +370,11 @@ class Dispatcher:
                "label": it.get("label", ""), "subject": str(it.get("subject", ""))[:60], "tries": [], "result": "沒人接"}
         tries = st.setdefault("tries", {})
         mid = f'{it.get("label", "")}:{it.get("id", "")}'  # 同一封信可能寄給好幾串，各算各的
+        if it.get("key") and it["key"] in st.setdefault("done", {}):  # 用 key 認：之後被撤回、或重新叫的，key 不同，要照做
+            rec["result"] = "上次已經做完、只是沒回報成功，這次只補回報，不再起 AI"
+            rec["ok"] = True
+            log(f"{it.get('label')}：信 {rec['id']} {rec['result']}")
+            return rec
         # 指定給某一條線的信，另起一個 AI 去做就是做錯人。不做、回報送達：信還在收件匣，轉送站叫滿後會通知寄件人「球掉了」
         refuse = str(it.get("bounce") or "") or (
             f"指定給 {it['session']} 那條線，叫醒員只會起新的" if it.get("is_codex") and it.get("session") else "")
@@ -454,7 +461,9 @@ class Dispatcher:
             st.setdefault("history", []).append(rec)
             try:  # 先回報再存檔：存檔失敗也不能讓做完的信再做一次
                 if rec.get("ok"):
+                    st.setdefault("done", {})[it["key"]] = time.time()  # 回報失敗時留著，轉送站再交來就只補回報
                     self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": [it["key"]]})
+                    st["done"].pop(it["key"], None)
                 else:
                     self.extend([it["key"]], self.cfg.retry)
             except (urllib.error.URLError, OSError, ValueError) as e:  # 回報不了：租約到期轉送站自己會再交

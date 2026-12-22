@@ -254,6 +254,7 @@ def test_crash_while_reviewing_still_replies(monkeypatch):
     r, calls = runner(monkeypatch)
     monkeypatch.setattr(r, "run_goldfish", lambda *a: 1 / 0)
     r.slots.acquire()
+    r.inflight[id(IT)] = IT  # once() 收信時會登記
     r.handle(IT)
     assert calls[0][0] == "message_send" and "審查失敗" in calls[0][1]["subject"]
 

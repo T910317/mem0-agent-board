@@ -876,7 +876,7 @@ def _window(c, pid, key, label, now):
         out["full_at"] = _iso(full)
         out["runs_out_before_reset"] = bool(resets) and full < resets
     step = max(1, len(same) // 200)
-    out["points"] = [[_iso(t), u] for t, u in same[::step]]
+    out["points"] = [[_iso(t), u] for t, u in same[::-step][::-1]]  # 從最新往回抽，最新一筆一定在
     return out
 
 
@@ -1417,8 +1417,13 @@ def _price_candidates(model: str):
         m = m2
         add(m, close=False)
     # 只拿掉「模式」尾巴（思考強度、預覽版…），不碰 mini／pro／版本號這種會換價錢的段（金魚 12/14：截斷會套到別的模型的價）
-    for _ in range(3):
+    # 日期也可能藏在模式前面（foo-2026-12-01-high），所以拿掉模式後再看一次日期
+    for _ in range(4):
         m2 = _MODE_TAIL.sub("", m)
+        if m2 == m:  # 一次只拿掉一段，中間的名字也要能對價
+            m2 = _DATE_TAIL.sub("", m)
+        if m2 == m and m.endswith("-latest"):
+            m2 = m[:-7]
         if m2 == m:
             break
         m = m2
