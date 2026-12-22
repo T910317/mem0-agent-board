@@ -142,13 +142,16 @@ effective() {  # 這個帳號實際生效的 sshd 設定
 backup() {
   local d f
   mkdir -p "$BACKUP_BASE"
-  d=$(mktemp -d "$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)-XXXXXX")   # 同一秒跑兩次也不會互相蓋掉
-  chmod 700 "$d"
-  cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$d/sshd_config"   # -L：sshd_config 是連結時要抄內容，不是抄連結
-  [[ ! -L $d/sshd_config ]] || die "備份失敗（抄到的是連結）"
+  # 這個函式是在 $( ) 裡被叫的，那裡面「出錯就停」不生效，所以每一步都自己檢查
+  d=$(mktemp -d "$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)-XXXXXX") || return 1   # 同一秒跑兩次也不會互相蓋掉
+  chmod 700 "$d" || return 1
+  cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$d/sshd_config" || return 1   # -L：sshd_config 是連結時要抄內容，不是抄連結
+  [[ ! -L $d/sshd_config ]] && cmp -s "$SSHD_CONFIG" "$d/sshd_config" || return 1
   # 章和兩個主體檔也抄：sshd 每次登入都重讀它們，改到一半失敗要能放回去
   for f in "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}"; do
-    if [[ -f $f ]]; then cp -L --preserve=mode,timestamps "$f" "$d/$(basename "$f")"; fi
+    if [[ -f $f ]]; then
+      cp -L --preserve=mode,timestamps "$f" "$d/$(basename "$f")" && cmp -s "$f" "$d/$(basename "$f")" || return 1
+    fi
   done
   echo "$d"
 }
@@ -250,7 +253,7 @@ cmd_install() {
   [[ $modes =~ ^(ro|rw|ro,rw)$ ]] || die "--modes 只能是 ro、rw 或 ro,rw"
   [[ $maxsess =~ ^[0-9]+$ && $maxsess -ge 5 && $maxsess -le 120 ]] || die "--max-session 要是 5～120（分鐘）"
   local ca_line; ca_line=$(read_ca "$ca")
-  local mode u g users=() mode_list
+  local mode u g j users=() mode_list
   IFS=, read -ra mode_list <<< "$modes"
   for mode in "${mode_list[@]}"; do users+=("${USER_OF[$mode]}"); done
 
@@ -281,7 +284,7 @@ cmd_install() {
   fi
   local sched; sched=$(scheduler)
   [[ $sched != none ]] || die "這台沒有 systemd，也沒有正在跑的 cron：定期清場沒人執行，連線時間上限就是假的。先裝好並啟動 cron 再接入。什麼都還沒改"
-  local bk; bk=$(backup)
+  local bk; bk=$(backup) || die "備份沒有做成（磁碟滿了？），什麼都還沒改"
   say "✓ 備份在 $bk"
   UNDO=$bk   # 從這裡到最後一行，中途失敗都會自動放回去
 
@@ -296,8 +299,14 @@ cmd_install() {
     u=${USER_OF[$mode]}
     if ! fake; then
       id "$u" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --comment "roundtable $mode (cert only)" "$u"
-      passwd -l "$u" >/dev/null
+      # 密碼欄設成 *：沒有任何密碼能登入，但不算「鎖住」。用「鎖帳號」的做法的話，沒開 PAM 的 sshd 連憑證登入也一起擋掉
+      usermod -p '*' "$u"
       chage -E -1 "$u"   # rollback 會把帳號設成過期；重新接入要解開
+      # 帳號如果早就存在：它以前排的工作不會因為進了 cron.deny 就停，要清掉
+      if command -v crontab >/dev/null; then crontab -r -u "$u" 2>/dev/null || true; fi
+      if command -v atq >/dev/null && command -v atrm >/dev/null; then
+        for j in $(atq 2>/dev/null | awk -v who="$u" '$NF == who {print $1}'); do atrm "$j" 2>/dev/null || true; done
+      fi
     fi
     printf '%s-%s\n' "$name" "$mode" > "$PRINC_DIR/$u"
     chmod 644 "$PRINC_DIR/$u"
@@ -453,7 +462,7 @@ cmd_add_ca() {
   [[ -f $CA_FILE ]] || die "這台還沒接入（沒有 $CA_FILE_REAL），先跑 install"
   local line fp; line=$(read_ca "$ca"); fp=$(fp_of_line "$line")
   if ca_fingerprints | grep -qxF "$fp"; then say "這顆章已經在名單裡：$fp"; return 0; fi
-  local bk; bk=$(backup)
+  local bk; bk=$(backup) || die "備份沒有做成（磁碟滿了？），什麼都還沒改"
   end_newline "$CA_FILE"
   printf '%s\n' "$line" >> "$CA_FILE"
   say "✓ 已加入 $fp（備份在 $bk）。現在認的章：$(ca_fingerprints | paste -sd, -)"
@@ -468,7 +477,7 @@ cmd_drop_ca() {
   [[ -f $CA_FILE ]] || die "這台還沒接入"
   ca_fingerprints | grep -qxF "$want" || die "名單裡沒有這顆章"
   [[ $(ca_fingerprints | sort -u | wc -l) -ge 2 ]] || die "這是最後一顆章，拿掉就沒有任何憑證進得來。先 add-ca 加新的"
-  local bk tmp line; bk=$(backup); tmp=$(mktemp)
+  local bk tmp line; bk=$(backup) || die "備份沒有做成（磁碟滿了？），什麼都還沒改"; tmp=$(mktemp)
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ -n $line && $line != \#* && $(fp_of_line "$line") == "$want" ]]; then continue; fi
     printf '%s\n' "$line"

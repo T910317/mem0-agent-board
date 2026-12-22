@@ -453,3 +453,22 @@ def test_cleanup_live_session_logic_with_fake_ps(box, tmp_path):
     assert scenario([(30, 100, "sshd")], {100: "claude-ro sshd"})                                    # 上一層是訪客自己的 sshd：殺
     assert scenario([(30, 1, "sleep")], {1: "root init"})                                            # 登出後殘留：殺
     assert scenario([(1300, 100, "sshd"), (5, 200, "bash")], {100: "root sshd"})                     # 連線超過 20 分鐘：殺
+
+
+def test_backup_failure_aborts_before_any_change(box, tmp_path):
+    bindir = tmp_path / "stub"
+    bindir.mkdir()
+    (bindir / "cp").write_text("#!/bin/sh\nexit 1\n")                  # 備份抄不成（例如磁碟滿）
+    (bindir / "cp").chmod(0o755)
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), env=env)
+    assert r.returncode != 0 and "備份沒有做成" in r.stderr
+    assert cfg(box) == ORIG and not (box / "etc/ssh/roundtable_ca.pub").exists()
+
+
+def test_accounts_not_locked_with_bang():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "usermod -p '*'" in text                                     # 沒開 PAM 的 sshd 會拒絕密碼欄以 ! 開頭的帳號
+    assert 'crontab -r -u "$u"' in text                                 # 既有帳號以前排的工作要清掉
+    install = text[text.index("cmd_install()"):text.index("cmd_add_ca()")]
+    assert "passwd -l" not in install
