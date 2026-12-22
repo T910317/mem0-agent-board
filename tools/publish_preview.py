@@ -171,6 +171,17 @@ def prune_backups():
 
 
 def promote():
+    """跟伺服器搶同一把檔案鎖（ui/stable/.lock）再換：換到一半有人開公告欄，伺服器會等，不會當成換壞了把舊版蓋回去。"""
+    os.makedirs(STABLE, exist_ok=True)
+    fd = os.open(os.path.join(STABLE, ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _promote()
+    finally:
+        os.close(fd)
+
+
+def _promote():
     """把已登記的預覽版整批換成正式版：先備份現在的正式版，寫到一半出事伺服器會用 ui.transaction.json 復原。"""
     journal = os.path.join(STABLE, "ui.transaction.json")
     if os.path.isfile(journal):
@@ -195,7 +206,6 @@ def promote():
     if len(ids) != 1 or None in next(iter(ids)):
         fail("預覽各頁的版號或流水號不一致")
     version = next(iter(ids))[0]
-    os.makedirs(STABLE, exist_ok=True)
     stable = read_pages(STABLE)
     if preview == stable:
         print("正式版已經是 v%s，不用換。" % version)
@@ -315,6 +325,20 @@ def main():
     # 內部流水號一路往上加；已經有人手動把某頁改成新號但沒寫紀錄，就用那個號補登
     top = max(revs)
     target = top if top not in listed else top + 1
+    # 換上公開版附的網頁時，它的流水號可能比這台用過的小或一樣：一定要接在這台用過的後面，回滾才分得清哪版是哪版
+    mine = dict(re.findall(r'(?s)(?=<section class="rel[^"]*" data-rev="(\d+)")(<section.*?</section>)', old["versions.html"].decode("utf-8")))
+    used = {int(r) for r in mine}
+    for name, kind in PAGES:
+        p = os.path.join(STABLE, name)
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                r = head_meta(f.read().decode("utf-8", errors="replace"), kind, "revision") or ""
+            used |= {int(r)} if r.isdigit() else set()
+    if used and target <= max(used):
+        target = max(used) + 1
+    lost = [mine[r] for r in sorted(mine, key=int, reverse=True) if int(r) not in listed]
+    if lost:  # 新的版本頁沒有這台自己的紀錄：補回去，舊版才有「回滾到這一版」可按
+        vt = vt.replace(MARK, MARK + "\n" + "\n".join(lost), 1)
     if target in listed:
         fail("內部流水號 %d 已經有紀錄" % target)
 
@@ -364,7 +388,7 @@ def main():
     print("完成：預覽版現在是 v%s（內部流水號 %d）。備份在 %s" % (version, target, backup))
     print("還原：cp %s/{%s}.html %s/ 之後再跑一次本工具登記" % (backup, ",".join(n[:-len(".html")] for n, _ in PAGES), PREVIEW))
     if a.preview_only:
-        print("提醒：只放了預覽（--preview-only）。到 /board/preview 確認，要上正式版就按「採用」或跑 --promote-only。")
+        print("提醒：只放了預覽（--preview-only）。到 /board/preview 確認，要上正式版就跑 --promote-only（會連共用的 page-runtime.js 一起換；在網頁按「採用」不會換它）。")
         return
     promote()
     refresh_runtime()

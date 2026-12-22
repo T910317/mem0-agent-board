@@ -12,6 +12,7 @@ import contextlib
 import concurrent.futures
 import time
 import datetime as dt
+import fcntl
 import functools
 import hashlib
 import inspect
@@ -3744,16 +3745,17 @@ TICKET_NOTE_MAX = 900  # 通知信本文上限（_send 收 1000 字）；完整�
 
 
 def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
-    if len(body) > TICKET_NOTE_MAX:
+    if len(body) > TICKET_NOTE_MAX:  # 全文存在單子上（note、reasons、items），信只是通知
         body = body[:TICKET_NOTE_MAX - 40].rstrip() + f"…\n（完整內容用 review_list(ticket_id=\"{tid}\") 看）"
-    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session)
+    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session,
+                default_due=True)
     return next((r.get("id") for r in _items(res) if r.get("id")), "")
 
 
 def _tk_parse_items(text: str) -> list:
     out = []
     for ln in (text or "").splitlines():
-        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}[.、)）])\s*", "", ln).strip()
+        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}(?:[、)）]|\.(?!\d)))\s*", "", ln).strip()
         if t:
             out.append(_clean(t, "items", 200))
     if len(out) > TICKET_ITEMS_MAX:
@@ -3812,16 +3814,21 @@ def _review_open(me: str, reviewers: str, title: str, target: str, project: str,
         md = {"type": "ticket", "title": ttl, "author": author, "reviewers": ",".join(revs),
               "target": _clean(target, "target", 200) if (target or "").strip() else "", "project": _proj(project) if (project or "").strip() else "general",
               "state": "open", "round": "1", "opened_at": _tk_now(), "round_at": _tk_now(),
-              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk}
+              "verdicts": "{}", "reasons": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk,
+              "note": _clean(body, "body", TICKET_PACKET_MAX) if (body or "").strip() else ""}
         row = _st_add(OPS_UID, me, f"[審查單] {author}→{md['reviewers']}｜{ttl}｜待審（第 1 輪）", md)
         tid = row.get("id") or next((r.get("id") for r in _items(row.get("raw") or {}) if r.get("id")), "")
         m = _find_ticket(tid)
         md = dict(m.get("metadata") or {})
-        msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
-                         "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
-                                               f"標的：{md['target']}" if md["target"] else "", body or "",
-                                               f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)") if x),
-                         md, tid)
+        try:
+            msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
+                             "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
+                                                   f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)",
+                                                   f"標的：{md['target']}" if md["target"] else "", body or "") if x),
+                             md, tid)
+        except Exception:
+            _st_delete(m["id"])  # 信寄不出去（例如審查者名字打錯）就不留單，不然白板上掛著沒人會審的單
+            raise
         md["last_msg"] = msg
         _tk_write(m, md, {"by": author, "do": "open", "mode": mode})
         return _tk_view(_find_ticket(tid))
@@ -3848,6 +3855,8 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             raise ValueError("只有這張單指定的審查者能判定")
         # 同身分好幾串都被指定時，用 session 對到自己那一格；沒對到就取還沒判的那一格（沒指定串名的優先）
         exact = f"{_canon(me)}:{fs}" if fs else ""
+        if _tk_base(me) == _tk_base(md.get("author")) and exact not in mine:
+            raise ValueError("送審者跟你是同一個身分：要由單子指定的那一串判定，請帶自己的 session")
         who = (exact if exact in mine else None) or next(
             (r for r in sorted(mine, key=lambda r: bool(_sub(r)[1])) if r not in verdicts
              and not (_sub(r)[1] and fs and _sub(r)[1] != fs)), None)
@@ -3861,6 +3870,11 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
         bad = sorted(n for n in nums if not 1 <= n <= len(todo))
         if bad:
             raise ValueError(f"checked 的項次 {bad} 不在待改清單裡（共 {len(todo)} 項）")
+        cur = int(md.get("round") or 1)
+        # 這一輪別的審查者剛開的項目，作者還沒改：不能由你勾掉，也不擋你判通過
+        fresh = {i for i, it in enumerate(todo, 1) if not it.get("done") and it.get("by") != who and int(it.get("round") or 0) >= cur}
+        if nums & fresh:
+            raise ValueError(f"第 {sorted(nums & fresh)} 項是這一輪別的審查者剛列的，作者還沒改，不能勾掉")
         for i, it in enumerate(todo, 1):
             if i in nums:
                 it.update(done=True, by=who, round=int(md.get("round") or 1))
@@ -3869,12 +3883,13 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             raise ValueError("退回要列出待改清單（items，一行一項），作者才知道改什麼")
         if v == "pass" and new:
             raise ValueError("通過就不要再加待改項；要附條件請用 conditional")
-        if v == "pass" and any(not it.get("done") for it in todo):
-            left = [i for i, it in enumerate(todo, 1) if not it.get("done")]
+        left = [i for i, it in enumerate(todo, 1) if not it.get("done") and i not in fresh]
+        if v == "pass" and left:
             raise ValueError(f"待改清單還有第 {left} 項沒勾，不能判通過；複驗通過的項次放 checked，或改判 conditional／changes")
         for t in new:
             todo.append({"n": len(todo) + 1, "text": t, "done": False, "by": who, "round": int(md.get("round") or 1)})
         verdicts[who] = v
+        reasons = {**_tk_json(md, "reasons", {}), who: why}
         revs = _tos(md.get("reviewers"))
         if "changes" in verdicts.values():
             state = "changes"
@@ -3882,10 +3897,11 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             state = "conditional" if "conditional" in verdicts.values() else "pass"
         else:
             state = md.get("state")
-        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
+        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), reasons=json.dumps(reasons, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
         tid = m["id"]
         if state not in TICKET_WAITING:
-            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）", f"理由：{why}"]
+            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）"]
+            lines += [f"理由：{why}"] if len(reasons) == 1 else [f"{r}（{TICKET_STATES[verdicts[r]]}）：{t}" for r, t in reasons.items()]
             left = [f"{it['n']}. {it['text']}" for it in todo if not it.get("done")]
             if left:
                 lines.append("待改：\n" + "\n".join(left))
@@ -3915,15 +3931,15 @@ def _review_fixed(me: str, ticket_id: str, note: str, session: str, packet: str 
         pk = _tk_packet(packet, mode, "複驗要給修改後的完整內容，不能只寫「改好了」")
         if pk or mode == "goldfish":
             md["packet"] = pk
-        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
+        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}", reasons="{}",
+                  note=_clean(note, "note", 1000) if (note or "").strip() else "")
         tid = m["id"]
         left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
         prev = md.get("last_msg")
         md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
                                     "\n".join(x for x in (GOLDFISH_RULE + "（這一輪也要重開，不沿用上一輪的對話）" if mode == "goldfish" else "",
-                                                          _clean(note, "note", 1000) if (note or "").strip() else "",
-                                                          ("待勾：\n" + "\n".join(left)) if left else "",
-                                                          f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
+                                                          "勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")",
+                                                          md["note"], ("待勾：\n" + "\n".join(left)) if left else "") if x),
                                     md, tid)
         _tk_close_msg(prev, "作者已改好，進入複驗")
         _tk_write(m, md, {"by": by, "do": "fixed", "note": (note or "")[:200]})
@@ -4010,11 +4026,12 @@ def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
 def review_list(project: str = "", state: str = "", mine: bool = False, ticket_id: str = "") -> list:
     """列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
     可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
-    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。"""
+    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、送審說明（note）、判定理由（reasons）都不要給它。"""
     items = _list_all()
     if (ticket_id or "").strip():
         m = _find_ticket(ticket_id, items)
-        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {})}]
+        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {}),
+                 "note": (m.get("metadata") or {}).get("note") or "", "reasons": _tk_json(m.get("metadata") or {}, "reasons", {})}]
     me = current_agent.get()
     want = (state or "").strip().lower()
     out = []
@@ -4247,7 +4264,7 @@ def persona_get(name: str, kind: str = "soul") -> dict:
             parts = max(full, key=lambda g: max(str(x.get("created_at") or "") for x in g))
     parts.sort(key=lambda m: int((m.get("metadata") or {}).get("part") or 0))
     md = parts[0].get("metadata") or {}
-    return {"persona": n, "kind": k, "source": md.get("source"), "text": "\n\n".join(m.get("memory") or "" for m in parts)}
+    return {"persona": n, "kind": k, "source": md.get("source"), "text": _persona_join(parts)}
 
 
 def _persona_name(name: str) -> str:
@@ -4292,24 +4309,33 @@ SECRET_PATTERNS = [
 ]
 
 
+def _persona_join(rows: list) -> str:
+    """把一份人格的各段接回全文：段落之間空一行；同一段被硬切開的（glue）直接相接。"""
+    out = ""
+    for m in rows:
+        out += ("" if not out or (m.get("metadata") or {}).get("glue") else "\n\n") + (m.get("memory") or "")
+    return out
+
+
 def _persona_chunks(text: str) -> list:
-    """依空行分段後合併到約 PERSONA_CHUNK 字；過長的段落硬切。結果用 \\n\\n 接回即為標準形。"""
+    """依空行分段後合併到約 PERSONA_CHUNK 字；過長的段落硬切。回 [(文字, 是不是接續上一塊)]。"""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     pieces = []
     for p in paras:
+        glue = False
         while len(p) > PERSONA_CHUNK:
-            pieces.append(p[:PERSONA_CHUNK])
-            p = p[PERSONA_CHUNK:]
-        pieces.append(p)
-    out, cur = [], ""
-    for p in pieces:
-        if cur and len(cur) + 2 + len(p) > PERSONA_CHUNK:
-            out.append(cur)
-            cur = p
+            at = PERSONA_CHUNK
+            while at > 1 and (p[at - 1].isspace() or p[at].isspace()):  # 不切在空白旁邊：存的時候頭尾空白會被去掉
+                at -= 1
+            pieces.append((p[:at], glue))
+            p, glue = p[at:], True
+        pieces.append((p, glue))
+    out = []
+    for p, glue in pieces:
+        if out and not glue and len(out[-1][0]) + 2 + len(p) <= PERSONA_CHUNK:
+            out[-1] = (f"{out[-1][0]}\n\n{p}", out[-1][1])
         else:
-            cur = f"{cur}\n\n{p}" if cur else p
-    if cur:
-        out.append(cur)
+            out.append((p, glue))
     return out
 
 
@@ -4335,7 +4361,7 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
     if hits:
         raise ValueError(f"內容疑似含機密（{'、'.join(hits)}），已拒絕寫入；請移除後再送，不要把機密放進記憶")
     chunks = _persona_chunks(t)
-    canon = "\n\n".join(chunks)
+    canon = _persona_join([{"memory": ch, "metadata": {"glue": glue}} for ch, glue in chunks])
     sha = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     src = (source or "").strip()[:200]
     secret_rules.check(src, "source")
@@ -4343,24 +4369,26 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
         def listing():
             return _list_uid(PERSONA_UID)
         old = _persona_parts(listing(), n, k)
-        if old and "\n\n".join(m.get("memory") or "" for m in old) == canon:
+        had = {m["id"] for m in old}  # 撤回時只動這次寫的：舊的可能剛好是同一份內容
+        if old and _persona_join(old) == canon:
             return {"persona": n, "kind": k, "changed": False, "parts": len(old), "sha256": sha}
         src_final = src or ((old[0].get("metadata") or {}).get("source") or "") if old else src
         try:
-            for i, ch in enumerate(chunks, 1):
+            for i, (ch, glue) in enumerate(chunks, 1):
                 _st_add(PERSONA_UID, f"hermes-{n}", ch,
                           {"type": "persona", "persona": n, "kind": k, "part": i, "parts": len(chunks),
-                           "source": src_final, "sha256": sha, "written_by": me})
+                           "source": src_final, "sha256": sha, "written_by": me, **({"glue": True} if glue else {})})
         except Exception:
             # 2026-11-21 審查第 6 條：分段寫到一半失敗，把這次已寫的段撤掉（舊的保留），不讓新舊混在庫裡
             with contextlib.suppress(Exception):
                 for m in _persona_parts(listing(), n, k):
-                    if (m.get("metadata") or {}).get("sha256") == sha:
+                    if (m.get("metadata") or {}).get("sha256") == sha and m["id"] not in had:
                         _st_delete(m["id"])
             raise
         now = listing()
-        fresh = [m for m in _persona_parts(now, n, k) if (m.get("metadata") or {}).get("sha256") == sha]
-        if "\n\n".join(m.get("memory") or "" for m in fresh) != canon or len(fresh) != len(chunks):
+        fresh = [m for m in _persona_parts(now, n, k)
+                 if (m.get("metadata") or {}).get("sha256") == sha and m["id"] not in had]
+        if _persona_join(fresh) != canon or len(fresh) != len(chunks):
             for m in fresh:  # 讀回不一致：撤掉剛寫的，保留舊的（撤不掉也照樣報下面那個錯）
                 with contextlib.suppress(Exception):
                     _st_delete(m["id"])
@@ -6195,7 +6223,30 @@ def _whiteboard(items: list) -> tuple:
 
 
 UI_DIR = os.environ.get("UI_DIR", "/ui")
-_ui_lock = threading.RLock()
+class _UiLock:
+    """網頁發布鎖：本程序的執行緒鎖，加上跟 tools/publish_preview.py 共用的檔案鎖（ui/stable/.lock）。
+    少了檔案鎖，發布工具換到一半時有人開公告欄，會被當成「上次換壞了」把舊版蓋回去。"""
+    def __init__(self):
+        self._lock, self._depth, self._fd = threading.RLock(), 0, None
+
+    def __enter__(self):
+        self._lock.acquire()
+        self._depth += 1
+        if self._depth == 1:
+            with contextlib.suppress(OSError):  # 還沒有正式版資料夾、或唯讀：沒有東西要搶
+                self._fd = os.open(os.path.join(UI_DIR, "stable", ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self._depth -= 1
+        if self._depth == 0 and self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        self._lock.release()
+
+
+_ui_lock = _UiLock()
 _UI_FILES = ("board.html", "memory.html", "versions.html", "monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 跟公告欄一起採用／回滾
 _UI_OPTIONAL = ("monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 舊備份沒有這兩頁，照樣可以讀、可以回滾（回滾回去就沒有那一頁）
 _last_rollback = {}
@@ -9441,6 +9492,11 @@ def usage_report(report: dict) -> dict:
                 for w in pv.get("windows") or []:
                     if isinstance(w, dict) and w.get("label") is not None:
                         _guard(額度報告視窗名稱=str(w["label"]))
+                hook = pv.get("hook")
+                _guard(**{f"額度報告 hook {k}": hook.get(k) for k in ("name", "error")} if isinstance(hook, dict) else {"額度報告 hook": hook})
+        for mt in report.get("model_totals") or [] if isinstance(report.get("model_totals"), list) else []:
+            if isinstance(mt, dict):
+                _guard(額度報告模型=mt.get("model") or mt.get("name"))
     return _usage.put(report, current_agent.get() or "")
 
 
@@ -9516,6 +9572,9 @@ def usage_receipt_report(receipt: dict) -> dict:
     同一天同一台重送就覆蓋。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    for e in receipt.get("entries") or [] if isinstance(receipt, dict) else []:
+        if isinstance(e, dict):
+            _guard(對帳單用戶端=e.get("client"), 對帳單模型=e.get("model"))
     return _usage.receipt_put(receipt, current_agent.get() or "")
 
 

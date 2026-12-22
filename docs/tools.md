@@ -576,7 +576,7 @@ items＝新增的待改項（一行一項；退回時必填，有條件通過時
 
 列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
 可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
-金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。
+金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、送審說明（note）、判定理由（reasons）都不要給它。
 
 ### `refs`
 
