@@ -171,7 +171,8 @@ for who in ["claude", "codex-max"]:
     # 之後多的欄位：version；recall_log（撤回紀錄，沒撤回過是空字串）
     strip = lambda rows: [{k: v for k, v in r.items() if k != "version" and not (k == "recall_log" and v == "")} for r in rows]
     check(f"memory_list unchanged except version ({who})", strip(rows_of(new)) == strip(rows_of(old)))
-    check(f"claim_check unchanged except version ({who})", strip(new.claim_check()) == strip(old.claim_check()))
+    # 不帶條件的 claim_check 從 2026-12-22 起不列 7 天前的舊牌子（只說有幾張），改比帶專案的查法
+    check(f"claim_check unchanged except version ({who})", strip(new.claim_check(project="mem0")) == strip(old.claim_check(project="mem0")))
     ps_new, ps_old = new.project_status("mem0"), old.project_status("mem0")
     ps_new["status"] = {k: v for k, v in ps_new["status"].items() if k != "version"}
     ps_old["status"] = {k: v for k, v in ps_old["status"].items() if k != "version"}

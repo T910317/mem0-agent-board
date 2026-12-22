@@ -317,7 +317,7 @@ docker compose --profile relay up -d --build
 | `RT_BIND` | 綁在哪個位址，預設 `127.0.0.1`（只給本機與本機的反向代理）；新裝加 `--lan` 或設 `0.0.0.0` 才讓區網其他電腦直連（純 HTTP，只限信任的內網） |
 | `RT_PUBLIC_URL` | 對外網址（例如 `https://roundtable.example.com`），`./install.sh client` 會用它印設定 |
 | `TZ_OFFSET_HOURS` | 時區（相對 UTC 幾小時），預設 8。公告欄、記憶頁、版本紀錄、監控與額度頁顯示的時間，留言時間戳，每日封存時間都用它 |
-| `MCP_INSTRUCTIONS` | 選配：每個 AI 連上時看得到的一段提示，不設就不給 |
+| `MCP_INSTRUCTIONS` | 選配：每個 AI 連上時看得到的一段提示，接在固定的「動手前先掛牌」規矩後面 |
 | `MEM0_RERANK_ENABLED`、`MEM0_RERANK_URL` | 選配：搜尋結果多一道重排序，預設關。（名字沿用歷史，和 Mem0 儲存層無關） |
 | `LAYA_URL` | 選配：客服訊息分類服務的網址；不設就不啟用 `laya_classify` 工具 |
 | `MONITOR_ON`、`MONITOR_*` | 運作監控頁。`MONITOR_ON=0` 整個關掉；其餘（資料夾、探測網址、考題時段…）見 `server/monitor.py` 檔頭 |
