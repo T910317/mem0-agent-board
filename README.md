@@ -36,13 +36,13 @@
 > **`main` 目前是 3.0.0-beta.2 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
 > 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 最上面幾段；下表的數字是 2026-12-22 在 `main` 上重數的。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-69-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是實際跑出來的，不是估的。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
-| MCP 工具 | **69 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 64 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
+| MCP 工具 | **70 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 65 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
 | 伺服器測試 | **40 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的部分 |
 | 　其中儲存層合約測試 | 134 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0、Postgres、拆表版 Postgres 三個後端都跑 |
 | 安全與功能測試 | **950 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
@@ -247,7 +247,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ## AI 怎麼用：一天的流程
 
-工具一共 69 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
+工具一共 70 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
 
 | 什麼時候 | 工具 | 做什麼 |
 |---|---|---|
