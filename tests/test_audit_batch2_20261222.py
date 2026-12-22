@@ -207,7 +207,7 @@ def test_default_chain_skips_the_sender(mem, monkeypatch):
 
 
 def test_ball_list_understands_groups(mem):
-    i = send("claude", "codex", needs_action=True)
+    i = send("claude", "codex", needs_action=True, due_hours=24)  # 自己寫期限的才要回信；系統給的簽收就算接住
     as_("codex-a")
     server.message_ack(i)
     b = server.ball_list(holder="codex-b")["balls"]
