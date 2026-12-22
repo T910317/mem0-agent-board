@@ -546,6 +546,8 @@ def test_add_and_drop_account(box, tmp_path):
     assert f.read_text().splitlines() == ["# roundtable-ssh-ca account", "hermes@vm213"]
     assert cfg(box) == before                                           # sshd 設定一個字都沒動
     assert "account_as=hermes principals=hermes@vm213" in run(box, "check").stdout
+    r = run(box, "add-account", "--name", "vm214", "--account", "kei")
+    assert r.returncode != 0 and "不一樣" in r.stderr and not (box / "etc/ssh/principals/kei").exists()   # 名字跟 install 不同：不寫
     assert run(box, "drop-account", "--account", "hermes").returncode == 0 and not f.exists()
     assert run(box, "drop-account", "--account", "hermes").returncode == 0   # 重複收回不出錯
 
@@ -568,3 +570,18 @@ def test_add_account_never_overwrites_foreign_file_and_rollback_cleans(box, tmp_
     assert run(box, "add-account", "--name", "vm213", "--account", "hermes").returncode == 0
     assert run(box, "rollback").returncode == 0
     assert not (d / "hermes").exists() and (d / "alice").exists()        # 自己放的收掉，別人的留著
+
+
+def test_reinstall_with_new_name_renames_account_principals(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    assert run(box, "install", "--name", "vm213", "--ca", str(ca)).returncode == 0
+    assert run(box, "add-account", "--name", "vm213", "--account", "hermes").returncode == 0
+    assert run(box, "install", "--name", "vm999", "--ca", str(ca)).returncode == 0
+    assert (box / "etc/ssh/principals/hermes").read_text().splitlines()[1] == "hermes@vm999"   # 舊名字的通行證不再有效
+
+
+def test_add_account_refuses_symlink(box, tmp_path):
+    assert run(box, "install", "--name", "vm213", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    target = tmp_path / "elsewhere"
+    (box / "etc/ssh/principals/hermes").symlink_to(target)               # 指到別處的連結（目標不存在）
+    assert run(box, "add-account", "--name", "vm213", "--account", "hermes").returncode != 0 and not target.exists()

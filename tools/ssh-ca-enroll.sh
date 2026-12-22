@@ -244,7 +244,7 @@ cmd_check() {
   done
   for f in "$PRINC_DIR"/*; do
     [[ -f $f ]] || continue
-    if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "account_as=$(basename "$f") principals=$(grep -v '^#' "$f" | paste -sd, -)"; fi
+    if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "account_as=$(basename "$f") principals=$(grep -v '^#' "$f" | paste -sd, -)（它自己的長期鑰匙數看下面 longlived_keys）"; fi
   done
   fake && return 0
   # 還剩幾把長期鑰匙：只數行數，不印內容。這個數字降到 0（或只剩緊急那把）才算真的改成中心發放。
@@ -475,6 +475,12 @@ EOF
   if ! fake; then
     if [[ -d /run/systemd/system ]]; then say "！登出後清程序（KillUserProcesses）要下次開機才生效；在那之前靠每 5 分鐘的清場"; fi
   fi
+  # 重跑 install 換了 --name：add-account 放的主體檔跟著改名，不留舊名字
+  local af
+  for af in "$PRINC_DIR"/*; do
+    [[ -f $af && ! -L $af ]] || continue
+    if head -1 "$af" | grep -qxF -- "$ACCT_MARK"; then printf '%s\n%s\n' "$ACCT_MARK" "$(basename "$af")@$name" > "$af"; fi
+  done
   UNDO=""   # 到這裡都成功了，不用放回去
   say "✓ 這台現在認的章：$(ca_fingerprints | paste -sd, -)"
   say "✓ 接入完成。接下來請使用者在圓桌主機的 acl.json 加上這台："
@@ -518,12 +524,17 @@ cmd_add_account() {
     id "$acct" >/dev/null 2>&1 || die "這台沒有 $acct 這個帳號（這支不會幫忙建）"
     [[ $(id -u "$acct") -ne 0 ]] || die "帳號 $acct 的 UID 是 0，等於 root，不開放"
   fi
+  # --name 要跟 install 時用的一樣：寫錯的話，別台的「同名帳號」通行證就進得了這台
+  grep -qxF -- "$name-ro" "$PRINC_DIR/${USER_OF[ro]}" 2>/dev/null || grep -qxF -- "$name-rw" "$PRINC_DIR/${USER_OF[rw]}" 2>/dev/null \
+    || die "--name $name 跟這台 install 時用的名字不一樣（看 check 的 principals_ro／principals_rw），不寫"
   local f=$PRINC_DIR/$acct
+  [[ ! -L $f ]] || die "$PRINC_DIR_REAL/$acct 是一個連結，這支不碰"
   if [[ -e $f ]] && ! head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then die "$PRINC_DIR_REAL/$acct 已經有別人放的檔案，這支不去蓋它"; fi
   mkdir -p "$PRINC_DIR"
   printf '%s\n%s\n' "$ACCT_MARK" "$acct@$name" > "$f"
   chmod 644 "$f"
   say "✓ $acct 現在可以用圓桌的證登入這台（主體 $acct@$name）。sshd 每次登入都重讀，不用重新載入。"
+  say "  ！這張證拿到的是 $acct 原本的權限：持證的人可以自己往 $acct 的 authorized_keys 加鑰匙，那就不受過期和收回管了。只給信得過的身分。"
   say "  權限表 grants 要給：\"$name\": [\"as-$acct\"]。$acct 原本的鑰匙和密碼沒動；要收回：drop-account --account $acct"
 }
 
