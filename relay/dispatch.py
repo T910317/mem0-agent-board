@@ -70,6 +70,7 @@ DEFAULT_QUOTA = (r"usage limit|hit your (?:usage )?limit|quota exceeded|exceeded
 DEFAULT_RATE = r"rate[ _-]?limit(?:ed)?|too many requests|overloaded|\b529\b"  # 先比這個：「Rate limit reached」是限流
 RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")  # Claude Code：「Claude AI usage limit reached|<重置時間>」
 HISTORY_KEEP = 50
+OUT_MAX = 64 * 1024  # 一家的輸出最多讀回最後幾位元組
 TAIL = 1500  # 交給下一家的「前一家做到哪」最多幾字
 # 交給 AI 的環境變數不帶這些（叫醒員自己的權杖）
 DROP_ENV_PREFIX = ("RELAY_TOKEN", "RT_TOKEN", "GOLDFISH_TOKENS", "MCP_TOKEN_")
@@ -300,26 +301,36 @@ class Dispatcher:
         use_stdin = not any("{prompt}" in a for a in argv)
         argv = [a.replace("{prompt}", prompt) for a in argv]
         self.cfg.workdir.mkdir(parents=True, exist_ok=True)
-        try:
-            proc = subprocess.Popen(argv, cwd=str(self.cfg.workdir), env=child_env(),
-                                    stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                    errors="replace", start_new_session=True)
-        except OSError as e:
-            return 127, f"（{engine} 起不來：{e}）"
-        try:
-            out, _ = proc.communicate(input=prompt if use_stdin else None, timeout=self.cfg.timeout)
-        except subprocess.TimeoutExpired:
-            try:  # 整個程序群組一起殺（Windows 沒有 killpg，只能殺外層）
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (OSError, AttributeError):
-                proc.kill()
+        # 輸入輸出走暫存檔、只等主程式結束：用管線的話，AI 留在背景的子程式握著輸出不放，
+        # 主程式早就做完了也會等到逾時，然後整件重做一次
+        with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout:
+            if use_stdin:
+                fin.write(prompt.encode("utf-8", errors="replace"))
+                fin.seek(0)
             try:
-                out, _ = proc.communicate(timeout=30)
+                proc = subprocess.Popen(argv, cwd=str(self.cfg.workdir), env=child_env(),
+                                        stdin=fin if use_stdin else subprocess.DEVNULL,
+                                        stdout=fout, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                return 127, f"（{engine} 起不來：{e}）"
+            code = None
+            try:
+                code = proc.wait(timeout=self.cfg.timeout)
             except subprocess.TimeoutExpired:
-                out = ""
-            return 124, (out or "") + f"\n（超過 {self.cfg.timeout:g} 秒，已停掉）"
-        return proc.returncode, out or ""
+                try:  # 整個程序群組一起殺（Windows 沒有 killpg，只能殺外層）
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (OSError, AttributeError):
+                    proc.kill()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+            # 只讀最後一段：判斷與交接都只看尾巴
+            fout.seek(max(0, os.fstat(fout.fileno()).st_size - OUT_MAX))
+            out = fout.read(OUT_MAX).decode("utf-8", errors="replace")
+        if code is None:
+            return 124, out + f"\n（超過 {self.cfg.timeout:g} 秒，已停掉）"
+        return code, out
 
     def classify(self, code: int, out: str) -> str:
         """ok／quota（額度用完，冷卻久）／rate（暫時限流，冷卻幾分鐘）／fail（其他失敗，不冷卻）；都會換下一家。
@@ -356,7 +367,15 @@ class Dispatcher:
         rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), "id": str(it.get("id", ""))[:8],
                "label": it.get("label", ""), "subject": str(it.get("subject", ""))[:60], "tries": [], "result": "沒人接"}
         tries = st.setdefault("tries", {})
-        mid = str(it.get("id", ""))
+        mid = f'{it.get("label", "")}:{it.get("id", "")}'  # 同一封信可能寄給好幾串，各算各的
+        # 指定給某一條線的信，另起一個 AI 去做就是做錯人。不做、回報送達：信還在收件匣，轉送站叫滿後會通知寄件人「球掉了」
+        refuse = str(it.get("bounce") or "") or (
+            f"指定給 {it['session']} 那條線，叫醒員只會起新的" if it.get("is_codex") and it.get("session") else "")
+        if refuse:
+            rec["result"] = f"不起 AI：{refuse[:120]}"
+            rec["ok"] = True
+            log(f"{it.get('label')}：信 {rec['id']} {rec['result']}")
+            return rec
         if tries.get(mid, 0) >= self.cfg.max_tries:
             rec["result"] = f"做了 {self.cfg.max_tries} 輪都沒做完，不再起 AI，交給轉送站放棄並通知寄件人"
             rec["ok"] = True  # 回報送達：信還在收件匣，轉送站之後會歸到「暫時還沒解決」並寄「球掉了」
@@ -408,6 +427,11 @@ class Dispatcher:
         if not ready_engines(self.cfg, st, now):
             log("每一家都在冷卻（額度用完），這次不領信；信留在轉送站")
             return 0
+        try:  # 先試寫：狀態存不住就記不得做過幾輪，會一直重做、一直花錢
+            save_state(self.cfg.state, st)
+        except OSError as e:
+            log(f"狀態檔寫不進去（{self.cfg.state}：{e}），這次不領信")
+            return 0
         res = self.http("GET", self.wait_url(), timeout=30)
         mine = (res.get("items") or [])[:self.cfg.max_items]
         if not mine:
@@ -428,14 +452,17 @@ class Dispatcher:
                 rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "id": str(it.get("id", ""))[:8], "label": it.get("label", ""),
                        "subject": str(it.get("subject", ""))[:60], "tries": [], "result": f"出錯：{type(e).__name__}"}
             st.setdefault("history", []).append(rec)
-            save_state(self.cfg.state, st)
-            try:
+            try:  # 先回報再存檔：存檔失敗也不能讓做完的信再做一次
                 if rec.get("ok"):
                     self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": [it["key"]]})
                 else:
                     self.extend([it["key"]], self.cfg.retry)
             except (urllib.error.URLError, OSError, ValueError) as e:  # 回報不了：租約到期轉送站自己會再交
                 log(f"回報轉送站失敗：{e}")
+            try:
+                save_state(self.cfg.state, st)
+            except OSError as e:
+                log(f"狀態檔寫不進去：{e}")
         return len(mine)
 
     def extend(self, keys: list, seconds: float) -> bool:
@@ -474,6 +501,7 @@ def main(argv: list[str]) -> int:
         for p in probs:
             log("設定不完整：" + p)
         return 2
+    G.protect_process()  # 起的 AI 跟叫醒員同一個帳號，別讓它從 /proc 讀到轉送站權杖
     d = Dispatcher(cfg)
     if "--loop" in argv:
         i = argv.index("--loop")

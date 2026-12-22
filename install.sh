@@ -19,7 +19,8 @@ export RT_COMMIT="${RT_COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || ec
 say() { printf '%s\n' "$*"; }
 die() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 rnd() { openssl rand -hex "$1" 2>/dev/null || head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
-envget() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- || true; }   # 沒這個鍵就印空字串；不加 || true 的話 pipefail 會讓 p=$(envget …) 這種賦值把整個腳本停掉（1.0.0 的 .env 沒有 COMPOSE_PROFILES，upgrade 就在這裡默默結束）
+probe_host() { local b; b=$(envget "${1:-RT_BIND}"); case "${b:-127.0.0.1}" in 0.0.0.0|::|'[::]') printf 127.0.0.1 ;; *) printf '%s' "${b:-127.0.0.1}" ;; esac; }  # 自我檢查連哪個位址：只綁某個 IP 時 127.0.0.1 連不到
+envget() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | sed "s/^'\(.*\)'\$/\1/" || true; }   # 沒這個鍵就印空字串；不加 || true 的話 pipefail 會讓 p=$(envget …) 這種賦值把整個腳本停掉（1.0.0 的 .env 沒有 COMPOSE_PROFILES，upgrade 就在這裡默默結束）
 envset() { sed -i "/^$1=/d" .env; [ -z "$(tail -c1 .env)" ] || echo >> .env; printf '%s=%s\n' "$1" "$2" >> .env; }        # 改一個值（沒有就加在最後）
 envdefault() { grep -qE "^$1=.+" .env || envset "$1" "$2"; }                    # 沒設（或是空的）才補預設值
 valid_name() { [[ "$1" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] && [ "${#1}" -le 40 ] && [[ ! "$1" =~ ^(user|all)$ ]]; }
@@ -48,7 +49,7 @@ mcp_call() {  # mcp_call 權杖 工具名 JSON參數 → 印出回應
   curl -s -m 60 -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" -H "X-RT-Digest: 0" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" \
-    "http://127.0.0.1:$(port)/mcp"
+    "http://$(probe_host):$(port)/mcp"
 }
 
 write_env() {
@@ -122,14 +123,15 @@ prepare_dirs() {
   fi
   [ -f data/skills/manifest.json ] || printf '{\n "generated": "",\n "skills": []\n}\n' > data/skills/manifest.json
   cp client/roundtable_skills_sync.py data/skills/tools/roundtable_skills_sync.py
-  chmod 700 data/board-auth
+  # 容器用 root 寫過之後這個資料夾就是 root 的，一般帳號改不動；已經是 700 就不用改，不要讓重跑安裝停在這裡
+  [ "$(stat -c %a data/board-auth 2>/dev/null)" = 700 ] || chmod 700 data/board-auth || say "注意：data/board-auth 的權限改不動，請用 sudo chmod 700 data/board-auth"
 }
 
 wait_ready() {
   say "等各服務就緒（第一次要下載 embedding 模型約 640MB、建置映像，可能要 5～15 分鐘）…"
   local i
   for i in $(seq 1 180); do
-    if curl -fsS -m 3 "http://127.0.0.1:$(port)/health" >/dev/null 2>&1; then say "圓桌已啟動。"; return 0; fi
+    if curl -fsS -m 3 "http://$(probe_host):$(port)/health" >/dev/null 2>&1; then say "圓桌已啟動。"; return 0; fi
     if [ $((i % 6)) -eq 0 ]; then
       say "  還在等（$((i * 10 / 60)) 分鐘）：$(docker compose ps --format '{{.Service}}={{.Status}}' 2>/dev/null | tr '\n' ' ')"
     fi
@@ -175,7 +177,7 @@ check() {
   tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
   kind=$(store_kind)
   docker compose ps --format '  {{.Service}}：{{.Status}}'
-  resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://127.0.0.1:$(port)/health" || true)
+  resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://$(probe_host):$(port)/health" || true)
   if [ -n "$resp" ]; then say "✓ /health 正常"; else say "✗ /health 連不上"; ok=0; fi
   rel=$(printf '%s' "$resp" | grep -o '"release": *"[^"]*"' | cut -d'"' -f4 || true)
   cmt=$(printf '%s' "$resp" | grep -o '"commit": *"[^"]*"' | cut -d'"' -f4 || true)
@@ -206,15 +208,17 @@ check() {
   resp=$(mcp_call "$tok" memory_search '{"query":"安裝自我檢查"}' || true)
   if ok_call "$resp"; then say "✓ 搜尋正常（儲存層與 embedding 都通）"; else say "✗ 搜尋失敗：${resp:0:300}"; ok=0; fi
   jar=$(mktemp)
-  code=$(printf "%s" "$(envget BOARD_PASSWORD)" | curl -s -m 10 -o /dev/null -w '%{http_code}' -c "$jar" --data-urlencode "u=$(envget BOARD_USER)"            --data-urlencode "p@-" "http://127.0.0.1:$(port)/board/login" || true)
-  if [ "$code" = 303 ] && curl -fsS -m 10 -b "$jar" -o "$jar.html" "http://127.0.0.1:$(port)/board" && grep -q 'name="board-version"' "$jar.html"; then
+  code=$(printf "%s" "$(envget BOARD_PASSWORD)" | curl -s -m 10 -o /dev/null -w '%{http_code}' -c "$jar" --data-urlencode "u=$(envget BOARD_USER)"            --data-urlencode "p@-" "http://$(probe_host):$(port)/board/login" || true)
+  if [ "$code" = 303 ] && curl -fsS -m 10 -b "$jar" -o "$jar.html" "http://$(probe_host):$(port)/board" && grep -q 'name="board-version"' "$jar.html"; then
     say "✓ 公告欄可以登入"
-  else say "✗ 公告欄登入失敗（HTTP $code）。網頁上改過密碼的話，這項會失敗是正常的。"; ok=0; fi
+  elif [ "$code" = 401 ] && docker compose exec -T roundtable test -f /board-auth/credential.json 2>/dev/null; then
+    say "－ 公告欄密碼在網頁上改過，.env 那組登不進去是正常的，略過這項"
+  else say "✗ 公告欄登入失敗（HTTP $code）。"; ok=0; fi
   rm -f "$jar" "$jar.html"
   model_check || ok=0
   if relay_enabled; then
     local rp; rp=$(envget RELAY_PORT); rp="${rp:-8891}"
-    if curl -fsS -m 5 "http://127.0.0.1:$rp/health" >/dev/null 2>&1; then say "✓ 轉送站 /health 正常"; else say "✗ 轉送站 /health 連不上（看 docker compose logs --tail 30 relay）"; ok=0; fi
+    if curl -fsS -m 5 "http://$(probe_host RELAY_BIND):$rp/health" >/dev/null 2>&1; then say "✓ 轉送站 /health 正常"; else say "✗ 轉送站 /health 連不上（看 docker compose logs --tail 30 relay）"; ok=0; fi
   fi
   [ "$ok" = 1 ] && say "自我檢查全部通過。" || die "自我檢查有項目失敗，見上面。"
 }
@@ -225,6 +229,12 @@ check() {
 # 設定（放 .env 或環境變數）：RT_UPDATE_REMOTE（預設 origin）、RT_UPDATE_BRANCH（預設 main）、
 #   RT_UPDATE_NAME（登記用的服務名，預設「圓桌@主機名」）、RT_UPDATE_MAJOR=1（允許大版號跳號，預設擋下等人處理）
 rel_of() { git show "$1:server/server.py" 2>/dev/null | grep -m1 -E '^RT_RELEASE = ' | cut -d'"' -f2 || true; }
+
+note_blocked() {  # note_blocked 提交 內文：同一個提交、同一個原因只記一次，不然排程每 10 分鐘洗一筆
+  [ "$(cat .update.blocked 2>/dev/null)" = "$1 $2" ] && return 0
+  note_version "$2"
+  printf '%s' "$1 $2" > .update.blocked
+}
 
 note_version() {  # note_version 內文：記到圓桌 versions（失敗只印一行，不擋更新）
   local tok body resp
@@ -238,7 +248,7 @@ update_gate() {  # 新版驗收：/health 帶權杖、提交編號對得上、�
   local want="$1" tok resp i
   tok=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
   for i in $(seq 1 60); do
-    resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://127.0.0.1:$(port)/health" 2>/dev/null || true)
+    resp=$(curl -fsS -m 5 -H "Authorization: Bearer $tok" "http://$(probe_host):$(port)/health" 2>/dev/null || true)
     printf '%s' "$resp" | grep -q "\"commit\": *\"$want" && break
     sleep 10
   done
@@ -263,11 +273,11 @@ update() {
   old=$(git rev-parse --short=12 HEAD); new=$(git rev-parse --short=12 FETCH_HEAD)
   [ "$old" = "$new" ] && return 0                         # 沒新東西：安靜結束，排程不洗版
   [ "$(cat .update.failed 2>/dev/null)" = "$new" ] && return 0   # 這個提交試過、驗收沒過也記過了：等遠端有更新的提交再試，不反覆重建
-  git merge-base --is-ancestor HEAD FETCH_HEAD || { note_version "版本更新被擋：$name 本機 $old 不在 $remote/$branch 的歷史裡（有人在本機改過或遠端改寫歷史），自動更新沒動，要人處理"; die "本機提交不在遠端歷史裡，不自動更新。"; }
-  [ -z "$(git status --porcelain --untracked-files=no)" ] || { note_version "版本更新被擋：$name 本機有改過的檔案（git status 不乾淨），$old→$new 沒套用，要人處理"; die "本機有改過的檔案，不自動更新。"; }
+  git merge-base --is-ancestor HEAD FETCH_HEAD || { note_blocked "$new" "版本更新被擋：$name 本機 $old 不在 $remote/$branch 的歷史裡（有人在本機改過或遠端改寫歷史），自動更新沒動，要人處理"; die "本機提交不在遠端歷史裡，不自動更新。"; }
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || { note_blocked "$new" "版本更新被擋：$name 本機有改過的檔案（git status 不乾淨），$old→$new 沒套用，要人處理"; die "本機有改過的檔案，不自動更新。"; }
   oldrel=$(rel_of HEAD); newrel=$(rel_of FETCH_HEAD)
   if [ "${oldrel%%.*}" != "${newrel%%.*}" ] && [ "${RT_UPDATE_MAJOR:-$(envget RT_UPDATE_MAJOR)}" != 1 ]; then
-    note_version "版本更新被擋：$name $oldrel→$newrel 是大版號跳號（可能要搬資料），自動更新不做；看 CHANGELOG 手動升級，或 .env 設 RT_UPDATE_MAJOR=1"
+    note_blocked "$new" "版本更新被擋：$name $oldrel→$newrel 是大版號跳號（可能要搬資料），自動更新不做；看 CHANGELOG 手動升級，或 .env 設 RT_UPDATE_MAJOR=1"
     die "大版號跳號（$oldrel→$newrel），不自動更新。"
   fi
   say "更新 $old → $new（$oldrel → $newrel）…"
@@ -324,7 +334,7 @@ add_agent() {
   local i
   for i in $(seq 1 30); do
     sleep 2
-    curl -fsS -m 3 "http://127.0.0.1:$(port)/health" >/dev/null 2>&1 && break
+    curl -fsS -m 3 "http://$(probe_host):$(port)/health" >/dev/null 2>&1 && break
   done
   say "已加入 $name。接上的方法：./install.sh client $name"
 }

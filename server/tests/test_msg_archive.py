@@ -467,7 +467,12 @@ legacy = msg(uid(502), closed_kind="recall", closed_by="user", closed_reason="�
 old = events(uid(502))[0]
 check("只有舊現況也可讀，重讀不改資料或編號", old == events(uid(502))[0] and old["source"] == "legacy"
       and old["at"] == "2025-01-02 03:04" and old["actor"] == "user" and "recall_log" not in legacy["metadata"])
-S.message_recall(uid(502), "確認恢復", undo=True)
+try:
+    S.message_recall(uid(502), "寄件人自己恢復", undo=True)
+    check("使用者撤回的，寄件的 AI 不能取消", False)
+except ValueError as e:
+    check("使用者撤回的，寄件的 AI 不能取消", "只有使用者能取消" in str(e))
+S._recall("user", uid(502), "確認恢復", undo=True)
 check("取消前保留舊事件", events(uid(502))[0] == old and events(uid(502))[1]["reason"] == "確認恢復")
 msg(uid(503), was_recalled="yes", closed_by="user", closed_reason="後來的結案")
 marker = events(uid(503))[0]
@@ -478,7 +483,7 @@ check("不從一般結案文案推斷取代", S.memory_get(uid(504))[0]["recall_
 msg(uid(507), closed_kind="recall", closed_by="user", recall_replies="未知", recall_log="舊格式")
 mixed = S.memory_get(f"{uid(507)},{uid(504)}")
 check("舊計數無法判讀仍能整批讀取", mixed[0]["closed"]["replies"] is None and mixed[1]["id"] == uid(504))
-S.message_recall(uid(507), "恢復", undo=True)
+S._recall("user", uid(507), "恢復", undo=True)
 check("既有文字照留，新事件另起一行", S.memory_get(uid(507))[0]["recall_log"].startswith("舊格式\n{"))
 
 # ── 13. 寫後讀回和封存重試的失敗情境 ──

@@ -224,7 +224,7 @@ REPORT_ALIASES = {
     "證據": "evidence", "evidence": "evidence", "阻礙": "blockers", "blockers": "blockers",
     "下一步": "next", "next": "next",
 }
-REPORT_LINE = re.compile(r"^[ \t]*(誰|who|任務|task|現況|status|做了什麼|done|產物／證據|產物/證據|證據|evidence|阻礙|blockers|下一步|next)[ \t]*[:：][ \t]*(.*?)[ \t]*$", re.I | re.ASCII)
+REPORT_LINE = re.compile(r"^[ \t]*(誰|who|任務|task|現況|status|做了什麼|done|產物／證據|產物/證據|證據|evidence|阻礙|blockers|下一步|next)[ \t]*[:：](.*)$", re.I | re.ASCII)  # 尾巴的空白由 strip 去掉：寫成「(.*?)[ \t]*$」碰到一長串空白會慢到卡住整站
 
 
 def _parse_report(body: str, sender: str, session: str) -> dict | None:
@@ -405,6 +405,7 @@ _list_fetch_lock = threading.Lock()  # single-flight：同時只有一個人真�
 
 def _list_invalidate() -> None:
     """寫入之後呼叫：作廢快取，並把版本號加一（正在撈的那次知道自己撈到的已經過期）。"""
+    _kw_snap.clear()
     with _list_meta_lock:
         _list_cache["gen"] += 1
         _list_cache["rows"] = None
@@ -435,6 +436,7 @@ def _list_patch_fallback() -> None:
 def _list_patch(memory_id, *, uid=None, removed: bool = False) -> None:
     """寫入成功後呼叫。uid 有給（新增）就知道在哪一層；沒給（修改、刪除）用快取裡有沒有這一筆和讀回的 user_id 判斷。
     這裡只是維護快取：自己出任何錯都退回整份作廢，不能讓已經寫成功的動作被報成失敗。"""
+    _kw_snap.clear()  # 關鍵字快照存的是內文：刪掉、改掉的不能再被搜出來
     try:
         _list_patch_do(memory_id, uid=uid, removed=removed)
     except Exception:  # noqa: BLE001
@@ -940,10 +942,10 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
                 raise ValueError("status 已被更新，或你沒帶 base_version；請先呼叫 project_status 取得最新 version。目前內容："
                                  + cur[:400])
             old_md = existing[0].get("metadata") or {}
-            md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
-                  "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
+            # 從舊的開始改：優先序、升級鏈、還原紀錄都留著。status_at 要明寫空字串才清得掉切開關時記的時間
+            md = {**old_md, "project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing",
+                  "updated_by": me, "status_at": ""}
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PRIORITY_KEYS + LEGACY_FLIP_KEYS + ("escalate_chain",) if k in old_md})  # 使用者在白板改的優先序、升級鏈不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -975,8 +977,9 @@ def _nudge_card(project: str, items: list) -> list:
     card = next((m for m in items if _match(m, type="status", project=project)), None)
     if card is None:
         return [f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。"]
-    if _age_hours(card) > STATUS_STALE_HOURS:
-        return [f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
+    age = _age_hours({"updated_at": _status_when(card)})  # 使用者改優先序不算更新
+    if age > STATUS_STALE_HOURS:
+        return [f"專案 {project} 的進度卡 {int(age)} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
     return []
 
 
@@ -1132,7 +1135,7 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
             else:
                 stale.append(_fmt(m))
         if mine:
-            _st_update(mine["id"], text, md)
+            _st_update(mine["id"], text, {**(mine.get("metadata") or {}), **md})  # 續期沒帶 session：沿用原本的串名
             return {"by": me, "renewed": mine["id"], "previous": mine.get("memory"), **_claim_over_note(over),
                     "warning": "你的身分原本就有這個 claim，已續期並換成新說明。若 previous 不是你這個對話寫的，"
                                "代表你的另一個對話可能正在做，請先問使用者。"}
@@ -1512,6 +1515,8 @@ def _close(actor: str, message_id: str, reason: str, undo: bool = False, *, repl
             raise ValueError("只有寄件人（同身分的任何一串）或使用者能結案；收件人處理完請用 message_ack")
         if _recalled(m):  # 結案或取消結案都會蓋掉撤回紀錄
             raise ValueError("這則已撤回；要恢復請用 message_recall(undo=true)（公告欄按「取消撤回」）")
+        if actor != "user" and md.get("closed_by") == "user":
+            raise ValueError("使用者已經把這則結案了，只有使用者能取消或改寫")
         if undo:
             md.update(closed_by="", closed_at="", closed_reason="")
         else:
@@ -1545,14 +1550,29 @@ def _recall(actor: str, message_id: str, reason: str, undo: bool = False) -> dic
         if undo:
             if not _recalled(m):
                 raise ValueError("這則沒有撤回")
+            if actor != "user" and md.get("closed_by") == "user":
+                raise ValueError("這則是使用者撤回的，只有使用者能取消")
             # 公告欄按「取消撤回」時沒有送出原因。
             why = _clean(reason, "reason", 200) if (reason or "").strip() else ""
+            # 看過撤回通知（被叫停手）的人從已讀名單拿掉：信恢復了，收件匣要再列一次叫他接著做
+            seen = {_canon(x) for x in (md.get("recall_seen") or "").split(",") if x}
+            md["read_by"] = ",".join(r for r in _readers(m) if not any(
+                _canon(r) == s or _sub(_canon(r))[0] == s or _sub(s)[0] == _canon(r) for s in seen))
             md.update(closed_by="", closed_at="", closed_reason="", closed_kind="",
                       recall_notify="", recall_seen="", recall_replies="")
+            try:  # 撤回前已經結案的，恢復成原本的結案
+                prev = json.loads(md.get("recall_prev") or "{}")
+            except ValueError:
+                prev = {}
+            md.update({k: str(prev[k]) for k in ("closed_by", "closed_at", "closed_reason") if prev.get(k)}, recall_prev="")
             _append_recall(m, md, actor, "取消撤回", why)
         else:
             if _recalled(m):
                 raise ValueError("這則已經撤回了")
+            if actor != "user" and md.get("closed_by") == "user":
+                raise ValueError("使用者已經把這則結案了，只有使用者能撤回")
+            md["recall_prev"] = json.dumps({k: md[k] for k in ("closed_by", "closed_at", "closed_reason")},
+                                           ensure_ascii=False) if md.get("closed_by") else ""
             replies = sum(1 for x in items if (x.get("metadata") or {}).get("type") == "message"
                           and (x.get("metadata") or {}).get("reply_to") == m.get("id") and not _recalled(x))
             md.update(closed_by=actor, closed_reason=_clean(reason, "reason", 200), closed_kind="recall",
@@ -1688,7 +1708,10 @@ def _can_read_msg(m: dict, who: str) -> bool:
         return False
     if _canon(_sub(md.get("from") or m.get("agent_id") or "")[0]) == me:
         return True
-    return _for_me(md.get("to") or "", me)
+    if _for_me(md.get("to") or "", me):
+        return True
+    level = _level(md)  # 已經升級到的那幾層要能讀、能替收件人回原信
+    return bool(level) and any(_for_me(x, me) for x in _chain(md)[:level])
 
 
 def _msg_hidden(m: dict) -> bool:
@@ -1763,9 +1786,14 @@ def _opinions(m: dict, items: list, active: set | None = None) -> dict | None:
     if md.get("ask_opinion") != "yes":
         return None
     want = _expected(md.get("to") or "", md.get("from") or "")
+    sender, fs = _canon(md.get("from")), md.get("from_session") or ""
+    if not want and fs and sender in _members(md.get("to") or ""):
+        want = {sender}  # 某一串問自己身分的其他串：任何一串（不含發問那串）回了就算
     got = set()
     for x in items:
         xm = x.get("metadata") or {}
+        if fs and _canon(xm.get("from")) == sender and (xm.get("from_session") or "") == fs:
+            continue  # 發問那一串自己的追問不算回覆
         if xm.get("type") == "message" and xm.get("reply_to") == m.get("id") and not _recalled(x):  # 撤回的回覆不算回了
             got.add(_canon(xm.get("from")))
             if xm.get("from_session"):  # 某一串回覆，也算「claude-laptop:那一串」回覆了
@@ -1861,7 +1889,7 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
     try:
         b = _body(body, "body") if (body or "").strip() else ""
     except ValueError as exc:
-        if len((body or "").strip()) > 1000 and _parse_report(body, frm, fs) is not None:
+        if len((body or "").strip()) > 1000 and _parse_report(body.strip()[:1000], frm, fs) is not None:
             raise ValueError(str(exc) + "；請把全文放 ref") from None
         raise
     text = f"[訊息] {frm}{':' + fs if fs else ''}→{t}｜{subj}" + (f"｜{b}" if b else "")
@@ -1885,8 +1913,9 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
             parent = _find_message(reply_to)
         except ValueError:  # 回覆已封存的舊留言：原編號在封存區找得到就照樣接上
             rid = (reply_to or "").strip().lower()
-            if not (re.fullmatch(r"[0-9a-f-]{36}", rid) and _archived_copy(rid)):
-                raise
+            old = _archived_copy(rid) if re.fullmatch(r"[0-9a-f-]{36}", rid) else None
+            if not old or (_msg_acl_on() and not _can_read_msg(_unarchived(old), frm)):
+                raise  # 讀不到的跟不存在回一樣的錯
             parent = {"id": rid}
         md["reply_to"] = parent["id"]
     if ask_opinion:
@@ -1929,6 +1958,8 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
     """to="auto"：用 project＋subject 找最像的收件人；自己和寄不了的地址先排除，挑不到就退回預設收件人。回 (收件人, 說明)。"""
     fs = _label(session)
     mine = {_canon(me)} | ({f"{_canon(me)}:{fs}"} if fs else set())
+    if not fs:  # 整組只有自己的群組，寄過去等於寄給自己
+        mine |= {g for g in _groups() if _members(g) <= _names(me)}
     q = " ".join(x for x in ((project or "").strip(), (subject or "").strip()) if x)
     found = [m for m in _lookup_matches(q, exclude=mine)
              if not (_group(me) == "claude" and not fs and ":" in m["to"])]  # 同身分串間信要帶 session，沒帶就不挑 Claude 的串
@@ -2037,7 +2068,9 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     auto = None
     if (to or "").strip().lower() == "auto":
         to, auto = _auto_to(me, session, project, subject)
-    old = [x.strip() for x in (closes or "").split(",") if x.strip()][:10]
+    old = [x.strip() for x in (closes or "").split(",") if x.strip()]
+    if len(old) > 10:
+        raise ValueError("closes 一次最多 10 則")
     if (reply_to or "").strip():
         _guard_msg(reply_to.strip())
     for mid in old:  # 先檢查再寄，避免寄出去了才發現不能結
@@ -2047,6 +2080,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
             raise ValueError(f"closes 只能結你自己寄的留言，{mid} 不是")
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
+        if (_closed(om) or {}).get("by") == "user":
+            raise ValueError(f"{mid} 使用者已經結案，不用再結；請把它從 closes 拿掉")
     _nudge_gate_send(_proj(project) if (project or "").strip() else "", subject)
     try:
         no_due = float(due_hours or 0) == -1  # 只認 -1；其他負數照舊擋下（打錯字不要默默變成沒期限）
@@ -2220,8 +2255,17 @@ def _check_chain(raw: str, frm: str, known: set, from_session: str = "") -> list
     return chain
 
 
-def _repliers(m: dict, items: list) -> set:
-    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。"""
+def _level(md: dict) -> int:
+    """升級到第幾層；欄位壞掉的當成沒升級過，一封壞信不能讓整批讀不出來。"""
+    try:
+        return max(0, int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _repliers(m: dict, items: list, after=None) -> set:
+    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。
+    給 after 就只算那個時間之後的回覆。"""
     md = m.get("metadata") or {}
     sender = _canon(_sub(md.get("from") or "")[0])
     mine = lambda xm: _canon(_sub(xm.get("from") or "")[0]) == sender and (xm.get("from_session") or "") == (md.get("from_session") or "")
@@ -2234,7 +2278,7 @@ def _repliers(m: dict, items: list) -> set:
         if xm.get("type") != "message" or xm.get("reply_to") not in heads or _recalled(x) or xm.get("escalation_of"):
             continue
         base = _canon(_sub(xm.get("from") or "")[0])
-        if mine(xm):
+        if mine(xm) or (after and (_created(x) or after) < after):
             continue  # 同一串自己追問不算對方回了
         got.add(base)
         if xm.get("from_session"):
@@ -2274,12 +2318,19 @@ def _answered_by(addr: str, got: set, sender: str = "") -> bool:
 def _chain_resolved(m: dict, items: list) -> bool:
     """已經升級過的層（例如代理、主控）代替原收件人回了原信，就算解決。"""
     md = m.get("metadata") or {}
-    level = int(md.get("escalate_level") or 0)
+    level = _level(md)
     if not level:
         return False
-    got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
-    return any(_answered_by(x, got, sender) for x in _chain(md)[:level])
+    for x in _chain(md)[:level]:
+        # 只算升級信寄到他手上之後的回覆：他本來就是收件人、早就回過的，不能算替沒回的人解決
+        sent = [c for c in (_created(e) for e in items if (e.get("metadata") or {}).get("escalation_of") == m.get("id")
+                            and _canon((e.get("metadata") or {}).get("to")) == _canon(x)) if c]
+        if not sent and _answered_by(x, {y for n in _members(md.get("to") or "") for y in (n, _sub(n)[0])}):
+            continue  # 找不到升級信（沒寄成或已封存），他又是原收件人：分不出來，不算
+        if _answered_by(x, _repliers(m, items, min(sent) if sent else None), sender):
+            return True
+    return False
 
 
 def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict | None:
@@ -2287,9 +2338,8 @@ def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict 
     due = md.get("due_at")
     if not due or md.get("type") != "message" or _closed(m):
         return None
-    try:
-        d = dt.datetime.fromisoformat(due)
-    except ValueError:
+    d = _ts(due)
+    if d is None:
         return None
     now = now or dt.datetime.now(dt.timezone.utc)
     if now < d:
@@ -2300,7 +2350,7 @@ def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict 
     out = {"due_at": due, "late_hours": round((now - d).total_seconds() / 3600, 1), "owed": owed}
     if md.get("escalated_at"):
         out["escalated"] = {"at": md.get("escalated_at"), "id": md.get("escalated_id") or "",
-                            "to": md.get("escalated_to") or "", "level": int(md.get("escalate_level") or 1)}
+                            "to": md.get("escalated_to") or "", "level": _level(md) or 1}
     return out
 
 
@@ -2317,7 +2367,7 @@ def message_overdue(session: str = "", everyone: bool = False) -> list:
     out = []
     for m in items:
         md = m.get("metadata") or {}
-        if not md.get("due_at") or md.get("type") != "message" or _is_test(m):
+        if not md.get("due_at") or md.get("type") != "message" or _is_test(m) or _msg_hidden(m):
             continue
         if not everyone:
             if _canon(_sub(md.get("from") or "")[0]) != me:
@@ -2354,7 +2404,7 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
     balls, by_holder = [], {}
     for m in items:
         md = m.get("metadata") or {}
-        if md.get("type") != "message" or _is_test(m) or _closed(m):
+        if md.get("type") != "message" or _is_test(m) or _closed(m) or _msg_hidden(m):
             continue
         if md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes":
             continue
@@ -2369,20 +2419,20 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
         if not owed or _chain_resolved(m, items):
             continue
         if want_h:
-            owed = [x for x in owed if _canon(x) == want_h or _canon(x).startswith(want_h)]
+            owed = [x for x in owed if _canon(x).startswith(want_h) or (x != "all" and _sub(want_h)[0] in _members(x))]
             if not owed:
                 continue
         od = _overdue(m, items, now, active) if md.get("due_at") else None
         if overdue_only and not od:
             continue
-        readers = {_canon(x) for x in _readers(m)}
+        readers = _readers(m)
         row = {"id": m.get("id"), "holder": owed,
                "from": str(md.get("from") or "") + (f":{md['from_session']}" if md.get("from_session") else ""),
                "subject": md.get("subject"), "project": md.get("project"),
                "kind": "徵求意見" if md.get("ask_opinion") == "yes" else "要動手",
                "age_hours": round((now - c).total_seconds() / 3600, 1),
                "due": _due_label(md["due_at"]) if md.get("due_at") else "none",
-               "read": sorted(x for x in owed if _canon(x) in readers)}
+               "read": sorted(x for x in owed if _handled(x, readers))}
         if md.get("due_default") == "yes":
             row["due_default"] = True
         if od:
@@ -2418,7 +2468,9 @@ def _project_chain(project: str) -> list:
 def _chain(md: dict) -> list:
     if md.get("escalate_to"):
         return _tos(md["escalate_to"])
-    return _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+    chain = _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+    sender, fs = _canon(_sub(md.get("from") or "")[0]), md.get("from_session") or ""
+    return [x for x in chain if _canon(x) not in (sender, f"{sender}:{fs}")]  # 預設鏈剛好有寄件人自己：跳過，直接找下一位
 
 
 def _escalate_overdue(now=None) -> list:
@@ -2441,14 +2493,14 @@ def _escalate_overdue(now=None) -> list:
         chain = _chain(md)
         if md.get("due_default") == "yes" and not md.get("escalate_to"):
             chain = chain[:1]  # 球帳本自動給的期限：只往上通知第一層一次，不一路升到使用者（避免上線後升級信灌爆）
-        level = int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0))
+        level = _level(md)
         if level >= len(chain):
             continue
         try:
-            step = dt.timedelta(hours=float(md.get("due_hours") or 0))
-        except ValueError:
+            step = dt.timedelta(hours=min(max(float(md.get("due_hours") or 0), 0), DUE_MAX_HOURS))
+        except (TypeError, ValueError):
             step = dt.timedelta(0)
-        if now < dt.datetime.fromisoformat(od["due_at"]) + step * level:
+        if now < _ts(od["due_at"]) + step * level:
             continue
         target = chain[level]
         ronly = _receipt_only(md)
@@ -2473,7 +2525,7 @@ def _escalate_overdue(now=None) -> list:
             except ValueError:
                 continue
             cmd = cur.get("metadata") or {}
-            if _closed(cur) or int(cmd.get("escalate_level") or (1 if cmd.get("escalated_at") else 0)) != level:
+            if _closed(cur) or _level(cmd) != level:
                 continue
         sent_id, err = "", ""
         try:
@@ -3772,7 +3824,8 @@ def _attachment_path(file_id: str, who: str) -> str:
     p = _file_path(file_id)
     if _msg_acl_on():
         fid = file_id.strip()
-        if not any(fid in _atts(m) and _can_read_msg(m, who) for m in _list_all()):
+        if not any(fid in _atts(m) and _can_read_msg(m, who) for rows in (_list_all, lambda: _list_uid(MSG_ARCHIVE_UID))
+                   for m in rows()):  # 信封存了，原本的收寄件人照樣拿得到附件
             raise ValueError(f"找不到附件 {fid}")
     return p
 
@@ -4560,7 +4613,7 @@ def _kw_terms(query: str) -> list:
     for t in _KW_RE.findall(query.lower()):
         if len(t) >= 2 and t not in out:
             out.append(t)
-    return out[:12]
+    return out[:60]
 
 
 def _kw_corpus(uid: str = USER_ID) -> list:
@@ -4578,7 +4631,8 @@ def _kw_corpus(uid: str = USER_ID) -> list:
 
 
 def _kw_scores(terms: list, docs: list) -> dict:
-    """每則記憶的關鍵字分（0～1）：問句的英數詞中了幾個，越少見的詞越重（用整區算）；整區都沒有的詞不算。"""
+    """每則記憶的（關鍵字分, 記憶, 中的詞裡最少見那個多少見）：分數 0～1，問句的英數詞中了幾個，越少見的詞越重（用整區算）；
+    整區都沒有的詞不算。"""
     if not terms or not docs:
         return {}
     pats = [re.compile(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])") for t in terms]
@@ -4589,9 +4643,9 @@ def _kw_scores(terms: list, docs: list) -> dict:
     used = sum(1 for d in df if d)
     out = {}
     for (m, _), h in zip(docs, hit):
-        s = sum(wi for wi, hi in zip(w, h) if hi)
-        if s > 0:
-            out[m.get("id")] = (s / used, m)
+        got = [wi for wi, hi in zip(w, h) if hi]
+        if sum(got) > 0:
+            out[m.get("id")] = (sum(got) / used, m, max(got))
     return out
 
 
@@ -4902,7 +4956,7 @@ def _brief(m: dict, terms: list) -> dict:
     md = m.get("metadata") or {}
     ts = m.get("created_at") if md.get("type") == "message" else (m.get("updated_at") or m.get("created_at"))
     return {"id": m.get("id"), "type": md.get("type"), "project": md.get("project"), "agent": m.get("agent_id"),
-            "date": str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or ""),
+            "date": _ts(ts).astimezone(LOCAL_TZ).strftime("%Y-%m-%d") if _ts(ts) else str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or ""),
             **_ref_fields(m)}
 
 
@@ -4925,8 +4979,8 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         filters["project"] = _proj(project)
     if type.strip():
         filters["type"] = type.strip()
-    if agent.strip():
-        filters["agent_id"] = agent.strip()
+    # 身分改過名的，舊名寫的也要搜得到
+    scopes = [{**filters, "agent_id": a} for a in sorted(_names(agent.strip()))] if agent.strip() else [filters]
     if archived:
         uids = [MSG_ARCHIVE_UID]
     elif filters.get("type") in OPS_TYPES:
@@ -4942,14 +4996,18 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         if exact:
             layer = MSG_ARCHIVE_UID if "archived" in exact else _uid_for(exact["type"])
             if (layer not in uids or
-                    any(exact.get("agent" if k == "agent_id" else k) != v for k, v in filters.items())):
+                    not any(all(exact.get("agent" if k == "agent_id" else k) == v for k, v in f.items()) for f in scopes)):
                 return []
             return [{**exact, "score": 1.0}]
         # issue#123456 也可能只是一般搜尋詞。沒命中或無權讀時沿用原搜尋及其篩選。
     pool = []
     with _diag.stage("recall_ms"):
         for uid in uids:
-            pool += STORE.search(uid, q, filters, SEARCH_POOL)
+            # 留言權限開著：多撈一些、濾掉看不到的再截，不然名額會被別人的信占滿，自己的反而搜不到
+            mail = _msg_acl_on() and uid != USER_ID
+            for f in scopes:
+                hits = STORE.search(uid, q, f, 1000 if mail else SEARCH_POOL)
+                pool += [m for m in hits if not _msg_hidden(m)][:SEARCH_POOL] if mail else hits
     cand = {m.get("id"): (m.get("score") or 0.0, m) for m in pool}
     floor = min((s for s, _ in cand.values()), default=0.0)  # 這次撈到最不相關那則的相似度
     kw = {}
@@ -4961,8 +5019,10 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         except Exception as e:  # 列整區失敗仍照舊退回向量搜尋，另記不含內文的原因碼
             _diag.flag("keyword_fallback", _diag.error_code(e))
             kw = {}
-        extra = sorted(((k, i, m) for i, (k, m) in kw.items()
-                        if i not in cand and k >= KW_MIN and _in_scope(m, filters)), key=lambda x: -x[0])
+        # 門檻看最少見的那個詞：問句多帶幾個到處都有的詞（PVE、IP），不能把唯一含那台設備名的擠掉
+        extra = sorted(((k, i, m) for i, (k, m, rare) in kw.items()
+                        if i not in cand and rare >= KW_MIN and any(_in_scope(m, f) for f in scopes) and not _msg_hidden(m)),
+                       key=lambda x: -x[0])
         for _, i, m in extra[:KW_EXTRA]:  # 向量沒撈到、只靠關鍵字補進來的，相似度當成墊底那則
             cand[i] = (floor, m)
 
@@ -5085,7 +5145,8 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         md = m.get("metadata") or {}
         readers = [_canon(r) for r in _readers(m)]
         mine_view = _canon(_sub(md.get("from") or "")[0]) == _canon(current_agent.get())
-        rrows = _receipt_rows(m, items, times=mine_view)
+        # 封存的信，回覆多半也跟著封存了，要一起看
+        rrows = _receipt_rows(m, items + [_unarchived(a) for a in _list_uid(MSG_ARCHIVE_UID)] if archived else items, times=mine_view)
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
             # 要求查收的信才給查收格子；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收
@@ -7183,11 +7244,15 @@ def _review_list() -> list:
         rid = f[:-5]
         if not f.endswith(".json") or f.endswith((".refs.json", ".state.json")) or not REVIEW_ID_RE.match(rid):
             continue
-        with _review_lock:
-            data = _review_read(rid, ".json", {}) or {}
-            if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
-                continue  # 不是審核清單（例如別的帳本檔）就不列
-            state = _review_read(rid, ".state.json", {}) or {}
+        try:
+            with _review_lock:
+                data = _review_read(rid, ".json", {}) or {}
+                if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
+                    continue  # 不是審核清單（例如別的帳本檔）就不列
+                state = _review_read(rid, ".state.json", {}) or {}
+        except ValueError as e:  # 一份壞掉（例如斷電只寫一半）不能讓其他清單也看不到
+            print(f"[審核] {f} 讀不出來，先略過：{e}", flush=True)
+            continue
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
         out.append({"id": rid, "title": data.get("title") or rid, "created": data.get("created") or "",
@@ -7602,18 +7667,20 @@ def _quiz_answer(record_id: str, verdict: str, text: str = "") -> dict:
     day = _quiz_state().get("days", {}).get(key) or {}
     if record_id not in (day.get("ids") or []):
         raise ValueError("這題不是今天的題目，請重新整理")
-    if verdict == "yes":
-        out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
-    elif verdict == "fix":
-        note = " ".join((text or "").split())
-        if not note:
-            raise ValueError("更正要寫哪裡不對")
-        out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
-    elif verdict == "skip":
-        out = {"id": record_id}
-    else:
-        raise ValueError("回答只能是 yes、fix、skip")
-    with _quiz_lock:
+    with _quiz_lock:  # 整段一把鎖：兩個分頁同時按，補充也只寫一條
+        if record_id in ((_quiz_state().get("days", {}).get(key) or {}).get("done") or {}):
+            raise ValueError("這題已經答過了，請重新整理")
+        if verdict == "yes":
+            out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
+        elif verdict == "fix":
+            note = " ".join((text or "").split())
+            if not note:
+                raise ValueError("更正要寫哪裡不對")
+            out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
+        elif verdict == "skip":
+            out = {"id": record_id}
+        else:
+            raise ValueError("回答只能是 yes、fix、skip")
         st = _quiz_state()
         d = st.setdefault("days", {}).setdefault(key, {"ids": day.get("ids") or [], "done": {}})
         d.setdefault("done", {})[record_id] = verdict
@@ -7801,10 +7868,19 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
             raise ValueError(f"清單裡找不到記憶 {x} 的原文，沒辦法照做")
         return hit[0]
 
+    def live(mid):
+        """按過「復原」的記憶會換新編號：照 orig_id 找到現在那一筆。"""
+        ids = {m.get("id"): m for m in _list_all()}
+        seen = set()
+        while mid not in ids and mid not in seen:
+            seen.add(mid)
+            mid = next((i for i, m in ids.items() if (m.get("metadata") or {}).get("orig_id") == mid), mid)
+        return mid
+
     def now_ver(mid, listed):
         """清單做好之後使用者只加了註腳：照現在的版本做，回傳（版本, 現在的註腳行）；其他改動照樣擋下。"""
         base = str(orig[mid].get("text") or "").rstrip()
-        cur = _find_memory(mid).get("memory") or ""
+        cur = _find_memory(live(mid)).get("memory") or ""
         feet = _foot_split(cur)[1]
         if _version(cur) != listed and base and _version(orig[mid].get("text") or "") == listed and cur.startswith(base):
             extra = [x.strip() for x in cur[len(base):].split("\n") if x.strip()]
@@ -7817,7 +7893,7 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
     for op in ops:
         mid = full(op.get("id")) if op.get("op") in ("update", "delete") else ""
         ver, extra = now_ver(mid, op.get("version") or orig[mid].get("version") or "") if mid else ("", [])
-        plan.append((op, mid, ver, extra))
+        plan.append((op, live(mid) if mid else "", ver, extra))
         if op.get("op") == "delete" and merged:
             carry += extra
     def landed_delete(mid, reason):
@@ -7948,7 +8024,7 @@ def _review_decide(rid: str, data: dict, tab: dict, group: dict, item: dict, cho
     if ask_to and prev.get("status") != "waiting":  # 要先問別人：第一次按只發留言
         subj = f"記憶審核 {rid}／{iid}：{title}，你同意嗎？"[:80]
         body = f"建議：{item.get('suggestion') or ''}\n請用 reply_to 回覆這則；使用者看到回答後才會決定要不要照做。"
-        mid = "" if dry else next((x.get("id") for x in _items(_send("user", ask_to, subj, body, True, "mem0", "")) if x.get("id")), "")
+        mid = "" if dry else next((x.get("id") for x in _items(_send("user", ask_to, subj, body[:1000], True, "mem0", "")) if x.get("id")), "")
         return {"status": "waiting", "waiting_on": ask_to, "asked": mid,
                 "note": test + f"已在公告欄問 {_review_who(ask_to)}；對方回了，再按一次「照做」才會真的做"}, [{"op": "ask", "id": mid}]
     ops, reason = list(item.get("ops") or []), ""
@@ -7980,7 +8056,9 @@ def _review_act(rid: str, iid: str, choice: str, text: str = "", rev=_REVIEW_NO_
         raise ValueError("choice 只能是 do／skip／change")
     if not ITEM_ID_RE.match(iid or ""):
         raise ValueError("項目編號格式不對")
-    text = (text or "").strip()[:1000]
+    text = (text or "").strip()
+    if len(text) > 1000:
+        raise ValueError(f"「改成…」太長（{len(text)} 字，上限 1000），沒有存")
     if choice == "change" and not text:
         raise ValueError("「改成…」要寫內容")
     with _review_lock:
@@ -8049,14 +8127,18 @@ def _review_upload(agent: str, payload: dict) -> dict:
         json.dumps(payload, allow_nan=False)
     except ValueError:
         raise ValueError("清單裡有 NaN 或 Infinity，請改成一般數字或拿掉") from None
-    ids = [str(it.get("id") or "") for t in review["tabs"] for g in t.get("groups") or [] for it in g.get("items") or []]
-    bad = [i for i in ids if not ITEM_ID_RE.match(i)]
+    items = [it for t in review["tabs"] for g in t.get("groups") or [] for it in g.get("items") or []]
+    ids = [str(it.get("id") or "") for it in items]
+    bad = [str(it.get("id")) for it in items if not isinstance(it.get("id"), str) or not ITEM_ID_RE.match(it["id"])
+           or not all(isinstance(x, dict) for k in ("originals", "ops") for x in it.get(k) or [])]
     if bad or len(ids) != len(set(ids)):
-        raise ValueError("項目 id 要用英數字、同一份不能重複：" + "、".join((bad or [i for i in ids if ids.count(i) > 1])[:5]))
+        raise ValueError("項目 id 要用英數字（文字型別）、同一份不能重複，originals／ops 每項要是物件：" + "、".join((bad or [i for i in ids if ids.count(i) > 1])[:5]))
     review.update({"uploaded_by": agent, "uploaded_at": _now_tw(), "dry_run": bool(payload.get("dry_run"))})
     os.makedirs(REVIEW_DIR, exist_ok=True)
     with _review_lock:
         state = _review_read(rid, ".state.json", {}) or {}
+        if state and not review["dry_run"] and (_review_read(rid, ".json") or {}).get("dry_run"):
+            state = {}  # 測試清單按的「照做」沒有真的動，換成正式清單要重新決定
         if state:
             old_refs = _review_read(rid, ".refs.json")
             refs = old_refs if payload.get("refs") is None else payload["refs"]
@@ -8344,7 +8426,7 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         for attempt in range(2):
             try:
                 upload(review, True)
-                journal["uploaded"] = True
+                journal["uploaded"] = not failed  # 報錯的可能其實刪成了：留著帳本，下一輪 _curate_recover 去封存區找回來補上
                 _curate_journal(journal)
                 break
             except Exception as e:  # 已經丟了但清單沒傳上去：回收桶編號記進 log 和 curate-last.json，回收桶照樣救得回來

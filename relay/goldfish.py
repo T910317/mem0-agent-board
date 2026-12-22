@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as R  # noqa: E402  只借 rpc（呼叫圓桌 MCP）
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 BODY_MAX = 1000  # 圓桌 message_send 本文上限
 SUBJECT_MAX = 80
 DEFAULT_ENGINES = {
@@ -44,6 +44,7 @@ DEFAULT_ENGINES = {
 }
 # 交給金魚的環境變數只留這些（權杖一律不給）
 PASS_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CODEX_HOME", "XDG_CONFIG_HOME", "USER", "TERM")
+GITHUB_HOSTS = ("github.com", "raw.githubusercontent.com")  # GITHUB_TOKEN 只給這兩個
 VERDICTS = ("有條件通過", "通過", "退回", "無法判斷")
 
 
@@ -98,21 +99,23 @@ class Config:
 
 
 # ---------- 遮罩：送出去之前拿掉像祕密、內網的字串 ----------
-# 鍵名可以帶前綴（XXX_TOKEN=、DB_PASSWORD=、"api_key":），值可以有引號；鍵名前面只要不是英數就算開頭。
-_SECRET_KEY = r"[A-Za-z0-9_.-]*(?:token|api[_-]?key|secret|password|passwd|pwd|credential|private[_-]?key|access[_-]?key|auth)"
+# 鍵名可以帶前綴、後綴（XXX_TOKEN=、DB_PASSWORD_PROD=、"api_key":），也認中文鍵名和全形冒號、等號；值可以有引號。
+# 重複次數都有上限：整串英數底線的長文字不會讓比對越跑越慢。
+_SECRET_KEY = (r"(?:[A-Za-z0-9_.-]{0,64}(?:token|api[_-]?key|secret|password|passwd|pwd|credential|private[_-]?key|access[_-]?key|auth)"
+               r"(?:s?(?:[_.-][A-Za-z0-9_.-]{0,64})?)|密碼|金鑰|私鑰|權杖|通行碼)")
 _REDACT = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[已遮私鑰]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [已遮]"),
-    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s*[=:]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s{0,200}[=:：＝]\s{0,200})(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
      r"\1\2[已遮]"),
-    (re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"), "[已遮帳密]@"),  # scheme://帳號:密碼@主機
+    (re.compile(r"(?i)(?<![a-z0-9])[a-z][a-z0-9+.-]{0,30}://[^\s/:@]+:[^\s/@]+@"), "[已遮帳密]@"),  # scheme://帳號:密碼@主機
     (re.compile(r"(?<![A-Za-z0-9])(sk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abprs]|hf|npm|pypi)[-_][A-Za-z0-9_-]{10,}"), "[已遮金鑰]"),
     (re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"), "[已遮金鑰]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[已遮金鑰]"),  # JWT
     (re.compile(r"\b(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01])|127\.\d{1,3}|169\.254|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
                 r"\.\d{1,3}\.\d{1,3}\b"), "[內網位址]"),
     (re.compile(r"(?i)(?<![0-9a-f:])(f[cd][0-9a-f]{2}|fe80):[0-9a-f:]*[0-9a-f]"), "[內網位址]"),  # IPv6 私有／鏈路本地
-    (re.compile(r"(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(lan|local|internal|home\.arpa|intranet|corp)\b"), "[內網主機]"),
+    (re.compile(r"(?i)(?<![a-z0-9-])[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){0,8}\.(lan|local|internal|home\.arpa|intranet|corp)\b"), "[內網主機]"),
     (re.compile(r"\b[A-Fa-f0-9]{40,}\b"), "[已遮長字串]"),
     (re.compile(r"(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])(?=[A-Za-z0-9+/_-]*[A-Z])"
                 r"[A-Za-z0-9+/_-]{48,}={0,2}(?![A-Za-z0-9+/=])"), "[已遮長字串]"),  # 長串亂碼（要有數字和大寫，分隔線不算）
@@ -155,7 +158,7 @@ def rpc_all(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) ->
         "Accept": "application/json, text/event-stream", "X-RT-Digest": "0"})
     with urllib.request.build_opener(R._NoRedirect()).open(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8", errors="replace")
-    lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]
+    lines = R.sse_lines(raw)
     out = []
     for ln in lines:
         try:
@@ -194,8 +197,9 @@ def parse_lists(answer: str) -> tuple[list[str], list[int]]:
     todo, fixed, mode = [], [], ""
     for ln in (answer or "").splitlines():
         s = ln.strip()
-        if s.startswith("已修好"):
-            fixed += [int(x) for x in re.findall(r"\d+", s.split("：", 1)[-1].split(":", 1)[-1])]
+        if s.startswith("已修好"):  # 括號裡的是註解：「1,3（第 2 項還沒）」的 2 不能算修好
+            rest = re.split(r"[（(]", re.split(r"[：:]", s, maxsplit=1)[-1], maxsplit=1)[0]
+            fixed += [int(x) for x in re.findall(r"\d+", rest)]
             mode = ""
             continue
         if s.startswith("待改"):
@@ -211,7 +215,8 @@ def parse_lists(answer: str) -> tuple[list[str], list[int]]:
                 mode = ""
                 continue
             todo.append(re.sub(r"^([-*•]|\d+[.、)])\s*", "", s))
-    return [x[:200] for x in todo if x][:30], sorted(set(fixed))
+    todo = [x[:200] for x in todo if x and not re.fullmatch(r"[（(]?(?:無|没有|沒有|暫無|none|n/a)[)）]?[。.]?", x, re.I)]
+    return todo[:30], sorted(set(fixed))
 
 
 VERDICT_CODE = {"通過": "pass", "有條件通過": "conditional", "退回": "changes"}
@@ -219,7 +224,28 @@ VERDICT_CODE = {"通過": "pass", "有條件通過": "conditional", "退回": "c
 
 # ---------- 材料：ref 指到的東西由跑腿抓，金魚自己不抓 ----------
 def ref_parts(ref: str) -> list[str]:
-    return [x for x in re.split(r"[\s,]+", ref or "") if x]
+    out = []
+    for x in re.split(r"[\s,]+", ref or ""):
+        if x and out and out[-1].startswith("mem:") and re.fullmatch(r"[0-9a-fA-F-]{8,36}", x):
+            out[-1] += "," + x  # mem:甲,乙：第二個編號也是記憶
+        elif x:
+            out.append(x)
+    return out
+
+
+class _SameHost(urllib.request.HTTPRedirectHandler):
+    """轉址只跟到允許的網站，而且換主機就拿掉權杖。"""
+    def __init__(self, hosts):
+        self.hosts = hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != "https" or u.netloc.lower() not in self.hosts:
+            raise urllib.error.URLError(f"轉址到不允許的網站 {u.netloc}")
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and u.netloc.lower() != urllib.parse.urlsplit(req.full_url).netloc.lower():
+            new.remove_header("Authorization")
+        return new
 
 
 def github_raw(url: str) -> str:
@@ -242,10 +268,12 @@ def fetch_url(cfg: Config, url: str) -> str:
         return f"（沒抓：{url} 不在允許的網站清單 GOLDFISH_REF_HOSTS）"
     target = github_raw(url)
     headers = {"User-Agent": "roundtable-goldfish"}
-    if cfg.github_token and urllib.parse.urlsplit(target).netloc.lower().endswith("github.com"):
+    if cfg.github_token and urllib.parse.urlsplit(target).netloc.lower() in GITHUB_HOSTS:
         headers["Authorization"] = f"Bearer {cfg.github_token}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(target, headers=headers), timeout=30) as r:
+        # github.com 的 .diff 會轉到 patch-diff.githubusercontent.com
+        opener = urllib.request.build_opener(_SameHost(cfg.ref_hosts + ("patch-diff.githubusercontent.com",)))
+        with opener.open(urllib.request.Request(target, headers=headers), timeout=30) as r:
             raw = r.read(cfg.ref_max + 1)
     except (urllib.error.URLError, OSError, ValueError) as e:
         return f"（沒抓到 {url}：{e}）"
@@ -320,6 +348,7 @@ class Runner:
         self.cfg = cfg
         self.slots = threading.BoundedSemaphore(cfg.max_parallel)
         self.stop = threading.Event()
+        self.last_peek = 0.0
 
     def wait_url(self) -> str:
         q = f"max_wait={self.cfg.max_wait:g}&only=headless"
@@ -383,12 +412,14 @@ class Runner:
         v = verdict_of(answer) if ok else "審查失敗"
         subj = f"金魚審查（{label}）：{v}｜{it.get('subject', '')}"[:SUBJECT_MAX]
         body = answer if len(answer) <= BODY_MAX else answer[:BODY_MAX - 20] + "\n…（超過上限，後面截掉）"
-        to = it.get("from") or "user"
+        # 使用者寄的信，from 顯示成「使用者」，那不是收件名
+        to = "user" if it.get("from_raw") == "user" else it.get("from") or "user"
         try:
             R.rpc(self.cfg.rt_url, tok, "message_send", {"to": to, "subject": subj, "body": body,
                                                           "reply_to": it.get("id", ""), "project": it.get("project", "")})
         except Exception as e:  # noqa: BLE001
-            log(f"{label}：回信失敗：{str(e)[:200]}")
+            log(f"{label}：回信失敗，信留著未讀：{str(e)[:200]}")
+            return  # 沒回成就標已讀，等於審查結果默默不見
         try:
             R.rpc(self.cfg.rt_url, tok, "message_ack", {"message_id": it.get("id", "")})
         except Exception as e:  # noqa: BLE001
@@ -401,6 +432,12 @@ class Runner:
         label = it.get("label") or ""
         tok = self.cfg.tokens.get(label)
         if not code or not tok:
+            return False
+        # 審的期間單子可能已經退回重送：這份是看舊內容判的，不能算到新一輪頭上
+        now = fetch_ticket(self.cfg, tok, t["_tid"])[1]
+        if (now is None or now.get("round") != t.get("round")
+                or (now.get("last_message") or it.get("id")) != it.get("id")):
+            log(f"{label}：審查單 {t['_tid']} 已經換一輪（或讀不到），這份判定改成一般回信")
             return False
         todo, fixed = parse_lists(answer)
         if code == "changes" and not todo:
@@ -440,19 +477,32 @@ class Runner:
                 return
             self.reply(it, ans or "（金魚沒有回答）", ok)
             log(f"{tag} 審完，判定 {verdict_of(ans) if ok else '失敗'}")
+        except Exception as e:  # noqa: BLE001 — 信已經跟轉送站收下了，出錯也要讓送審者知道
+            log(f"{tag} 出錯：{str(e)[:200]}")
+            self.reply(it, f"（跑腿出錯，沒審完：{str(e)[:200]}）", False)
         finally:
             self.slots.release()
 
     def once(self) -> int:
-        res = self.http("GET", self.wait_url(), timeout=self.cfg.max_wait + 20)
-        items = res.get("items") or []
+        # 先占好位子再去領，只領審得動的份數：領了又不收，轉送站會當成沒送到一直重叫
+        if not self.slots.acquire(timeout=5):
+            if time.time() - self.last_peek > 60:  # 都在忙也要報到，不然看門狗會以為這條線斷了
+                self.last_peek = time.time()
+                self.http("GET", f"{self.wait_url()}&peek=1&limit=1")
+            return 0
+        free = 1
+        while self.slots.acquire(blocking=False):
+            free += 1
         taken = []
-        for it in items:
-            if not self.slots.acquire(timeout=5):
-                log(f"{it.get('label')}：同時在審的已滿 {self.cfg.max_parallel} 份，這封先不收")
-                continue
-            threading.Thread(target=self.handle, args=(it,), daemon=True).start()
-            taken.append(it["key"])
+        try:
+            res = self.http("GET", f"{self.wait_url()}&limit={free}", timeout=self.cfg.max_wait + 20)
+            items = (res.get("items") or [])[:free]
+            for it in items:
+                threading.Thread(target=self.handle, args=(it,), daemon=True).start()
+                taken.append(it["key"])
+        finally:
+            for _ in range(free - len(taken)):
+                self.slots.release()
         if taken:  # 收下就回報送達；之後成功失敗都會回信給送審者，不靠轉送站再叫
             self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": taken})
         return len(items)

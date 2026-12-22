@@ -246,3 +246,11 @@ def test_expiry_letter_never_cut(db):
     mails = [r["metadata"]["body"] for r in rows if r["metadata"]["type"] == "message"]
     assert all(len(b) <= 1000 and b.endswith("不用回。") for b in mails)
     assert all(sum(f"「h{i}:" in b for b in mails) == 1 for i in range(8))
+
+
+def test_renew_keeps_session_and_still_warns_overlap(db):
+    rows, claim, _ = db
+    claim("codex", "max")
+    mine = claim("claude", "max:a", 21, session="deploy")
+    out = _as("claude", server.claim_create, "pk", "max:a", "續")
+    assert out["renewed"] == mine["id"] and "overlap_warning" in out and mine["metadata"]["session"] == "deploy"
