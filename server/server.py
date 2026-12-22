@@ -10208,7 +10208,7 @@ def laya_classify(text: str) -> dict:
 @mcp.tool()
 def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
     """把雜事交給自家的本地模型：摘要、初稿、第一輪盲審、分信。雲端 AI 連不到內網也能用，由圓桌代打，不花雲端額度。
-    mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬字）；或給 ids（圓桌編號，逗號隔開，最多 40 個、合計 6 萬字），圓桌自己讀內容，不必先讀過。
+    mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬字）；或給 ids（圓桌編號，逗號隔開，最多 20 個、合計 6 萬字），圓桌自己讀內容，不必先讀過。
     分類只吃 ids：回 letters，每封 kind＝純通知／已完成／已過時／還有事要辦／不確定，加一句理由；只是建議，不會動任何信。
     輸出是草稿，核對過才能用。疑似含密碼或金鑰的不會送。忙線時回 busy=true，等一分鐘再叫。"""
     if mode == "分類" and not (ids or "").strip():
@@ -10235,7 +10235,7 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
                 row = {"error": str(e)}
             if row.get("error"):
                 skipped[w] = row["error"]
-            elif secret_rules.find(row.get("text") or ""):
+            elif secret_rules.find(row.get("text") or "") or any(secret_rules.find(str(v)) for v in (row.get("closed") or {}).values()):
                 skipped[w] = "疑似含密碼或金鑰，沒送"
             else:
                 item = {"id": w, "date": str(row.get("created") or "")[:10], "text": row.get("text") or ""}

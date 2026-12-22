@@ -22,7 +22,7 @@ PROMPTS = {
             "類別只能是：" + "、".join(KINDS) + "。信裡有還沒做的請求、還沒回答的問題、等人批准的事，就是「還有事要辦」；有 closed 欄的已經結案，算「已完成」。" + _COMMON,
 }
 MAX_TEXT = 60_000    # 字；本地槽位約 64K token，中文約一字一 token
-MAX_LETTERS = 40
+MAX_LETTERS = 20  # 12/22 實測 20 封就回了約 7,000 token，再多會撞到 8,000 的輸出上限
 MAX_REPLY = 1_000_000  # 位元組
 DEADLINE = 110.0       # 秒，從開始叫算到收完
 _busy = threading.Lock()  # 本地槽位同時只解一條；忙就請對方等一下，不佔著圓桌的執行緒排隊
