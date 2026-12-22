@@ -2236,6 +2236,10 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
         return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
+    if str(md.get("ref") or "").startswith("ticket:"):  # 審查信：用 review_verdict 判過就算回了
+        t = next((x for x in items if x.get("id") == md["ref"][7:]), None)
+        done = _tk_json((t or {}).get("metadata") or {}, "verdicts", {})
+        return [r for r in _tos(md.get("to")) if _sub(r)[0] != "user" and _canon(r) not in done and not _answered_by(r, got, sender)]
     if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清（寄件人自己簽的不算）
         return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
                 and not _handled(t, _signers(m, t))]
@@ -3744,11 +3748,11 @@ def _tk_close_msg(mid: str, reason: str) -> None:
 TICKET_NOTE_MAX = 900  # 通知信本文上限（_send 收 1000 字）；完整內容留在審查單上
 
 
-def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
+def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str, due: bool = True) -> str:
     if len(body) > TICKET_NOTE_MAX:  # 全文存在單子上（note、reasons、items），信只是通知
         body = body[:TICKET_NOTE_MAX - 40].rstrip() + f"…\n（完整內容用 review_list(ticket_id=\"{tid}\") 看）"
     res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session,
-                default_due=True)
+                default_due=due)
     return next((r.get("id") for r in _items(res) if r.get("id")), "")
 
 
@@ -3909,7 +3913,7 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
                 lines.append(f"改完請用 review_fixed(ticket_id=\"{tid}\", note=…)，會自動請原審查者複驗")
             prev = md.get("last_msg")  # 新通知寄成功才結掉舊的，寄失敗時單子和舊通知都不動
             md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
-                                        "\n".join(lines), md, tid)
+                                        "\n".join(lines), md, tid, due=state == "changes")  # 通過、有條件通過不欠回覆，不催
             _tk_close_msg(prev, f"審查單已判定：{TICKET_STATES[state]}")
         md["last_reason"] = why
         _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums),
@@ -4259,10 +4263,12 @@ def persona_get(name: str, kind: str = "soul") -> dict:
         groups.setdefault((m.get("metadata") or {}).get("sha256"), []).append(m)
     if len(groups) > 1:
         full = [g for g in groups.values()
-                if len(g) == int((g[0].get("metadata") or {}).get("parts") or 0)]
+                if len({(x.get("metadata") or {}).get("part") for x in g}) == int((g[0].get("metadata") or {}).get("parts") or 0)]
         if full:
             parts = max(full, key=lambda g: max(str(x.get("created_at") or "") for x in g))
-    parts.sort(key=lambda m: int((m.get("metadata") or {}).get("part") or 0))
+    # 重送時舊的刪不掉，同一版會有兩份：每段只取一份
+    parts = sorted({int((m.get("metadata") or {}).get("part") or 0): m for m in parts}.items())
+    parts = [m for _, m in parts]
     md = parts[0].get("metadata") or {}
     return {"persona": n, "kind": k, "source": md.get("source"), "text": _persona_join(parts)}
 

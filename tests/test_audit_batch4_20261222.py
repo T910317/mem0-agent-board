@@ -108,6 +108,17 @@ def test_reviewers_do_not_overwrite_each_other(db):
         as_("gemini", server.review_verdict, i, "pass", "可以")
 
 
+def test_verdict_counts_as_answer(db):
+    i = as_("claude", server.review_open, "codex,gemini", "題目", mode="context")["id"]
+    ask = next(r["id"] for r in db.rows.values() if r["metadata"]["type"] == "message")
+    owed = lambda: server._owed(db.rows[ask], list(db.rows.values()))  # noqa: E731
+    assert owed() == ["codex", "gemini"]
+    as_("codex", server.review_verdict, i, "pass", "可以")
+    assert owed() == ["gemini"]
+    as_("gemini", server.review_verdict, i, "pass", "可以")
+    assert not mails(db)[-1].get("due_at")  # 「通過」的通知不用回
+
+
 def test_author_cannot_fill_in_for_own_other_session(db):
     i = as_("claude", server.review_open, "claude:b,codex", "題目", mode="context", session="a")["id"]
     for s in ("", "a"):
@@ -131,6 +142,15 @@ def test_persona_retry_after_failed_cleanup_keeps_current(db):
     with pytest.raises(RuntimeError):
         put("DDD")
     assert get() == "CCC"
+
+
+def test_persona_reads_new_version_while_deletes_keep_failing(db):
+    put = lambda x: as_("codex", server.persona_put, "alpha", "soul", x)  # noqa: E731
+    put("AAA")
+    db.fail_delete = True
+    put("BBB")
+    put("BBB")
+    assert as_("codex", server.persona_get, "alpha")["text"] == "BBB"
 
 
 def test_persona_long_paragraph_round_trip(db):

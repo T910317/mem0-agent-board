@@ -20,7 +20,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 rnd() { openssl rand -hex "$1" 2>/dev/null || head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 probe_host() { local b; b=$(envget "${1:-RT_BIND}"); case "${b:-127.0.0.1}" in 0.0.0.0|::|'[::]') printf 127.0.0.1 ;; *) printf '%s' "${b:-127.0.0.1}" ;; esac; }  # 自我檢查連哪個位址：只綁某個 IP 時 127.0.0.1 連不到
-envget() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | sed "s/^'\(.*\)'\$/\1/" || true; }   # 沒這個鍵就印空字串；不加 || true 的話 pipefail 會讓 p=$(envget …) 這種賦值把整個腳本停掉（1.0.0 的 .env 沒有 COMPOSE_PROFILES，upgrade 就在這裡默默結束）
+envget() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | sed -E "s/^'([^']*)'([[:space:]]+#.*)?\$/\1/;t;s/[[:space:]]+#.*\$//;s/[[:space:]]+\$//" || true; }   # 沒這個鍵就印空字串；不加 || true 的話 pipefail 會讓 p=$(envget …) 這種賦值把整個腳本停掉（1.0.0 的 .env 沒有 COMPOSE_PROFILES，upgrade 就在這裡默默結束）
 envset() { sed -i "/^$1=/d" .env; [ -z "$(tail -c1 .env)" ] || echo >> .env; printf '%s=%s\n' "$1" "$2" >> .env; }        # 改一個值（沒有就加在最後）
 envdefault() { grep -qE "^$1=.+" .env || envset "$1" "$2"; }                    # 沒設（或是空的）才補預設值
 valid_name() { [[ "$1" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] && [ "${#1}" -le 40 ] && [[ ! "$1" =~ ^(user|all)$ ]]; }
@@ -122,7 +122,8 @@ prepare_dirs() {
     } > data/ui/preview/publish-record.json
   fi
   [ -f data/skills/manifest.json ] || printf '{\n "generated": "",\n "skills": []\n}\n' > data/skills/manifest.json
-  cp client/roundtable_skills_sync.py data/skills/tools/roundtable_skills_sync.py
+  cp client/roundtable_skills_sync.py data/skills/tools/roundtable_skills_sync.py ||
+    say "注意：data/skills 改不動（交給 rt-skills 帳號管了？），技能同步程式沒更新；要更新請用 sudo 再跑一次"
   # 容器用 root 寫過之後這個資料夾就是 root 的，一般帳號改不動；已經是 700 就不用改，不要讓重跑安裝停在這裡
   [ "$(stat -c %a data/board-auth 2>/dev/null)" = 700 ] || chmod 700 data/board-auth || say "注意：data/board-auth 的權限改不動，請用 sudo chmod 700 data/board-auth"
 }

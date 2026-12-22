@@ -504,7 +504,9 @@ class Collector:
         src = sqlite3.connect(f"file:{urllib.parse.quote(self.history_db)}?mode=ro", uri=True, timeout=5)
         try:
             if ((src.execute("SELECT max(rowid) FROM history").fetchone() or [0])[0] or 0) < last:
-                last = 0  # history.db 重建過，編號從頭來：不歸零的話要等超過舊編號才會再開始算
+                # history.db 重建或還原過，編號變小：從現在這裡接著算（舊的可能算過，不重讀），不然要等超過舊編號才會再動
+                last = src.execute("SELECT coalesce(max(rowid), 0) FROM history").fetchone()[0]
+                self._set_state("history_rowid", last)
             rows = src.execute("SELECT rowid, event, created_at FROM history WHERE rowid > ? ORDER BY rowid LIMIT ?",
                                (last, limit)).fetchall()
         finally:
