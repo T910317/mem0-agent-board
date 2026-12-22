@@ -293,12 +293,12 @@ def test_putty_fingerprint_line_accepted(db):
     "Backup Key For Prod Server Number 2 In Rack A", "D:/HomeLab/Keys/R740_iDRAC9_Enterprise.pub",
     "Proxmox VE 8.3 cluster key, ProxyJump via pve1"])
 def test_plain_notes_not_misflagged(db, note):
-    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740, 192.168.100.97, nas-ds920plus", note=note)
+    _as("codex", server.ssh_key_report, fingerprint=FP, hosts="r740, 192.0.2.97, nas-ds920plus", note=note)
     assert db[0]["metadata"]["note"] == note
 
 
 @pytest.mark.parametrize("hosts", ["db-01 db-02 db-03 db-04", "k8s-m1 k8s-w1 k8s-w2 k8s-w3 k8s-w4 k8s-w5 k8s-w6 k8s-w7",
-                                   "r740xd2 r640xd1 r730xd3 r750xd4", "codex-desk.h.lh317.net, basalt.h.lh317.net",
+                                   "r740xd2 r640xd1 r730xd3 r750xd4", "codex-desk.h.example.net, basalt.h.example.net",
                                    "nas-ds920plus w680 vm219 vm305 mac-mini-m4"])
 def test_plain_hosts_not_misflagged(db, hosts):
     _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts)
@@ -347,7 +347,7 @@ def test_renamed_identity_still_owns_old_reports(db, monkeypatch):
 
 @pytest.mark.parametrize("hosts", ["2001:0db8:85a3:0000:0000:8a2e:0370:7334", "2a01:4f8:c17:3b2e::1, 2a01:4f8:c17:3b2e::2",
                                    "fd12:3456:789a::1, fd12:3456:789a::2", "[2001:db8::1]", "db01, db02, cafe01, face02, bead03",
-                                   "3f2a9c1b7d4e", "very-long-subdomain-name-for-testing.internal.example.corp.lh317.net"])
+                                   "3f2a9c1b7d4e", "very-long-subdomain-name-for-testing.internal.example.corp.example.net"])
 def test_ipv6_and_hexlike_hosts_not_misflagged(db, hosts):
     _as("codex", server.ssh_key_report, fingerprint=FP, hosts=hosts)
     assert len(db) == 1

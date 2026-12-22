@@ -26,7 +26,7 @@ chmod 600 ca_key
 {
   "max_minutes": 15,
   "hosts": {
-    "w680": {"from": "192.168.100.99/32"}
+    "w680": {"from": "192.0.2.99/32"}
   },
   "grants": {
     "codex-vm228": {"w680": ["ro", "rw"]},
@@ -46,12 +46,12 @@ chmod 600 ca_key
 {
   "max_minutes": 15,
   "hosts": {
-    "gb10-2cfb": {"from": "192.168.100.99/32,192.168.100.4/32"},
-    "gb10-2467": {"from": "192.168.100.99/32,192.168.100.4/32"}
+    "gpu-a": {"from": "192.0.2.99/32,192.0.2.4/32"},
+    "gpu-b": {"from": "192.0.2.99/32,192.0.2.4/32"}
   },
   "grants": {
-    "codex-vm228": {"gb10-2cfb": ["ro", "rw"], "gb10-2467": ["ro", "rw"]},
-    "claude-chat": {"gb10-2cfb": ["ro"], "gb10-2467": ["ro"]}
+    "codex-vm228": {"gpu-a": ["ro", "rw"], "gpu-b": ["ro", "rw"]},
+    "claude-chat": {"gpu-a": ["ro"], "gpu-b": ["ro"]}
   }
 }
 ```
@@ -135,7 +135,7 @@ Match User claude-ro,claude-rw
 ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680          # 1. 臨時鑰匙，私鑰留在自己身上
 # 2. 叫 ssh_cert_request(host="w680", public_key=<rt_w680.pub 那一行>, mode="ro", reason="看 GPU 溫度")
 # 3. 回傳的 cert 存成 /tmp/rt_w680-cert.pub
-ssh -i /tmp/rt_w680 claude-ro@192.168.100.69           # ssh 會自動帶同名的 -cert.pub
+ssh -i /tmp/rt_w680 claude-ro@192.0.2.69           # ssh 會自動帶同名的 -cert.pub
 rm /tmp/rt_w680 /tmp/rt_w680.pub /tmp/rt_w680-cert.pub # 4. 用完刪掉
 ```
 
@@ -164,7 +164,7 @@ rm /tmp/rt_w680 /tmp/rt_w680.pub /tmp/rt_w680-cert.pub # 4. 用完刪掉
 3. 權限表那台機器加 `snapshot`：
    ```json
    "hosts": {
-     "kali": {"from": "192.168.100.99/32", "snapshot": {"node": "pve1", "vmid": 111, "keep": 5}}
+     "kali": {"from": "192.0.2.99/32", "snapshot": {"node": "pve1", "vmid": 111, "keep": 5}}
    }
    ```
    `node` 是那台 VM 所在的 PVE 節點名，`keep` 是保留幾張自動快照（預設 5，最多 20）。

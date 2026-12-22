@@ -28,7 +28,7 @@ TOKEN = "rt-snap@pve!kali=0f0e0d0c-0b0a-0908-0706-050403020100"
 
 def _acl(ca_dir, snap):
     acl = {"max_minutes": 15,
-           "hosts": {"kali": {"from": "192.168.100.99/32", "snapshot": snap}},
+           "hosts": {"kali": {"from": "192.0.2.99/32", "snapshot": snap}},
            "grants": {"claude": {"kali": ["ro", "rw"], "w680": ["ro"]}}}
     (ca_dir / "acl.json").write_text(json.dumps(acl), encoding="utf-8")
 

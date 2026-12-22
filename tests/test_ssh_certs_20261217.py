@@ -31,7 +31,7 @@ def _keygen(path):
 def ca(tmp_path, monkeypatch):
     _keygen(tmp_path / "ca_key")
     acl = {"max_minutes": 15,
-           "hosts": {"w680": {"from": "192.168.100.99/32"}},
+           "hosts": {"w680": {"from": "192.0.2.99/32"}},
            "grants": {"claude": {"w680": ["ro"], "r740": ["ro", "rw"]}, "codex": {"w680": "rw"}}}
     (tmp_path / "acl.json").write_text(json.dumps(acl), encoding="utf-8")
     monkeypatch.setenv("RT_SSH_CA_KEY", str(tmp_path / "ca_key"))
@@ -85,7 +85,7 @@ def test_issue_ro_cert_is_narrow(ca, db, tmp_path):
     assert "permit-pty" in info
     for banned in ("permit-port-forwarding", "permit-agent-forwarding", "permit-X11-forwarding", "permit-user-rc"):
         assert banned not in info
-    assert "source-address 192.168.100.99/32" in info
+    assert "source-address 192.0.2.99/32" in info
     assert len(db) == 1 and db[0]["metadata"]["type"] == "sshcert" and db[0]["metadata"]["host"] == "w680"
     assert "看 GPU 溫度" in db[0]["memory"]
     assert pub.split()[1] not in json.dumps(db)  # 公鑰本體不存，只存指紋
@@ -173,10 +173,10 @@ def _write_acl(ca, acl):
 
 
 def test_from_with_spaces_still_enforced(ca, tmp_path):
-    _write_acl(ca, {"hosts": {"w680": {"from": "192.168.100.99/32, 10.0.0.1"}}, "grants": {"claude": {"w680": ["ro"]}}})
+    _write_acl(ca, {"hosts": {"w680": {"from": "192.0.2.99/32, 10.0.0.1"}}, "grants": {"claude": {"w680": ["ro"]}}})
     pub = _keygen(tmp_path / "s1")
     info = _inspect(ssh_certs.issue("claude", "w680", pub)["cert"], tmp_path)
-    assert "source-address 192.168.100.99/32,10.0.0.1/32" in info
+    assert "source-address 192.0.2.99/32,10.0.0.1/32" in info
 
 
 @pytest.mark.parametrize("acl", [
@@ -224,7 +224,7 @@ def test_bad_pubkey_does_not_use_quota(ca, tmp_path, monkeypatch):
     {"hosts": {"w680": {"From": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},   # 欄位大小寫打錯
     {"host": {"w680": {"from": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},    # 頂層打錯
     {"hosts": [], "grants": {"claude": {"w680": ["ro"]}}},
-    {"hosts": {"192.168.100.69": {"from": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},  # 對不上
+    {"hosts": {"192.0.2.69": {"from": "10.0.0.1/32"}}, "grants": {"claude": {"w680": ["ro"]}}},  # 對不上
     {"max_minutes": 1e999, "grants": {"claude": {"w680": ["ro"]}}},
     {"max_minutes": 0, "grants": {"claude": {"w680": ["ro"]}}},
     {"max_minutes": 61, "grants": {"claude": {"w680": ["ro"]}}},
@@ -261,7 +261,7 @@ def test_duplicate_keys_fail_closed(ca, tmp_path, text):
         ssh_certs.issue("claude", "w680", pub)
 
 
-@pytest.mark.parametrize("frm", ["192.168.100.99/2", "0.0.0.0/0", "::/0", "10.0.0.0/8"])
+@pytest.mark.parametrize("frm", ["192.0.2.99/2", "0.0.0.0/0", "::/0", "10.0.0.0/8"])
 def test_too_wide_from_refused(ca, tmp_path, frm):
     (ca / "acl.json").write_text(json.dumps({"hosts": {"w680": {"from": frm}}, "grants": {"claude": {"w680": ["ro"]}}}),
                                  encoding="utf-8")

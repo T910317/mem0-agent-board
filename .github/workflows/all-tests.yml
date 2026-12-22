@@ -1,0 +1,27 @@
+# 每個 PR 都把全部測試跑一遍（security-tests 只跑其中十幾檔）。
+# 2026-12-22 發現有測試在 main 上壞了好幾天沒人知道，就是因為沒有地方會跑到它。
+name: all-tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 新舊版對照要拿 v1.0.0 的程式
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r server/requirements.txt pytest==9.2.0 pgserver==0.1.4
+      - name: 全部測試（每檔一個程序，四個一起跑）
+        run: python tools/run_all_tests.py --strict

@@ -122,8 +122,8 @@ with admin() as c:
 
 
 def db_url(name):
-    base, _, _ = dsn.rpartition("/")
-    return f"{base}/{name}"
+    head, sep, query = dsn.partition("?")  # pgserver 給的是 postgresql://postgres:@/postgres?host=/暫存路徑，資料庫名在 ? 前面
+    return f"{head.rpartition('/')[0]}/{name}{sep}{query}"
 
 
 # history.db：每筆 ADD，r0 一筆 UPDATE，一筆早就刪掉的 DELETE，一筆編號壞掉的
