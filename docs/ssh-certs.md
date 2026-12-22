@@ -136,7 +136,7 @@ Match User claude-ro,claude-rw
     AuthorizedKeysFile none
     PasswordAuthentication no
     KbdInteractiveAuthentication no
-    ChannelTimeout session=30m
+    ChannelTimeout session*=30m
     UnusedConnectionTimeout 5m
 ```
 

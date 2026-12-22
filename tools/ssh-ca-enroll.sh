@@ -45,6 +45,7 @@ die() { echo "✗ $*" >&2; exit 1; }
 say() { echo "$*"; }
 usage() { sed -n '2,15p' "$0"; exit 2; }
 fake() { [[ -n $ROOT ]]; }
+val() { [[ $# -ge 2 && -n $2 ]] || die "$1 後面要接一個值"; printf '%s' "$2"; }  # 選項的值；沒給就講清楚，不要默默結束
 
 need_root() {
   fake && return 0
@@ -74,11 +75,13 @@ read_ca() {
   if grep -qE 'PRIVATE KEY|b3BlbnNzaC1rZXktdjE' "$f"; then
     die "這看起來是私鑰！只能放 CA 的公鑰（ca_key.pub）。私鑰絕對不要帶到別台機器上（內容沒有印出來）"
   fi
-  line=$(grep -vE '^[[:space:]]*(#|$)' "$f" || true)
+  line=$(tr -d '\r' < "$f" | grep -vE '^[[:space:]]*(#|$)' || true)
   [[ $(printf '%s\n' "$line" | wc -l) -eq 1 && -n $line ]] || die "CA 公鑰檔要剛好一行"
   [[ $line =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[[:space:]]+[A-Za-z0-9+/=]+([[:space:]].*)?$ ]] \
     || die "CA 公鑰檔的內容不是一行 SSH 公鑰"
-  ssh-keygen -lf "$f" >/dev/null 2>&1 || die "ssh-keygen 讀不懂這個 CA 公鑰檔"
+  local t; t=$(mktemp); printf '%s\n' "$line" > "$t"
+  if ! ssh-keygen -lf "$t" >/dev/null 2>&1; then rm -f "$t"; die "ssh-keygen 讀不懂這個 CA 公鑰檔"; fi
+  rm -f "$t"
   printf '%s\n' "$line"
 }
 
@@ -87,10 +90,22 @@ fp_of_line() { local t; t=$(mktemp); printf '%s\n' "$1" > "$t"; ssh-keygen -lf "
 ca_fingerprints() {
   [[ -f $CA_FILE ]] || return 0
   local line
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n $line ]]; do  # 最後一行沒有換行也要讀到
     [[ -z $line || $line == \#* ]] && continue
     fp_of_line "$line"
   done < "$CA_FILE"
+}
+
+# 檔尾沒有換行就補一個：不然接著寫的那一行會黏在別人的最後一行後面
+end_newline() { [[ ! -s $1 ]] || [[ -z $(tail -c1 "$1") ]] || echo >> "$1"; }
+
+# 我們管的兩段標記要嘛都沒有、要嘛頭尾各一個。少了一邊就停手：照樣往下做會把後面整份設定當成「我們那一段」刪掉。
+markers_ok() {
+  local b e pair
+  for pair in "$TOP_BEGIN|$TOP_END" "$MATCH_BEGIN|$MATCH_END"; do
+    b=$(grep -cxF -- "${pair%%|*}" "$SSHD_CONFIG" || true); e=$(grep -cxF -- "${pair##*|}" "$SSHD_CONFIG" || true)
+    [[ $b == "$e" && $b -le 1 ]] || die "sshd 設定裡 roundtable-ssh-ca 的標記行不成對（有人手動刪改過）。請先把那幾行標記和中間的內容手動整理好再跑，這支不敢猜"
+  done
 }
 
 # 把檔案裡我們管的那一段（含頭尾標記）拿掉，印出剩下的。
@@ -108,8 +123,9 @@ backup() {
   local d
   d=$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)
   mkdir -p "$d"; chmod 700 "$d"
-  cp -a "$SSHD_CONFIG" "$d/sshd_config"
-  [[ -f $CA_FILE ]] && cp -a "$CA_FILE" "$d/roundtable_ca.pub"
+  cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$d/sshd_config"   # -L：sshd_config 是連結時要抄內容，不是抄連結
+  [[ ! -L $d/sshd_config ]] || die "備份失敗（抄到的是連結）"
+  if [[ -f $CA_FILE ]]; then cp -L --preserve=mode,timestamps "$CA_FILE" "$d/roundtable_ca.pub"; fi
   echo "$d"
 }
 
@@ -120,7 +136,11 @@ sshd_test() { fake && [[ -z ${RT_ENROLL_SSHD_TEST:-} ]] && return 0; sshd -t -f 
 reload_sshd() {
   fake && return 0
   if [[ -d /run/systemd/system ]]; then
-    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || die "sshd 重新載入失敗；設定已寫好且檢查過，請手動 systemctl reload ssh"
+    local unit=""
+    if systemctl is-active --quiet ssh 2>/dev/null; then unit=ssh; elif systemctl is-active --quiet sshd 2>/dev/null; then unit=sshd; fi
+    # 新版 Ubuntu 的 sshd 平常不常駐，有人連進來才啟動：沒在跑就不用載入，下一條連線自然讀新設定
+    if [[ -z $unit ]]; then say "✓ sshd 目前沒有常駐程序，下一條連線就會用新設定"; return 0; fi
+    systemctl reload "$unit" || die "sshd 重新載入失敗；設定已寫好且檢查過，請手動 systemctl reload $unit"
   elif [[ -f /run/sshd.pid ]]; then
     kill -HUP "$(cat /run/sshd.pid)"
   else
@@ -154,11 +174,12 @@ cmd_check() {
   fake && return 0
   # 還剩幾把長期鑰匙：只數行數，不印內容。這個數字降到 0（或只剩緊急那把）才算真的改成中心發放。
   n=0
+  local c f home
   while IFS=: read -r u _ _ _ _ home _; do
     for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
       [[ -f $f ]] || continue
-      local c f; c=$(grep -cvE '^[[:space:]]*(#|$)' "$f" || true)
-      (( c > 0 )) && { say "longlived_keys: $u $c"; n=$((n + c)); }
+      c=$(grep -cvE '^[[:space:]]*(#|$)' "$f" || true)
+      if (( c > 0 )); then say "longlived_keys: $u $c"; n=$((n + c)); fi
     done
   done < /etc/passwd
   if [[ -f /etc/pve/priv/authorized_keys ]]; then say "note: 這是 PVE 節點，root 的名單是整個叢集共用的 /etc/pve/priv/authorized_keys"; fi
@@ -170,10 +191,10 @@ cmd_install() {
   local name="" ca="" modes="ro,rw" maxsess=20 reload=1
   while [[ $# -gt 0 ]]; do
     case $1 in
-      --name) name=${2:-}; shift 2 ;;
-      --ca) ca=${2:-}; shift 2 ;;
-      --modes) modes=${2:-}; shift 2 ;;
-      --max-session) maxsess=${2:-}; shift 2 ;;
+      --name) name=$(val "$@"); shift 2 ;;
+      --ca) ca=$(val "$@"); shift 2 ;;
+      --modes) modes=$(val "$@"); shift 2 ;;
+      --max-session) maxsess=$(val "$@"); shift 2 ;;
       --no-reload) reload=0; shift ;;
       *) usage ;;
     esac
@@ -189,10 +210,12 @@ cmd_install() {
 
   if ! fake; then
     # 這台已經信任別的 CA：不去蓋。
-    local cur; cur=$(sshd -T -f "$SSHD_CONFIG" 2>/dev/null | awk 'tolower($1)=="trustedusercakeys"{print $2}')
+    local cur all
+    all=$(sshd -T -f "$SSHD_CONFIG" 2>&1) || die "這台現在的 sshd 設定本身就有問題（sshd -T 跑不過），先修好再接入。這支什麼都還沒改"
+    cur=$(awk 'tolower($1)=="trustedusercakeys"{print $2}' <<< "$all")
     [[ -z $cur || $cur == none || $cur == "$CA_FILE_REAL" ]] \
       || die "這台的 sshd 已經設了別的 TrustedUserCAKeys（$cur）。兩顆章要並存請先人工確認，這支不會去蓋它"
-    cur=$(sshd -T -f "$SSHD_CONFIG" 2>/dev/null | awk 'tolower($1)=="authorizedprincipalsfile"{print $2}')
+    cur=$(awk 'tolower($1)=="authorizedprincipalsfile"{print $2}' <<< "$all")
     [[ -z $cur || $cur == none || $cur == "$PRINC_DIR_REAL/%u" ]] \
       || die "這台的 sshd 已經設了別的 AuthorizedPrincipalsFile（$cur），這支不會去蓋它"
     # 帳號已存在就檢查：在高權限群組裡等於拿到 root，不能當訪客帳號。
@@ -205,13 +228,14 @@ cmd_install() {
     done
   fi
 
+  markers_ok
   local bk; bk=$(backup)
   say "✓ 備份在 $bk"
 
   # 1. CA 公鑰（已經有別顆在裡面就保留：換章期間兩顆並存）
   mkdir -p "$(dirname "$CA_FILE")" "$PRINC_DIR"
   local fp; fp=$(fp_of_line "$ca_line")
-  if ! ca_fingerprints | grep -qxF "$fp"; then printf '%s\n' "$ca_line" >> "$CA_FILE"; fi
+  if ! ca_fingerprints | grep -qxF "$fp"; then touch "$CA_FILE"; end_newline "$CA_FILE"; printf '%s\n' "$ca_line" >> "$CA_FILE"; fi
   chmod 644 "$CA_FILE"
 
   # 2. 帳號與主體
@@ -220,6 +244,7 @@ cmd_install() {
     if ! fake; then
       id "$u" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --comment "roundtable $mode (cert only)" "$u"
       passwd -l "$u" >/dev/null
+      chage -E -1 "$u"   # rollback 會把帳號設成過期；重新接入要解開
     fi
     printf '%s-%s\n' "$name" "$mode" > "$PRINC_DIR/$u"
     chmod 644 "$PRINC_DIR/$u"
@@ -230,40 +255,66 @@ cmd_install() {
   done
   chmod 755 "$PRINC_DIR"
 
-  # 3. sshd 設定：全域兩行放最前面（一定在所有 Match 之前，而且先讀到的算數）；帳號那段放最後面。
-  local tmp userlist; tmp=$(mktemp); userlist=$(IFS=,; echo "${USER_OF[ro]},${USER_OF[rw]}")
+  # 3. sshd 設定。sshd 的規則是「同一個設定，先讀到的算數」：
+  #    全域兩行放檔案最前面；帳號那段插在第一個既有 Match 之前（才不會被別人的 Match 搶先），沒有 Match 就放檔尾。
+  local tmp rest block userlist; tmp=$(mktemp); rest=$(mktemp); block=$(mktemp)
+  userlist="${USER_OF[ro]},${USER_OF[rw]}"
+  strip_block "$SSHD_CONFIG" "$TOP_BEGIN" "$TOP_END" | strip_block /dev/stdin "$MATCH_BEGIN" "$MATCH_END" | tr -d '\r' > "$rest"
+  end_newline "$rest"
   {
-    echo "$TOP_BEGIN"
-    echo "TrustedUserCAKeys $CA_FILE_REAL"
-    echo "AuthorizedPrincipalsFile $PRINC_DIR_REAL/%u"
-    echo "$TOP_END"
-    strip_block "$SSHD_CONFIG" "$TOP_BEGIN" "$TOP_END" | strip_block /dev/stdin "$MATCH_BEGIN" "$MATCH_END"
     echo "$MATCH_BEGIN"
     echo "Match User $userlist"
     echo "    AuthorizedKeysFile none"
     echo "    PasswordAuthentication no"
     if ver_ge 8 7; then echo "    KbdInteractiveAuthentication no"; else echo "    ChallengeResponseAuthentication no"; fi
     echo "    AllowTcpForwarding no"
+    echo "    AllowStreamLocalForwarding no"
     echo "    AllowAgentForwarding no"
     echo "    X11Forwarding no"
     echo "    PermitTunnel no"
     if ver_ge 9 2; then
-      echo "    ChannelTimeout session=30m"
+      echo "    ChannelTimeout session*=30m"
       echo "    UnusedConnectionTimeout 5m"
     fi
+    echo "Match all"   # 把這一段關起來：之後有人往檔尾加設定，才不會掉進「只對訪客帳號生效」的區塊
     echo "$MATCH_END"
+  } > "$block"
+  {
+    echo "$TOP_BEGIN"
+    echo "TrustedUserCAKeys $CA_FILE_REAL"
+    echo "AuthorizedPrincipalsFile $PRINC_DIR_REAL/%u"
+    echo "$TOP_END"
+    awk -v blk="$block" '
+      !done && tolower($0) ~ /^[ \t]*match[ \t]/ { while ((getline l < blk) > 0) print l; done = 1 }
+      { print }
+      END { if (!done) while ((getline l < blk) > 0) print l }' "$rest"
   } > "$tmp"
+  rm -f "$rest" "$block"
   write_in_place "$SSHD_CONFIG" "$tmp"
 
   if ! sshd_test; then
     cat "$bk/sshd_config" > "$SSHD_CONFIG"
     die "sshd 設定檢查不過，已自動還原成原本的設定、沒有載入。這台的 sshd 沒有受影響"
   fi
+  # 載入之前先看「實際會生效的值」：別的片段（sshd_config.d、更前面的 Match）先設了同一項，我們這段就輸了
+  if ! fake; then
+    local eff want
+    for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
+      eff=$(sshd -T -f "$SSHD_CONFIG" -C "user=$u,host=x,addr=127.0.0.1" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+      for want in "authorizedkeysfile none" "passwordauthentication no" "allowtcpforwarding no" "allowagentforwarding no" \
+                  "trustedusercakeys $CA_FILE_REAL" "authorizedprincipalsfile $PRINC_DIR_REAL/%u"; do
+        if ! grep -qxF "$want" <<< "$eff"; then
+          cat "$bk/sshd_config" > "$SSHD_CONFIG"
+          die "帳號 $u 實際生效的設定不是「$want」（這台有別的 sshd 片段先設了同一項）。已自動還原、沒有載入；請先看 /etc/ssh/sshd_config.d/ 和主設定檔最前面"
+        fi
+      done
+    done
+  fi
 
   # 4. 關掉「留後門」的路：排程、登出後常駐、開 linger
   local f c
   for f in "$ROOT/etc/cron.deny" "$ROOT/etc/at.deny"; do
-    mkdir -p "$(dirname "$f")"; touch "$f"
+    mkdir -p "$(dirname "$f")"; touch "$f"; end_newline "$f"
     for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do grep -qxF "$u" "$f" || echo "$u" >> "$f"; done
   done
   mkdir -p "$(dirname "$LOGIND")"
@@ -290,13 +341,18 @@ EOF
   mkdir -p "$(dirname "$CLEANUP")" "$(dirname "$CRON")"
   cat > "$CLEANUP" <<EOF
 #!/bin/sh
-# ssh-ca-enroll.sh 產生：訪客帳號只要有任何程序活超過 ${maxsess} 分鐘，就把那個帳號的程序全部清掉。
+# ssh-ca-enroll.sh 產生。訪客帳號出現下面任一種情況，就把那個帳號的程序全部清掉：
+#   1. 有程序活超過 ${maxsess} 分鐘（連線本身也是一個程序，所以一條連線最多活這麼久）
+#   2. 已經沒有任何 SSH 連線，卻還有程序在跑（登出後留下來的；一直換新程序躲年齡檢查的也算）
 MAX=\$(( ${maxsess} * 60 ))
 for u in ${USER_OF[ro]} ${USER_OF[rw]}; do
   uid=\$(id -u "\$u" 2>/dev/null) || continue
   loginctl disable-linger "\$u" 2>/dev/null
-  old=\$(ps -o etimes= -u "\$u" 2>/dev/null | awk -v m="\$MAX" '\$1 > m {n++} END {print n + 0}')
-  [ "\$old" -gt 0 ] || continue
+  procs=\$(ps -o etimes=,comm= -u "\$u" 2>/dev/null) || continue
+  [ -n "\$procs" ] || continue
+  old=\$(printf '%s\\n' "\$procs" | awk -v m="\$MAX" '\$1 > m {n++} END {print n + 0}')
+  live=\$(printf '%s\\n' "\$procs" | awk '\$2 ~ /^sshd/ {n++} END {print n + 0}')
+  [ "\$old" -gt 0 ] || [ "\$live" -eq 0 ] || continue
   systemctl kill -s KILL "user-\$uid.slice" 2>/dev/null
   pkill -KILL -u "\$u"
 done
@@ -308,11 +364,7 @@ EOF
 
   if (( reload )); then reload_sshd; else say "！--no-reload：設定已寫好、還沒載入"; fi
   if ! fake; then
-    for u in "${users[@]}"; do
-      effective "$u" | grep -qi "^authorizedkeysfile none" || die "$u 的 AuthorizedKeysFile 沒有變成 none（多半是 sshd_config.d 裡別的片段先設了），請檢查；可用 rollback 退回"
-      effective "$u" | grep -qi "^trustedusercakeys $CA_FILE_REAL" || die "$u 的 TrustedUserCAKeys 沒有生效，請檢查；可用 rollback 退回"
-    done
-    command -v systemctl >/dev/null && say "！登出後清程序（KillUserProcesses）要下次開機或 systemctl restart systemd-logind 才生效；在那之前靠每 5 分鐘的清場"
+    if [[ -d /run/systemd/system ]]; then say "！登出後清程序（KillUserProcesses）要下次開機才生效；在那之前靠每 5 分鐘的清場"; fi
   fi
   say "✓ 這台現在認的章：$(ca_fingerprints | paste -sd, -)"
   say "✓ 接入完成。接下來請使用者在圓桌主機的 acl.json 加上這台："
@@ -324,12 +376,13 @@ EOF
 # ── add-ca／drop-ca：換章（先兩顆都認，新的測通再拿掉舊的） ──
 cmd_add_ca() {
   local ca=""
-  while [[ $# -gt 0 ]]; do case $1 in --ca) ca=${2:-}; shift 2 ;; *) usage ;; esac; done
+  while [[ $# -gt 0 ]]; do case $1 in --ca) ca=$(val "$@"); shift 2 ;; *) usage ;; esac; done
   need_root; need_linux
   [[ -f $CA_FILE ]] || die "這台還沒接入（沒有 $CA_FILE_REAL），先跑 install"
   local line fp; line=$(read_ca "$ca"); fp=$(fp_of_line "$line")
   if ca_fingerprints | grep -qxF "$fp"; then say "這顆章已經在名單裡：$fp"; return 0; fi
   local bk; bk=$(backup)
+  end_newline "$CA_FILE"
   printf '%s\n' "$line" >> "$CA_FILE"
   say "✓ 已加入 $fp（備份在 $bk）。現在認的章：$(ca_fingerprints | paste -sd, -)"
   say "  sshd 每次登入都重讀這個檔，不用重新載入。用新章簽一張測通之後，再跑 drop-ca 拿掉舊的。"
@@ -337,14 +390,14 @@ cmd_add_ca() {
 
 cmd_drop_ca() {
   local want=""
-  while [[ $# -gt 0 ]]; do case $1 in --fingerprint) want=${2:-}; shift 2 ;; *) usage ;; esac; done
+  while [[ $# -gt 0 ]]; do case $1 in --fingerprint) want=$(val "$@"); shift 2 ;; *) usage ;; esac; done
   need_root; need_linux
   [[ $want =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--fingerprint 要給完整的 SHA256:…（check 印出來的那串）"
   [[ -f $CA_FILE ]] || die "這台還沒接入"
   ca_fingerprints | grep -qxF "$want" || die "名單裡沒有這顆章"
-  [[ $(ca_fingerprints | wc -l) -ge 2 ]] || die "這是最後一顆章，拿掉就沒有任何憑證進得來。先 add-ca 加新的"
+  [[ $(ca_fingerprints | sort -u | wc -l) -ge 2 ]] || die "這是最後一顆章，拿掉就沒有任何憑證進得來。先 add-ca 加新的"
   local bk tmp line; bk=$(backup); tmp=$(mktemp)
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n $line ]]; do
     if [[ -n $line && $line != \#* && $(fp_of_line "$line") == "$want" ]]; then continue; fi
     printf '%s\n' "$line"
   done < "$CA_FILE" > "$tmp"
@@ -358,10 +411,11 @@ cmd_rollback() {
   need_root; need_linux
   local bk; bk=$(latest_backup)
   [[ -n $bk && -f $bk/sshd_config ]] || die "找不到備份（$BACKUP_BASE/backup-rt-ssh-ca-*）"
+  markers_ok
   local tmp; tmp=$(mktemp)
   # 只拿掉我們加的兩段，不整檔蓋回去：備份之後別人改的 sshd 設定要留著
   strip_block "$SSHD_CONFIG" "$TOP_BEGIN" "$TOP_END" | strip_block /dev/stdin "$MATCH_BEGIN" "$MATCH_END" > "$tmp"
-  cp -a "$SSHD_CONFIG" "$bk/sshd_config.before-rollback"
+  cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$bk/sshd_config.before-rollback"
   write_in_place "$SSHD_CONFIG" "$tmp"
   if ! sshd_test; then
     cat "$bk/sshd_config.before-rollback" > "$SSHD_CONFIG"
@@ -371,13 +425,18 @@ cmd_rollback() {
   rmdir "$PRINC_DIR" 2>/dev/null || true
   reload_sshd
   if ! fake; then
-    local u
+    local u home
     for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
       id "$u" >/dev/null 2>&1 || continue
-      passwd -l "$u" >/dev/null; pkill -KILL -u "$u" 2>/dev/null || true
+      # 我們那段 Match 拿掉後，sshd 又會去讀訪客家目錄的 authorized_keys；鎖密碼擋不住鑰匙登入。
+      # 所以把帳號設成「已過期」（sshd 會拒絕），並清掉它家目錄裡可能被塞的鑰匙。
+      passwd -l "$u" >/dev/null; usermod --expiredate 1 "$u"
+      home=$(getent passwd "$u" | cut -d: -f6)
+      if [[ -n $home && $home != / && -d $home/.ssh ]]; then rm -rf "${home:?}/.ssh"; fi
+      pkill -KILL -u "$u" 2>/dev/null || true
     done
   fi
-  say "✓ 已退回：這台不再認圓桌的章。兩個訪客帳號留著但鎖住、沒有任何登入方式（要刪：userdel -r claude-ro claude-rw）。"
+  say "✓ 已退回：這台不再認圓桌的章。兩個訪客帳號留著但設成過期、沒有任何登入方式（要刪：userdel -r claude-ro claude-rw）。"
   say "  cron.deny／at.deny 裡的兩行留著，無害。原本的長期鑰匙從頭到尾沒動過。"
 }
 

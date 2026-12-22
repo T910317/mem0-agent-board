@@ -61,13 +61,16 @@ def test_install_writes_everything(box, tmp_path):
     lines = cfg(box).splitlines()
     assert lines[1] == "TrustedUserCAKeys /etc/ssh/roundtable_ca.pub"       # 全域兩行在最前面：一定早於任何 Match
     assert lines[2] == "AuthorizedPrincipalsFile /etc/ssh/principals/%u"
-    first_match = next(i for i, x in enumerate(lines) if x.startswith("Match "))
-    assert first_match > 3 and lines[first_match] == "Match Group admins"   # 原本的 Match 還在、而且在全域之後
-    tail = "\n".join(lines[lines.index("Match User claude-ro,claude-rw"):])
+    ours, theirs = lines.index("Match User claude-ro,claude-rw"), lines.index("Match Group admins")
+    assert 3 < ours < theirs                    # 在全域設定之後、別人的 Match 之前（先讀到的算數，才不會被搶先）
+    assert all(not x.startswith("Match ") for x in lines[:ours])
+    block = lines[ours:theirs]
     for want in ("AuthorizedKeysFile none", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
-                 "AllowTcpForwarding no", "AllowAgentForwarding no", "ChannelTimeout session=30m", "UnusedConnectionTimeout 5m"):
-        assert want in tail
-    assert lines.index("Match User claude-ro,claude-rw") > first_match      # 帳號那段在最後面，不會吃掉別人的設定
+                 "AllowTcpForwarding no", "AllowStreamLocalForwarding no", "AllowAgentForwarding no",
+                 "ChannelTimeout session*=30m", "UnusedConnectionTimeout 5m"):
+        assert "    " + want in block
+    assert block[-2] == "Match all"             # 這段有關起來：後面接什麼都不會掉進訪客專用的區塊
+    assert lines[lines.index("Subsystem sftp /usr/lib/openssh/sftp-server") + 1] == ""  # 原本的全域設定沒被移位
     for keep in ORIG.splitlines():
         assert keep in lines                                                # 原本每一行都還在
     assert (box / "etc/ssh/principals/claude-ro").read_text() == "w680-ro\n"
@@ -131,8 +134,8 @@ def test_bad_config_auto_restored(box, tmp_path):
 @pytest.mark.parametrize("version,has,hasnt", [
     ("8.4", ["ChallengeResponseAuthentication no"], ["KbdInteractiveAuthentication", "ChannelTimeout", "UnusedConnectionTimeout"]),
     ("8.9", ["KbdInteractiveAuthentication no"], ["ChannelTimeout", "UnusedConnectionTimeout", "ChallengeResponse"]),
-    ("9.2", ["KbdInteractiveAuthentication no", "ChannelTimeout session=30m"], ["ChallengeResponse"]),
-    ("10.0", ["KbdInteractiveAuthentication no", "ChannelTimeout session=30m"], ["ChallengeResponse"]),
+    ("9.2", ["KbdInteractiveAuthentication no", "ChannelTimeout session*=30m"], ["ChallengeResponse"]),
+    ("10.0", ["KbdInteractiveAuthentication no", "ChannelTimeout session*=30m"], ["ChallengeResponse"]),
 ])
 def test_old_openssh_gets_only_what_it_knows(box, tmp_path, version, has, hasnt):
     assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), version=version).returncode == 0
@@ -231,3 +234,96 @@ def test_check_changes_nothing(box):
     r = run(box, "check")
     assert r.returncode == 0 and "ca_trusted=\n" in r.stdout
     assert sorted(p.relative_to(box) for p in box.rglob("*")) == before and cfg(box) == ORIG
+
+
+# ── 盲審抓到的（2026-12-23）──
+
+def _sshd_env(tmp_path):
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
+    if not sshd:
+        pytest.skip("這台沒有 sshd")
+    hk = tmp_path / "hostkey"
+    _keygen(hk)
+    return {"PATH": os.path.dirname(sshd) + os.pathsep + os.environ["PATH"], "RT_ENROLL_SSHD_TEST": str(hk)}
+
+
+def test_no_match_in_config_block_goes_last_and_is_closed(box, tmp_path):
+    (box / "etc/ssh/sshd_config").write_text("PasswordAuthentication yes\nPort 22")  # 沒有 Match、最後一行沒換行
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    lines = cfg(box).splitlines()
+    assert "Port 22" in lines and lines.index("Port 22") < lines.index("Match User claude-ro,claude-rw")
+    assert lines[-2] == "Match all"
+
+
+def test_symlinked_config_survives_failed_check(box, tmp_path):
+    env = _sshd_env(tmp_path)
+    real = tmp_path / "real_sshd_config"
+    broken = "PasswordAuthentication yes\nBogusDirective yes\n"
+    real.write_text(broken)
+    (box / "etc/ssh/sshd_config").unlink()
+    (box / "etc/ssh/sshd_config").symlink_to(real)
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), env=env)
+    assert r.returncode != 0 and "自動還原" in r.stderr
+    assert real.read_text() == broken                                   # 不能被清成空檔
+    assert (box / "etc/ssh/sshd_config").is_symlink()
+    bk = list((box / "root").glob("backup-rt-ssh-ca-*/sshd_config"))[0]
+    assert not bk.is_symlink() and bk.read_text() == broken             # 備份是內容，不是連結
+
+
+@pytest.mark.parametrize("drop", ["# <<< roundtable-ssh-ca 全域 <<<", "# >>> roundtable-ssh-ca 帳號", "# <<< roundtable-ssh-ca 帳號 <<<"])
+@pytest.mark.parametrize("cmd", ["install", "rollback"])
+def test_unbalanced_markers_refused(box, tmp_path, drop, cmd):
+    ca = _keygen(tmp_path / "ca")
+    run(box, "install", "--name", "w680", "--ca", str(ca))
+    damaged = "\n".join(x for x in cfg(box).splitlines() if not x.startswith(drop)) + "\n"
+    (box / "etc/ssh/sshd_config").write_text(damaged, encoding="utf-8")
+    r = run(box, *(["install", "--name", "w680", "--ca", str(ca)] if cmd == "install" else ["rollback"]))
+    assert r.returncode != 0 and "不成對" in r.stderr
+    assert cfg(box) == damaged                                          # 一個字都沒動（以前會把後面整份設定刪掉）
+
+
+def test_deny_files_without_trailing_newline(box, tmp_path):
+    (box / "etc/cron.deny").write_text("mallory")
+    run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
+    assert (box / "etc/cron.deny").read_text().split() == ["mallory", "claude-ro", "claude-rw"]
+
+
+def test_ca_file_odd_shapes(box, tmp_path):
+    old, new = _keygen(tmp_path / "old"), _keygen(tmp_path / "new")
+    run(box, "install", "--name", "w680", "--ca", str(old))
+    cafile = box / "etc/ssh/roundtable_ca.pub"
+    cafile.write_text(old.read_text().strip())                          # 最後一行沒有換行
+    assert f"ca_trusted={_fp(old)}" in run(box, "check").stdout
+    assert run(box, "add-ca", "--ca", str(new)).returncode == 0
+    assert cafile.read_text() == old.read_text() + new.read_text()      # 沒有黏在同一行
+    cafile.write_text(old.read_text() + old.read_text())                # 同一顆章寫了兩行
+    r = run(box, "drop-ca", "--fingerprint", _fp(old))
+    assert r.returncode != 0 and "最後一顆" in r.stderr and cafile.read_text().strip()
+
+
+def test_crlf_ca_file_cleaned(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    crlf = tmp_path / "crlf.pub"
+    crlf.write_bytes(ca.read_bytes().replace(b"\n", b"\r\n"))
+    assert run(box, "install", "--name", "w680", "--ca", str(crlf)).returncode == 0
+    assert b"\r" not in (box / "etc/ssh/roundtable_ca.pub").read_bytes()
+
+
+def test_crlf_sshd_config_cleaned(box, tmp_path):
+    env = _sshd_env(tmp_path)
+    (box / "etc/ssh/sshd_config").write_bytes(b"PasswordAuthentication yes\r\nMatch Group admins\r\n    X11Forwarding yes\r\n")
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), version="", env=env).returncode == 0
+    assert "Match User claude-ro,claude-rw" in cfg(box)
+
+
+@pytest.mark.parametrize("args", [["install", "--name"], ["install", "--ca"], ["drop-ca", "--fingerprint"], ["add-ca", "--ca"]])
+def test_option_without_value_says_so(box, args):
+    r = run(box, *args)
+    assert r.returncode != 0 and "後面要接一個值" in r.stderr
+
+
+def test_cleanup_kills_orphans_without_session(box, tmp_path):
+    run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
+    clean = (box / "usr/local/sbin/roundtable-ssh-cleanup").read_text()
+    assert "/^sshd/" in clean and '"$live" -eq 0' in clean              # 沒有連線還有程序在跑＝清掉（擋一直換新程序躲年齡的）
+    assert subprocess.run(["sh", "-n", str(box / "usr/local/sbin/roundtable-ssh-cleanup")]).returncode == 0
