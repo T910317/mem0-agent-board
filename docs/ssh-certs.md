@@ -95,6 +95,22 @@ chmod 600 ca_key
 
 把 `ca_key.pub` 放上去，再讓 sshd 只認「這台的主體」。唯讀／可寫靠**兩個不同的帳號**分開（唯讀帳號本身沒有寫入權限）。
 
+**Linux 一支做完**：下面這一節的手動步驟（章、兩個帳號、sshd 兩段設定、關後門、定期清場）已經包成 `tools/ssh-ca-enroll.sh`。把它和 `ca_key.pub` 放到那台機器上，以 root 執行：
+
+```bash
+sudo bash ssh-ca-enroll.sh check                              # 只看不改：現在認哪顆章、還剩幾把長期鑰匙
+sudo bash ssh-ca-enroll.sh install --name w680 --ca ca_key.pub  # 接入（--modes ro 只開唯讀）
+sudo bash ssh-ca-enroll.sh rollback                           # 退回接入前的 sshd 設定
+```
+
+- 不動任何人的 `authorized_keys`，現有連線不會斷；改之前先備份，`sshd -t` 檢查不過就自動還原、不載入。可以重複執行。
+- 會依那台的 OpenSSH、polkit 版本決定寫哪些設定（舊版不認得的不寫）。這台已經在用別的 CA 就停手。
+- 清場跟手動版不同：不是每 5 分鐘無條件清一次，而是訪客帳號有程序活超過 `--max-session`（預設 20 分鐘）才整個清掉，短工作不會做到一半被砍。
+- 換 CA（換章）：`add-ca --ca 新的.pub`（新舊並存）→ 用新章簽一張測通 → `drop-ca --fingerprint SHA256:…`（拿掉舊的；最後一顆不給拿）。
+- 只支援 Linux。macOS、Windows、群暉照下面手動做。
+
+以下是它做的事，手動設定或想知道細節時看：
+
 Linux（`/etc/ssh/sshd_config` 加兩行，**一定要放在所有 `Match` 區塊之前**，然後 `sudo sshd -t && systemctl reload ssh`）：
 
 ```
