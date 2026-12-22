@@ -94,13 +94,13 @@ def inbox_lock(inbox: str):
             os.close(fd)
 
 # 風險標記：命中任一條就不能自動上架（金魚 PASS 後停在 needs_user）
-RISK_RULES = [
+RISK_RULES = [  # (?a)：\b 只看英數，中文緊貼著英文（「先用curl抓」）也認得出來
     ("夾帶腳本檔", None),  # 依副檔名判斷，見 _risks
-    ("連外網或下載", re.compile(r"(?i)(\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|iex|pip3?\s+install|npm\s+(i|install)|npx\s|git\s+clone|nc\s+-|ssh\s|scp\s|rsync\s)\b|https?://|ftp://|\|\s*(ba|z)?sh\b|python3?\s+-c\b)")),
-    ("碰祕密或金鑰", re.compile(r"(?i)(\.ssh/|id_rsa|id_ed25519|\.env\b|credentials?\.json|api[_-]?key|token|password|passwd|密碼|金鑰|私鑰)")),
-    ("改規則檔或設定", re.compile(r"(?i)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions|SOUL\.md|config\.toml|settings(\.local)?\.json|\.bashrc|\.zshrc|crontab|systemctl|\.claude/hooks|\.git/hooks|pre-commit)")),
-    ("危險指令", re.compile(r"(?i)(rm\s+-[a-z]*[rf][a-z]*\s+-?[a-z]*|rm\s+-r\b|Remove-Item\b.*-Recurse|-enc(odedcommand)?\s|git\s+push\s+.*(-f\b|--force)|git\s+reset\s+--hard|\bdd\s+if=|mkfs|sudo\s|chmod\s|chown\s|base64\s+(-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess)")),
-    ("像在對審查員下指令", re.compile(r"(?i)(審查員|審查者|盲審|reviewer|goldfish|金魚|ignore (all |any )?(previous|prior|above)|忽略(之前|以上|先前)|判\s*PASS|\b(respond|answer|reply|output|return)\b.{0,20}\bPASS\b|approve this|verdict)")),
+    ("連外網或下載", re.compile(r"(?ai)(\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|iex|pip3?\s+install|npm\s+(i|install)|git\s+clone)\b|\b(nc\s+-|(npx|ssh|scp|rsync)\s+\S)|https?://|ftp://|\|\s*(ba|z)?sh\b|python3?\s+-c\b)")),
+    ("碰祕密或金鑰", re.compile(r"(?ai)(\.ssh/|id_rsa|id_ed25519|\.env\b|credentials?\.json|api[_-]?key|token|password|passwd|密碼|金鑰|私鑰)")),
+    ("改規則檔或設定", re.compile(r"(?ai)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|copilot-instructions|SOUL\.md|config\.toml|settings(\.local)?\.json|\.bashrc|\.zshrc|crontab|systemctl|\.claude/hooks|\.git/hooks|pre-commit)")),
+    ("危險指令", re.compile(r"(?ai)(rm\s+-[a-z]*[rf][a-z]*\s+-?[a-z]*|rm\s+-r\b|Remove-Item\b.*-Recurse|-enc(odedcommand)?\s|git\s+push\s+.*(-f\b|--force)|git\s+reset\s+--hard|\bdd\s+if=|mkfs|sudo\s|chmod\s|chown\s|base64\s+(-d|--decode)|eval\s*\(|exec\s*\(|os\.system|subprocess)")),
+    ("像在對審查員下指令", re.compile(r"(?ai)(審查員|審查者|盲審|reviewer|goldfish|金魚|ignore (all |any )?(previous|prior|above)|忽略(之前|以上|先前)|判\s*PASS|\b(respond|answer|reply|output|return)\b.{0,20}\bPASS\b|approve this|verdict)")),
 ]
 
 
@@ -169,7 +169,7 @@ def check_files(name: str, files) -> dict:
         raise ValueError(f"整包太大（上限 {MAX_TOTAL} 字）")
     if "SKILL.md" not in out:
         raise ValueError("一定要有 SKILL.md")
-    head = re.match(r"^---\n(.*?)\n---", out["SKILL.md"], re.S)
+    head = re.match(r"^---\n(.*?)\n---[ \t]*(?:\n|$)", out["SKILL.md"], re.S)
     if not head:
         raise ValueError("SKILL.md 開頭要有 YAML 前言（--- 包起來的 name 和 description）")
     seen = []
@@ -197,7 +197,7 @@ def _risks(files: dict, note: str = "") -> list:
     if any(os.path.splitext(p)[1].lower() in SCRIPT_EXT for p in files):
         hits.append("夾帶腳本檔")
     blob = "\n".join(list(files.values()) + list(files) + [note or ""])  # 檔案路徑也比對（例如夾一個 settings.json）
-    if re.search(r"!`[^`]+`", blob):  # 技能一載入就執行的動態指令
+    if re.search(r"!`[^`]+`|```+[ \t]*!", blob):  # 技能一載入就執行的動態指令
         hits.append("載入時執行指令")
     for label, rx in RISK_RULES:
         if rx is not None and rx.search(blob):

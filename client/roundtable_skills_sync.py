@@ -71,13 +71,17 @@ def main() -> int:
     os.makedirs(dest, exist_ok=True)
     skills = json.loads(get(f"{BASE}/manifest.json", token))["skills"]
     want = {s["name"]: s["sha256"] for s in skills}
-    added = updated = skipped = removed = 0
+    added = updated = skipped = removed = failed = 0
     for name in want:
         if not NAME_RE.match(name or ""):
             print(f"共用庫的技能名稱不合規則，整批停止：{name!r}", file=sys.stderr)
             return 2
     for name, sha in want.items():
         d = os.path.join(dest, name)
+        if os.path.islink(d):  # 使用者自己連過來的，不是我們管的
+            skipped += 1
+            print(f"略過（本機是連結）：{name}")
+            continue
         if not inside(dest, d):
             print(f"技能路徑跑出目的資料夾，整批停止：{name!r}", file=sys.stderr)
             return 2
@@ -99,17 +103,19 @@ def main() -> int:
             safe_extract(get(f"{BASE}/{name}.tar.gz", token), name, tmp)
             if not os.path.isfile(os.path.join(tmp, name, "SKILL.md")):
                 raise RuntimeError(f"封包裡沒有 {name}/SKILL.md")
-        except Exception:
+            with open(os.path.join(tmp, name, MARK), "w") as f:
+                f.write(sha)
+            if adopt:  # 原本未受管的同名技能搬去備份（新封包已確認可用）
+                os.makedirs(os.path.expanduser(a.backup), exist_ok=True)
+                shutil.move(d, os.path.join(tempfile.mkdtemp(dir=os.path.expanduser(a.backup), prefix=name + "-"), name))  # 同一個備份區可能放過同名的
+            elif os.path.isdir(d):
+                shutil.rmtree(d)
+            os.rename(os.path.join(tmp, name), d)
+        except Exception as e:  # 一個技能有問題不能擋住其他技能更新、擋住下架的移除
             shutil.rmtree(tmp, ignore_errors=True)
-            raise
-        with open(os.path.join(tmp, name, MARK), "w") as f:
-            f.write(sha)
-        if adopt:  # 原本未受管的同名技能搬去備份（新封包已確認可用）
-            os.makedirs(os.path.expanduser(a.backup), exist_ok=True)
-            shutil.move(d, os.path.join(os.path.expanduser(a.backup), name))
-        elif os.path.isdir(d):
-            shutil.rmtree(d)
-        os.rename(os.path.join(tmp, name), d)
+            failed += 1
+            print(f"失敗：{name}：{e}", file=sys.stderr)
+            continue
         shutil.rmtree(tmp, ignore_errors=True)
         added += is_new
         updated += not is_new
@@ -118,8 +124,8 @@ def main() -> int:
         if name not in want and not os.path.islink(d) and os.path.isfile(os.path.join(d, MARK)):
             shutil.rmtree(d)
             removed += 1
-    print(f"完成：新增 {added}、更新 {updated}、移除 {removed}、略過 {skipped}（共用庫 {len(want)} 個）")
-    return 0
+    print(f"完成：新增 {added}、更新 {updated}、移除 {removed}、略過 {skipped}、失敗 {failed}（共用庫 {len(want)} 個）")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

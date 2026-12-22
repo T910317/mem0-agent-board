@@ -112,11 +112,11 @@ class LessonBook:
                 raise ValueError(f"今天寫太多了（每個身分每天上限 {PER_DAY} 條）")
             if not force:
                 try:
-                    near = self.store.search(LESSON_UID, when, {}, 3)
+                    near = self.store.search(LESSON_UID, when, {}, 1000)
                 except Exception:
                     near = []
                 near = [r for r in near if (r.get("score") or 0) >= DUP_SCORE
-                        and (r.get("metadata") or {}).get("status") in ("unverified", "verified")]
+                        and (r.get("metadata") or {}).get("status") in ("unverified", "verified")][:3]
                 if near:
                     return {"created": False, "duplicate_of": [self.view(r, r.get("score")) for r in near],
                             "next": "已有很像的教訓：請用 lesson_edit（action=edit）補充那一條；確定不同才帶 force=true 再寫"}
@@ -128,8 +128,8 @@ class LessonBook:
     def search(self, query: str, tags="", project: str = "", limit: int = 8) -> list:
         q = _txt(query, "query", 300)
         want = _tags(tags) if (tags if isinstance(tags, list) else str(tags or "").strip()) else []
-        # 有篩選條件時候選放寬：先截斷再篩會把符合條件的教訓擠掉（教訓區不大，一次多撈無妨）
-        pool = self.store.search(LESSON_UID, q, {}, 40 if not (want or project.strip()) else 1000)
+        # 先撈夠再篩：先截斷的話，已封存的、不合條件的會把該出現的教訓擠掉（教訓區不大，一次多撈無妨）
+        pool = self.store.search(LESSON_UID, q, {}, 1000)
         out = []
         for r in pool:
             md = r.get("metadata") or {}

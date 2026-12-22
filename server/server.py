@@ -401,6 +401,7 @@ _list_fetch_lock = threading.Lock()  # single-flight：同時只有一個人真�
 
 def _list_invalidate() -> None:
     """寫入之後呼叫：作廢快取，並把版本號加一（正在撈的那次知道自己撈到的已經過期）。"""
+    _kw_snap.clear()
     with _list_meta_lock:
         _list_cache["gen"] += 1
         _list_cache["rows"] = None
@@ -431,6 +432,7 @@ def _list_patch_fallback() -> None:
 def _list_patch(memory_id, *, uid=None, removed: bool = False) -> None:
     """寫入成功後呼叫。uid 有給（新增）就知道在哪一層；沒給（修改、刪除）用快取裡有沒有這一筆和讀回的 user_id 判斷。
     這裡只是維護快取：自己出任何錯都退回整份作廢，不能讓已經寫成功的動作被報成失敗。"""
+    _kw_snap.clear()  # 關鍵字快照存的是內文：刪掉、改掉的不能再被搜出來
     try:
         _list_patch_do(memory_id, uid=uid, removed=removed)
     except Exception:  # noqa: BLE001
@@ -936,10 +938,10 @@ def project_set_status(project: str, summary: str, stage: str = "", base_version
                 raise ValueError("status 已被更新，或你沒帶 base_version；請先呼叫 project_status 取得最新 version。目前內容："
                                  + cur[:400])
             old_md = existing[0].get("metadata") or {}
-            md = {"project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing", "updated_by": me,
-                  "status_at": ""}  # Mem0 更新會合併舊 metadata，要明寫空字串才清得掉切開關時記的時間
+            # 從舊的開始改：優先序、升級鏈、還原紀錄都留著。status_at 要明寫空字串才清得掉切開關時記的時間
+            md = {**old_md, "project": p, "type": "status", "stage": stage or old_md.get("stage") or "implementing",
+                  "updated_by": me, "status_at": ""}
             _check_done(md["stage"], text)
-            md.update({k: old_md[k] for k in PRIORITY_KEYS + LEGACY_FLIP_KEYS + ("escalate_chain",) if k in old_md})  # 使用者在白板改的優先序、升級鏈不因更新進度被洗掉
             _st_update(existing[0]["id"], text, md)
             out = {"updated": existing[0]["id"], "by": me, "version": _version(text)}
             mid = existing[0]["id"]
@@ -971,8 +973,9 @@ def _nudge_card(project: str, items: list) -> list:
     card = next((m for m in items if _match(m, type="status", project=project)), None)
     if card is None:
         return [f"專案 {project} 還沒有進度卡；這則像進度回報，請順手 project_set_status 建一張，別人查進度才不用翻訊息。"]
-    if _age_hours(card) > STATUS_STALE_HOURS:
-        return [f"專案 {project} 的進度卡 {int(_age_hours(card))} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
+    age = _age_hours({"updated_at": _status_when(card)})  # 使用者改優先序不算更新
+    if age > STATUS_STALE_HOURS:
+        return [f"專案 {project} 的進度卡 {int(age)} 小時沒更新；這則像進度回報，請順手 project_set_status。"]
     return []
 
 
@@ -1069,7 +1072,7 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
             else:
                 stale.append(_fmt(m))
         if mine:
-            _st_update(mine["id"], text, md)
+            _st_update(mine["id"], text, {**(mine.get("metadata") or {}), **md})  # 續期沒帶 session：沿用原本的串名
             return {"by": me, "renewed": mine["id"], "previous": mine.get("memory"),
                     "warning": "你的身分原本就有這個 claim，已續期並換成新說明。若 previous 不是你這個對話寫的，"
                                "代表你的另一個對話可能正在做，請先問使用者。"}
@@ -3601,7 +3604,8 @@ def _attachment_path(file_id: str, who: str) -> str:
     p = _file_path(file_id)
     if _msg_acl_on():
         fid = file_id.strip()
-        if not any(fid in _atts(m) and _can_read_msg(m, who) for m in _list_all()):
+        if not any(fid in _atts(m) and _can_read_msg(m, who) for rows in (_list_all, lambda: _list_uid(MSG_ARCHIVE_UID))
+                   for m in rows()):  # 信封存了，原本的收寄件人照樣拿得到附件
             raise ValueError(f"找不到附件 {fid}")
     return p
 
@@ -4389,7 +4393,7 @@ def _kw_terms(query: str) -> list:
     for t in _KW_RE.findall(query.lower()):
         if len(t) >= 2 and t not in out:
             out.append(t)
-    return out[:12]
+    return out[:60]
 
 
 def _kw_corpus(uid: str = USER_ID) -> list:
@@ -4407,7 +4411,8 @@ def _kw_corpus(uid: str = USER_ID) -> list:
 
 
 def _kw_scores(terms: list, docs: list) -> dict:
-    """每則記憶的關鍵字分（0～1）：問句的英數詞中了幾個，越少見的詞越重（用整區算）；整區都沒有的詞不算。"""
+    """每則記憶的（關鍵字分, 記憶, 中的詞裡最少見那個多少見）：分數 0～1，問句的英數詞中了幾個，越少見的詞越重（用整區算）；
+    整區都沒有的詞不算。"""
     if not terms or not docs:
         return {}
     pats = [re.compile(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])") for t in terms]
@@ -4418,9 +4423,9 @@ def _kw_scores(terms: list, docs: list) -> dict:
     used = sum(1 for d in df if d)
     out = {}
     for (m, _), h in zip(docs, hit):
-        s = sum(wi for wi, hi in zip(w, h) if hi)
-        if s > 0:
-            out[m.get("id")] = (s / used, m)
+        got = [wi for wi, hi in zip(w, h) if hi]
+        if sum(got) > 0:
+            out[m.get("id")] = (sum(got) / used, m, max(got))
     return out
 
 
@@ -4731,7 +4736,7 @@ def _brief(m: dict, terms: list) -> dict:
     md = m.get("metadata") or {}
     ts = m.get("created_at") if md.get("type") == "message" else (m.get("updated_at") or m.get("created_at"))
     return {"id": m.get("id"), "type": md.get("type"), "project": md.get("project"), "agent": m.get("agent_id"),
-            "date": str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or ""),
+            "date": _ts(ts).astimezone(LOCAL_TZ).strftime("%Y-%m-%d") if _ts(ts) else str(ts or "")[:10], "text": _snip(m.get("memory"), terms), "chars": len(m.get("memory") or ""),
             **_ref_fields(m)}
 
 
@@ -4754,8 +4759,8 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         filters["project"] = _proj(project)
     if type.strip():
         filters["type"] = type.strip()
-    if agent.strip():
-        filters["agent_id"] = agent.strip()
+    # 身分改過名的，舊名寫的也要搜得到
+    scopes = [{**filters, "agent_id": a} for a in sorted(_names(agent.strip()))] if agent.strip() else [filters]
     if archived:
         uids = [MSG_ARCHIVE_UID]
     elif filters.get("type") in OPS_TYPES:
@@ -4771,14 +4776,18 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         if exact:
             layer = MSG_ARCHIVE_UID if "archived" in exact else _uid_for(exact["type"])
             if (layer not in uids or
-                    any(exact.get("agent" if k == "agent_id" else k) != v for k, v in filters.items())):
+                    not any(all(exact.get("agent" if k == "agent_id" else k) == v for k, v in f.items()) for f in scopes)):
                 return []
             return [{**exact, "score": 1.0}]
         # issue#123456 也可能只是一般搜尋詞。沒命中或無權讀時沿用原搜尋及其篩選。
     pool = []
     with _diag.stage("recall_ms"):
         for uid in uids:
-            pool += STORE.search(uid, q, filters, SEARCH_POOL)
+            # 留言權限開著：多撈一些、濾掉看不到的再截，不然名額會被別人的信占滿，自己的反而搜不到
+            mail = _msg_acl_on() and uid != USER_ID
+            for f in scopes:
+                hits = STORE.search(uid, q, f, 1000 if mail else SEARCH_POOL)
+                pool += [m for m in hits if not _msg_hidden(m)][:SEARCH_POOL] if mail else hits
     cand = {m.get("id"): (m.get("score") or 0.0, m) for m in pool}
     floor = min((s for s, _ in cand.values()), default=0.0)  # 這次撈到最不相關那則的相似度
     kw = {}
@@ -4790,8 +4799,10 @@ def memory_search(query: str, project: str = "", type: str = "", agent: str = ""
         except Exception as e:  # 列整區失敗仍照舊退回向量搜尋，另記不含內文的原因碼
             _diag.flag("keyword_fallback", _diag.error_code(e))
             kw = {}
-        extra = sorted(((k, i, m) for i, (k, m) in kw.items()
-                        if i not in cand and k >= KW_MIN and _in_scope(m, filters)), key=lambda x: -x[0])
+        # 門檻看最少見的那個詞：問句多帶幾個到處都有的詞（PVE、IP），不能把唯一含那台設備名的擠掉
+        extra = sorted(((k, i, m) for i, (k, m, rare) in kw.items()
+                        if i not in cand and rare >= KW_MIN and any(_in_scope(m, f) for f in scopes) and not _msg_hidden(m)),
+                       key=lambda x: -x[0])
         for _, i, m in extra[:KW_EXTRA]:  # 向量沒撈到、只靠關鍵字補進來的，相似度當成墊底那則
             cand[i] = (floor, m)
 
@@ -7013,11 +7024,15 @@ def _review_list() -> list:
         rid = f[:-5]
         if not f.endswith(".json") or f.endswith((".refs.json", ".state.json")) or not REVIEW_ID_RE.match(rid):
             continue
-        with _review_lock:
-            data = _review_read(rid, ".json", {}) or {}
-            if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
-                continue  # 不是審核清單（例如別的帳本檔）就不列
-            state = _review_read(rid, ".state.json", {}) or {}
+        try:
+            with _review_lock:
+                data = _review_read(rid, ".json", {}) or {}
+                if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
+                    continue  # 不是審核清單（例如別的帳本檔）就不列
+                state = _review_read(rid, ".state.json", {}) or {}
+        except ValueError as e:  # 一份壞掉（例如斷電只寫一半）不能讓其他清單也看不到
+            print(f"[審核] {f} 讀不出來，先略過：{e}", flush=True)
+            continue
         n = sum(1 for _, _, it in _review_items(data)
                 if (state.get(it.get("id")) or {}).get("status") is None and not it.get("exists"))  # 經歷區已有的不用選
         out.append({"id": rid, "title": data.get("title") or rid, "created": data.get("created") or "",
@@ -7432,18 +7447,20 @@ def _quiz_answer(record_id: str, verdict: str, text: str = "") -> dict:
     day = _quiz_state().get("days", {}).get(key) or {}
     if record_id not in (day.get("ids") or []):
         raise ValueError("這題不是今天的題目，請重新整理")
-    if verdict == "yes":
-        out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
-    elif verdict == "fix":
-        note = " ".join((text or "").split())
-        if not note:
-            raise ValueError("更正要寫哪裡不對")
-        out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
-    elif verdict == "skip":
-        out = {"id": record_id}
-    else:
-        raise ValueError("回答只能是 yes、fix、skip")
-    with _quiz_lock:
+    with _quiz_lock:  # 整段一把鎖：兩個分頁同時按，補充也只寫一條
+        if record_id in ((_quiz_state().get("days", {}).get(key) or {}).get("done") or {}):
+            raise ValueError("這題已經答過了，請重新整理")
+        if verdict == "yes":
+            out = _experience_footnote(record_id, "確認無誤" + QUIZ_MARK)
+        elif verdict == "fix":
+            note = " ".join((text or "").split())
+            if not note:
+                raise ValueError("更正要寫哪裡不對")
+            out = _experience_footnote(record_id, "更正" + QUIZ_MARK + "：" + note)
+        elif verdict == "skip":
+            out = {"id": record_id}
+        else:
+            raise ValueError("回答只能是 yes、fix、skip")
         st = _quiz_state()
         d = st.setdefault("days", {}).setdefault(key, {"ids": day.get("ids") or [], "done": {}})
         d.setdefault("done", {})[record_id] = verdict
@@ -7631,10 +7648,19 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
             raise ValueError(f"清單裡找不到記憶 {x} 的原文，沒辦法照做")
         return hit[0]
 
+    def live(mid):
+        """按過「復原」的記憶會換新編號：照 orig_id 找到現在那一筆。"""
+        ids = {m.get("id"): m for m in _list_all()}
+        seen = set()
+        while mid not in ids and mid not in seen:
+            seen.add(mid)
+            mid = next((i for i, m in ids.items() if (m.get("metadata") or {}).get("orig_id") == mid), mid)
+        return mid
+
     def now_ver(mid, listed):
         """清單做好之後使用者只加了註腳：照現在的版本做，回傳（版本, 現在的註腳行）；其他改動照樣擋下。"""
         base = str(orig[mid].get("text") or "").rstrip()
-        cur = _find_memory(mid).get("memory") or ""
+        cur = _find_memory(live(mid)).get("memory") or ""
         feet = _foot_split(cur)[1]
         if _version(cur) != listed and base and _version(orig[mid].get("text") or "") == listed and cur.startswith(base):
             extra = [x.strip() for x in cur[len(base):].split("\n") if x.strip()]
@@ -7647,7 +7673,7 @@ def _review_run_ops(rid: str, item: dict, ops: list, reason: str) -> list:
     for op in ops:
         mid = full(op.get("id")) if op.get("op") in ("update", "delete") else ""
         ver, extra = now_ver(mid, op.get("version") or orig[mid].get("version") or "") if mid else ("", [])
-        plan.append((op, mid, ver, extra))
+        plan.append((op, live(mid) if mid else "", ver, extra))
         if op.get("op") == "delete" and merged:
             carry += extra
     def landed_delete(mid, reason):
@@ -7778,7 +7804,7 @@ def _review_decide(rid: str, data: dict, tab: dict, group: dict, item: dict, cho
     if ask_to and prev.get("status") != "waiting":  # 要先問別人：第一次按只發留言
         subj = f"記憶審核 {rid}／{iid}：{title}，你同意嗎？"[:80]
         body = f"建議：{item.get('suggestion') or ''}\n請用 reply_to 回覆這則；使用者看到回答後才會決定要不要照做。"
-        mid = "" if dry else next((x.get("id") for x in _items(_send("user", ask_to, subj, body, True, "mem0", "")) if x.get("id")), "")
+        mid = "" if dry else next((x.get("id") for x in _items(_send("user", ask_to, subj, body[:1000], True, "mem0", "")) if x.get("id")), "")
         return {"status": "waiting", "waiting_on": ask_to, "asked": mid,
                 "note": test + f"已在公告欄問 {_review_who(ask_to)}；對方回了，再按一次「照做」才會真的做"}, [{"op": "ask", "id": mid}]
     ops, reason = list(item.get("ops") or []), ""
@@ -7810,7 +7836,9 @@ def _review_act(rid: str, iid: str, choice: str, text: str = "", rev=_REVIEW_NO_
         raise ValueError("choice 只能是 do／skip／change")
     if not ITEM_ID_RE.match(iid or ""):
         raise ValueError("項目編號格式不對")
-    text = (text or "").strip()[:1000]
+    text = (text or "").strip()
+    if len(text) > 1000:
+        raise ValueError(f"「改成…」太長（{len(text)} 字，上限 1000），沒有存")
     if choice == "change" and not text:
         raise ValueError("「改成…」要寫內容")
     with _review_lock:
@@ -7879,14 +7907,18 @@ def _review_upload(agent: str, payload: dict) -> dict:
         json.dumps(payload, allow_nan=False)
     except ValueError:
         raise ValueError("清單裡有 NaN 或 Infinity，請改成一般數字或拿掉") from None
-    ids = [str(it.get("id") or "") for t in review["tabs"] for g in t.get("groups") or [] for it in g.get("items") or []]
-    bad = [i for i in ids if not ITEM_ID_RE.match(i)]
+    items = [it for t in review["tabs"] for g in t.get("groups") or [] for it in g.get("items") or []]
+    ids = [str(it.get("id") or "") for it in items]
+    bad = [str(it.get("id")) for it in items if not isinstance(it.get("id"), str) or not ITEM_ID_RE.match(it["id"])
+           or not all(isinstance(x, dict) for k in ("originals", "ops") for x in it.get(k) or [])]
     if bad or len(ids) != len(set(ids)):
-        raise ValueError("項目 id 要用英數字、同一份不能重複：" + "、".join((bad or [i for i in ids if ids.count(i) > 1])[:5]))
+        raise ValueError("項目 id 要用英數字（文字型別）、同一份不能重複，originals／ops 每項要是物件：" + "、".join((bad or [i for i in ids if ids.count(i) > 1])[:5]))
     review.update({"uploaded_by": agent, "uploaded_at": _now_tw(), "dry_run": bool(payload.get("dry_run"))})
     os.makedirs(REVIEW_DIR, exist_ok=True)
     with _review_lock:
         state = _review_read(rid, ".state.json", {}) or {}
+        if state and not review["dry_run"] and (_review_read(rid, ".json") or {}).get("dry_run"):
+            state = {}  # 測試清單按的「照做」沒有真的動，換成正式清單要重新決定
         if state:
             old_refs = _review_read(rid, ".refs.json")
             refs = old_refs if payload.get("refs") is None else payload["refs"]
@@ -8174,7 +8206,7 @@ def _curate_run(apply=None, now=None, force=False) -> dict:
         for attempt in range(2):
             try:
                 upload(review, True)
-                journal["uploaded"] = True
+                journal["uploaded"] = not failed  # 報錯的可能其實刪成了：留著帳本，下一輪 _curate_recover 去封存區找回來補上
                 _curate_journal(journal)
                 break
             except Exception as e:  # 已經丟了但清單沒傳上去：回收桶編號記進 log 和 curate-last.json，回收桶照樣救得回來

@@ -15,6 +15,7 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "UPLOAD_DIR", str(tmp_path))
     msg = {"id": "m1", "agent_id": "claude", "metadata": {"type": "message", "from": "claude", "to": "codex", "attachments": FID}}
     monkeypatch.setattr(server, "_list_all", lambda *a, **k: [msg])
+    monkeypatch.setattr(server, "_list_uid", lambda *a, **k: [])
     monkeypatch.setenv("RT_MSG_ACL", "on")
 
 
