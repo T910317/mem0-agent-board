@@ -140,7 +140,8 @@ current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", def
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 current_quiet: contextvars.ContextVar[bool] = contextvars.ContextVar("quiet", default=False)  # 腳本來的請求：公告、摘要、門牌都不夾（見 _is_script）
 _SCRIPT_UA = ("python-urllib", "curl/", "python-requests", "wget/", "powershell")
-_SCRIPT_UA_NODE = ("node-fetch/", "undici/", "axios/")
+# 要多認的 User-Agent（逗號分隔、完全相等）。Node 腳本預設就叫 node，但 TypeScript 版 MCP 用戶端也叫這個，所以預設不認
+_SCRIPT_UA_EXTRA = {x.strip().lower() for x in (os.environ.get("RT_SCRIPT_UA") or "").split(",") if x.strip()}
 
 
 def _is_script(headers: dict) -> bool:
@@ -150,9 +151,7 @@ def _is_script(headers: dict) -> bool:
     if want in (b"1", b"0"):
         return want == b"0"
     ua = headers.get(b"user-agent", b"").decode("latin-1").strip().lower()
-    if ua in ("node", "undici") or ua.startswith(_SCRIPT_UA_NODE):  # node 要完全相等，"claude-code/… (node)" 是 AI
-        return True
-    return any(k in ua for k in _SCRIPT_UA)
+    return ua in _SCRIPT_UA_EXTRA or any(k in ua for k in _SCRIPT_UA)
 
 
 DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"

@@ -464,7 +464,7 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
         raise ValueError("一次最多 12 家")
     now = time.time() if now is None else now
     source = _txt(report.get("source"), 24) or "?"
-    probe = source.endswith("-probe")
+    probe = str(report.get("source") or "").strip().endswith("-probe")  # 看原文：source 只留 24 字
     got = {"providers": 0, "windows": 0, "days": 0, "skipped": []}
     mt = _model_totals(report["model_totals"]) if has_mt else None
     rr = _reset_radar(report["reset_radar"]) if has_rr else None

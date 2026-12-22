@@ -47,11 +47,12 @@ def test_tools_list_on_old_and_new_protocol(client, token, version):
 
 @pytest.mark.parametrize("ua,flag,banner", [
     ("claude-code/2.1 (node)", None, True), ("Python-urllib/3.12", None, False), ("curl/8.5", None, False),
-    ("node", None, False), ("node-fetch/1.0", None, False), ("Mozilla/5.0 WindowsPowerShell/5.1", None, False),
+    ("node", None, True), ("undici", None, True), ("my-gantt", None, False), ("Mozilla/5.0 WindowsPowerShell/5.1", None, False),
     ("curl/8.5", "1", True), ("claude-code/2.1", "0", False)])
 def test_scripts_get_plain_result(client, token, monkeypatch, ua, flag, banner):
     monkeypatch.setattr(server, "_door_for", lambda *a: _text("【門牌】有人在動"))
     monkeypatch.setattr(server, "_digest_for", lambda *a: _text("【額度】快用完"))
+    monkeypatch.setattr(server, "_SCRIPT_UA_EXTRA", {"my-gantt"})
     headers = {"User-Agent": ua, **({"X-RT-Bulletin": flag} if flag else {})}
     code, out = _rpc(client, token, "tools/call", {"name": "claim_check", "arguments": {}}, **headers)
     texts = "".join(c["text"] for c in out["result"]["content"])
@@ -61,3 +62,10 @@ def test_scripts_get_plain_result(client, token, monkeypatch, ua, flag, banner):
 
 async def _text(s):
     return s
+
+
+def test_unknown_protocol_version_still_classified(client, token):
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "1999-01-01", "Mcp-Method": "tools/list"})
+    assert r.status_code == 400 and server._monitor.classify_400(r.content) == "協定版本不支援"

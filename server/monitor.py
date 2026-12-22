@@ -195,7 +195,9 @@ def record_mcp_error(status: int) -> None:
 # ── /mcp 回 400 的原因（2026-11-21 負載查核加）──
 # 監控只記狀態碼，查不出 400 是誰、為什麼。這裡只看 SDK 錯誤訊息開頭分類，加上來源 IP、User-Agent、
 # 客戶端宣告的協定版本，寫一行到容器紀錄。不記請求內容（SDK 的 Validation error 可能夾帶參數值，只取分類字）。
-_REASON_KEYS = (("Unsupported protocol version", "協定版本不支援"), ("Parse error", "JSON 解析失敗"),
+_REASON_KEYS = (("Unsupported protocol version", "協定版本不支援"),
+                ("params._meta must", "協定版本不支援"),  # SDK 2.x：不認得的版本又沒帶新版信封
+                ("Parse error", "JSON 解析失敗"),
                 ("Validation error", "訊息格式不符"), ("Missing session ID", "缺 session"))
 
 
