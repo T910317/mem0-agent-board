@@ -55,6 +55,7 @@ Claude 串的信先等 GRACE_SECONDS（pending.json 記第一次看到的時間�
 HTTP（只給內網，不要對外開；路徑前面可以多一層反向代理的前綴，只看最後一段）
   GET  /wait?max_wait=50    長輪詢：有信就回一批，最多等 max_wait 秒（上限 50）回空批
   GET  /wait?...&limit=3   （1.3.0）最多交幾封；沒拿到的留在佇列、不算交過
+  GET  /wait?...&peek=1    只報到、不領信（手上的還沒做完，讓看門狗知道這條線還活著）
   POST /extend {"keys":[...],"seconds":N}  （1.3.0）這幾封的租約改成從現在起 N 秒（最多 6 小時）：還在做就延長，做不完就設短一點讓它晚點再交
   POST /ack  {"keys":[...]} 最後一哩回報已送達，從佇列移除
   GET  /stalled             「暫時還沒解決」的信：標籤、信編號、主旨、寄件人、叫了幾次、歸進來的時間（要權杖）
@@ -268,7 +269,7 @@ def projects_of(routes: dict, mine: dict) -> str:
     """同 wake/inbox_wait.py：本串訂閱的專案；領航員（*）再排除別串訂閱的。"""
     projs = list(mine.get("projects") or [])
     if "*" in projs:
-        others = sorted({p for e in routes.values() if e is not mine for p in (e.get("projects") or []) if p != "*"})
+        others = sorted({p for e in routes.values() if e.get("label") != mine.get("label") for p in (e.get("projects") or []) if p != "*"})
         projs += ["-" + p for p in others]
     return ",".join(projs)
 
@@ -1053,7 +1054,11 @@ class Handler(BaseHTTPRequestHandler):
             limit = max(0, int((q.get("limit") or ["0"])[0]))
         except ValueError:
             limit = 0
-        items = self.server.relay.wait(max_wait, {"only": only, "labels": labels} if (only or labels) else None, limit)
+        want = {"only": only, "labels": labels} if (only or labels) else None
+        if (q.get("peek") or [""])[0] == "1":
+            self.server.relay.touch_consumer(want=want or {})
+            return self._send(200, {"ok": True, "items": [], "server_time": now_str()})
+        items = self.server.relay.wait(max_wait, want, limit)
         return self._send(200, {"ok": True, "items": items, "server_time": now_str()})
 
     def do_POST(self):

@@ -106,7 +106,7 @@ _SECRET_KEY = (r"(?:[A-Za-z0-9_.-]{0,64}(?:token|api[_-]?key|secret|password|pas
 _REDACT = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[已遮私鑰]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [已遮]"),
-    (re.compile(r"(?i)(?<![A-Za-z0-9_.-])(" + _SECRET_KEY + r")([\"']?\s{0,8}[=:：＝]\s{0,8})(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s{0,200}[=:：＝]\s{0,200})(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
      r"\1\2[已遮]"),
     (re.compile(r"(?i)(?<![a-z0-9])[a-z][a-z0-9+.-]{0,30}://[^\s/:@]+:[^\s/@]+@"), "[已遮帳密]@"),  # scheme://帳號:密碼@主機
     (re.compile(r"(?<![A-Za-z0-9])(sk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abprs]|hf|npm|pypi)[-_][A-Za-z0-9_-]{10,}"), "[已遮金鑰]"),
@@ -197,9 +197,9 @@ def parse_lists(answer: str) -> tuple[list[str], list[int]]:
     todo, fixed, mode = [], [], ""
     for ln in (answer or "").splitlines():
         s = ln.strip()
-        if s.startswith("已修好"):  # 只認冒號後面開頭那串項次：「1,3（第 2 項還沒）」的 2 不能算修好
-            m = re.match(r"已修好\s*[：:]\s*(\d+(?:\s*[,，、]\s*\d+)*)", s)
-            fixed += [int(x) for x in re.findall(r"\d+", m.group(1))] if m else []
+        if s.startswith("已修好"):  # 括號裡的是註解：「1,3（第 2 項還沒）」的 2 不能算修好
+            rest = re.split(r"[（(]", re.split(r"[：:]", s, maxsplit=1)[-1], maxsplit=1)[0]
+            fixed += [int(x) for x in re.findall(r"\d+", rest)]
             mode = ""
             continue
         if s.startswith("待改"):
@@ -348,6 +348,7 @@ class Runner:
         self.cfg = cfg
         self.slots = threading.BoundedSemaphore(cfg.max_parallel)
         self.stop = threading.Event()
+        self.last_peek = 0.0
 
     def wait_url(self) -> str:
         q = f"max_wait={self.cfg.max_wait:g}&only=headless"
@@ -485,6 +486,9 @@ class Runner:
     def once(self) -> int:
         # 先占好位子再去領，只領審得動的份數：領了又不收，轉送站會當成沒送到一直重叫
         if not self.slots.acquire(timeout=5):
+            if time.time() - self.last_peek > 60:  # 都在忙也要報到，不然看門狗會以為這條線斷了
+                self.last_peek = time.time()
+                self.http("GET", f"{self.wait_url()}&peek=1&limit=1")
             return 0
         free = 1
         while self.slots.acquire(blocking=False):

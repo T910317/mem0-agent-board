@@ -268,7 +268,9 @@ def test_only_takes_what_it_can_review(monkeypatch):
 
 
 @pytest.mark.parametrize("s,leak", [("MCP_TOKEN_CODEX_PVE=abc123xyz", "abc123xyz"), ("DB_PASSWORD_PROD: hunter22", "hunter22"),
-                                    ("密碼：abc123", "abc123"), ("金鑰＝zz99zz", "zz99zz"), ("token：qq88qq", "qq88qq")])
+                                    ("密碼：abc123", "abc123"), ("金鑰＝zz99zz", "zz99zz"), ("token：qq88qq", "qq88qq"),
+                                    ("password:          hunter2pw", "hunter2pw"), ("token:\n          abcd1234", "abcd1234"),
+                                    ("-" * 80 + "password=hunter2pw", "hunter2pw")])
 def test_redact_more_key_names(s, leak):
     assert leak not in G.redact(s)
 
@@ -282,6 +284,26 @@ def test_redact_long_text_is_fast():
 
 def test_fixed_list_and_empty_todo():
     assert G.parse_lists("判定：通過\n待改：無\n已修好：1,3（第 2 項還沒改）") == ([], [1, 3])
+
+
+@pytest.mark.parametrize("line", ["第 1、2、3 項", "#1,#2,#3", "[1, 2, 3]", "1 2 3", "**1,2,3**"])
+def test_fixed_list_loose_forms(line):
+    assert G.parse_lists("已修好：" + line)[1] == [1, 2, 3]
+
+
+def test_busy_runner_still_checks_in(monkeypatch):
+    r, _ = runner(monkeypatch)
+    urls = []
+    monkeypatch.setattr(r, "http", lambda m, u, b=None, timeout=0: urls.append(u) or {})
+    monkeypatch.setattr(r, "slots", types.SimpleNamespace(acquire=lambda **k: False))
+    r.once()
+    r.once()
+    assert len(urls) == 1 and "peek=1" in urls[0]
+
+
+def test_navigator_keeps_own_projects():
+    routes = {"1": {"label": "nav", "projects": ["*", "home"]}, "2": {"label": "dev", "projects": ["mem0"]}}
+    assert G.R.projects_of(routes, dict(routes["1"])) == "*,home,-mem0"
 
 
 def test_two_memories_in_ref():
