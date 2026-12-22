@@ -55,11 +55,11 @@ Claude Code 的 `session_id` 在 hook 收到的輸入（JSON 的 `session_id` �
 
 ## 左側名單的白話名字
 
-代號（`codex-epyc` 這種）人看不懂。在伺服器放一份 `data/ui/roster.json`，寫每個身分叫什麼、做什麼用，公告欄就照它顯示；代號只在點選那一列時才出現。改了不用重啟，沒寫到的身分會自動唸成「epyc 上的 Codex」。
+代號（`codex-desk` 這種）人看不懂。在伺服器放一份 `data/ui/roster.json`，寫每個身分叫什麼、做什麼用，公告欄就照它顯示；代號只在點選那一列時才出現。改了不用重啟，沒寫到的身分會自動唸成「desk 上的 Codex」。
 
 ```json
 {
-  "codex-epyc": { "name": "機房伺服器上的 Codex", "role": "寫程式" },
+  "codex-desk": { "name": "書房桌機上的 Codex", "role": "寫程式" },
   "gemini": { "name": "Gemini", "role": "審查、上網查資料" }
 }
 ```

@@ -114,9 +114,44 @@ def test_close_dead_in_batches_and_undo(db, monkeypatch):
 
 def test_close_dead_refuses_live(db):
     mail(db, "codex", "gemini")
-    for who in ("gemini", "claude", "all", "user", ""):
+    for who in ("gemini", "claude-chat", "all", "user", ""):
         with pytest.raises(ValueError):
             server._mailbox_close_dead(who)
+
+
+def test_group_mail_is_not_dead_but_group_session_is(db):
+    """「claude:nav」不會送到整組 claude（inbox 也收不到）；寄給整組的信則由組員處理，收死信不能動到。"""
+    group, orphan = mail(db, "codex", "claude"), mail(db, "codex", "claude:nav")
+    b = box()
+    assert b["claude"]["dead"] and b["claude"]["total"] == 1 and b["claude-chat"]["unread"] == 1
+    assert server._mailbox_close_dead("claude") == {"done": 1, "failed": 0, "left": 0}
+    assert orphan["metadata"]["closed_by"] == "user" and not group["metadata"].get("closed_by")
+
+
+def test_undo_still_works_after_name_comes_back(db):
+    m = mail(db, "codex", "claude-old")
+    server._mailbox_close_dead("claude-old")
+    assert server._feed(10)["mailbox_undo"] == {"claude-old": 1}
+    server.TOKENS["t9"] = "claude-old"
+    assert server._mailbox_close_dead("claude-old", undo=True)["done"] == 1 and not m["metadata"]["closed_by"]
+    assert server._feed(10)["mailbox_undo"] == {}
+
+
+def test_closed_dead_mail_not_archived_until_undo_expires(db):
+    m = mail(db, "codex", "claude-old", 24 * 40, needs_action="yes")
+    server._mailbox_close_dead("claude-old")
+    now = dt.datetime.now(dt.timezone.utc)
+    assert not server._archive_due_one(m, now)
+    assert server._archive_due_one(m, now + dt.timedelta(days=server.DEAD_UNDO_DAYS + 1))
+
+
+def test_one_broken_mail_does_not_break_feed(db):
+    for bad in ({"from": 5}, {"read_by": ["x"]}, {"mailbox_nudge": ["x"]}, {"closed_by": "user", "closed_reason": ["x"]}):
+        mail(db, "codex", "gemini", 24 * 30).setdefault("metadata", {}).update(bad)
+    for _ in range(12):
+        mail(db, "codex", "gemini")
+    server._mailbox_reset()
+    assert server._feed(10)["mailbox"]["gemini"]["unread"] >= 12
 
 
 def test_nudge_once_then_replaces_old(db):

@@ -5417,6 +5417,12 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
     md = m.get("metadata") or {}
+    if md.get("closed_reason") == DEAD_REASON:  # 整批收掉的死信留桌上幾天，使用者按「還原」才找得到
+        try:
+            if now - dt.datetime.strptime(md.get("closed_at") or "", "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ) < dt.timedelta(days=DEAD_UNDO_DAYS):
+                return False
+        except (ValueError, TypeError):
+            pass
     # 純查收通知不必設期限。沿用逾期判斷的簽收與回覆規則，已查收的通知可照常封存。
     track = md.get("due_at") or (_receipt_only(md) and not _is_test(m)
                                  and now - d < dt.timedelta(days=RECEIPT_HOLD_DAYS))
@@ -5811,14 +5817,25 @@ MAILBOX_ROWS = 200  # 一個信箱最多列幾封（最舊的在前）
 NUDGE_COOLDOWN_H = 6  # 同一個 AI 幾小時內只催一次
 DEAD_BATCH = 25  # 死信一次結案幾封：每封都要寫回再讀回核對，頁面分批叫，畫面才有進度
 DEAD_REASON = "收件人已退役，沒有人會來收，整批結案"
+DEAD_UNDO_DAYS = 7  # 收掉的死信幾天內不封存，還原得回來
 _mailbox_cache = {"at": 0.0, "key": None, "val": None, "epoch": 0}
 _mailbox_lock = threading.Lock()
 
 
 def _retired(name: str) -> bool:
-    """這個收件身分已經沒有權杖了（不是群組、all、使用者）。"""
-    base = _canon(_sub(name or "")[0])
-    return bool(base) and base not in _recipients()
+    """這個收件地址沒有人會來收：身分已經沒有權杖（不是群組、all、使用者）。
+    帶串名的地址只認身分本身：「claude:某串」不會送到整組 claude，只剩群組名時一樣沒人收。"""
+    base, label = _sub(_canon(name or ""))
+    return bool(base) and base not in (set(TOKENS.values()) | {"all", "user"} if label else _recipients())
+
+
+def _each(items: list, fn) -> None:
+    """逐封叫 fn；欄位壞掉的舊信（搬家、匯入來的）跳過，不能讓整頁公告欄讀不出來。"""
+    for m in items:
+        try:
+            fn(m)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            continue
 
 
 def _mailbox_rows(items: list) -> dict:
@@ -5826,16 +5843,17 @@ def _mailbox_rows(items: list) -> dict:
     _, replies, active = _msg_index(items)
     now = dt.datetime.now(dt.timezone.utc)
     out = {}
-    for m in sorted(items, key=lambda x: str(x.get("created_at"))):
+
+    def one(m):
         md = m.get("metadata") or {}
         if md.get("type") != "message" or _closed(m) or _is_test(m) or md.get("mailbox_nudge"):
-            continue  # 催信本身不算進去，不然越催欠越多
+            return  # 催信本身不算進去，不然越催欠越多
         tos = _tos(md.get("to"))
         dead = {_canon(_sub(x)[0]) for x in tos if _retired(x)}
         live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b != "user"}
         holders = live or (dead if all(_retired(x) for x in tos) else set())
         if not holders:
-            continue
+            return
         sender = _canon(_sub(md.get("from") or "")[0])
         read = {_sub(_canon(r))[0] for r in _readers(m)}
         owed, late = set(), False
@@ -5850,29 +5868,51 @@ def _mailbox_rows(items: list) -> dict:
             unread, owe = h != sender and h not in read, h in owed
             if unread or owe:
                 out.setdefault(h, []).append((m, unread, owe, owe and late))
+
+    _each(sorted(items, key=lambda x: str(x.get("created_at"))), one)
     return out
 
 
 def _last_seen(items: list) -> dict:
     """{身分: 最後一次自己寫東西的時間}。伺服器用他名義自動寄的催信、彙整不算，不然停用的名字也會看起來在線。"""
     out = {}
-    for m in items:
+
+    def one(m):
         md = m.get("metadata") or {}
         if md.get("escalation_of") or str(md.get("from_session") or "").startswith("overdue-"):
-            continue
+            return
         who, at = _canon(_sub(md.get("from") or m.get("agent_id") or "")[0]), str(m.get("created_at") or "")
         if who and at > out.get(who, ""):
             out[who] = at
+
+    _each(items, one)
     return out
 
 
 def _last_nudges(items: list) -> dict:
     """{身分: 使用者最近一次催他清信箱的那封}。"""
     out = {}
-    for m in items:
-        md = m.get("metadata") or {}
-        if md.get("mailbox_nudge") and not _recalled(m) and str(m.get("created_at")) > str((out.get(md["mailbox_nudge"]) or {}).get("created_at") or ""):
-            out[md["mailbox_nudge"]] = m
+
+    def one(m):
+        who = (m.get("metadata") or {}).get("mailbox_nudge")
+        if who and not _recalled(m) and str(m.get("created_at")) > str((out.get(who) or {}).get("created_at") or ""):
+            out[who] = m
+
+    _each(items, one)
+    return out
+
+
+def _dead_closed(items: list) -> dict:
+    """{退役名字: [收掉的死信編號]}：使用者在信箱視窗整批結案、還可以還原的。"""
+    out = {}
+
+    def one(m):
+        c = _closed(m) or {}
+        if c.get("by") == "user" and c.get("reason") == DEAD_REASON:
+            for who in {_canon(_sub(x)[0]) for x in _tos((m.get("metadata") or {}).get("to"))}:
+                out.setdefault(who, []).append(m["id"])
+
+    _each(items, one)
     return out
 
 
@@ -5884,9 +5924,10 @@ def _mailbox(items: list) -> dict:
         if c["val"] is not None and c["key"] == key and time.monotonic() - c["at"] < MAILBOX_S:
             return c["val"]
     out = {}
+    agents = set(TOKENS.values())
     for who, rows in _mailbox_rows(items).items():
         out[who] = {"unread": sum(r[1] for r in rows), "owe": sum(r[2] for r in rows), "late": sum(r[3] for r in rows),
-                    "total": len(rows), "oldest": rows[0][0].get("created_at"), **({"dead": True} if _retired(who) else {})}
+                    "total": len(rows), "oldest": rows[0][0].get("created_at"), **({"dead": True} if who not in agents else {})}
     for who, m in _last_nudges(items).items():
         if who in out:
             out[who]["nudged"] = m.get("created_at")
@@ -5905,7 +5946,7 @@ def _mailbox_list(who: str) -> dict:
     """某一個信箱裡還沒讀或還欠著的信，最舊的在前。主旨是原文，頁面要用 textContent 畫。"""
     who = _canon((who or "").strip().lower())
     rows = _mailbox_rows(_list_all()).get(who, [])
-    return {"who": who, "dead": _retired(who), "total": len(rows),
+    return {"who": who, "dead": who not in set(TOKENS.values()), "total": len(rows),
             "rows": [{"id": m.get("id"), "subject": (m.get("metadata") or {}).get("subject") or "",
                       "from": _canon((m.get("metadata") or {}).get("from") or "?"), "created": m.get("created_at"),
                       "unread": unread, "owe": owe, "late": late} for m, unread, owe, late in rows[:MAILBOX_ROWS]]}
@@ -5947,12 +5988,11 @@ def _mailbox_close_dead(who: str, undo: bool = False) -> dict:
     """把寄給退役名字的信結案一批（最多 DEAD_BATCH 封），回還剩幾封，頁面接著叫到 0。
     undo＝把這樣結案過的還原。只動收件人全部退役的信，一封都不刪。"""
     who = _canon((who or "").strip().lower())
-    if not _retired(who):
-        raise ValueError("這個名字還在上班，信要留給他自己處理")
     items = _list_all()
-    if undo:
-        ids = [m["id"] for m in items if (_closed(m) or {}).get("by") == "user" and (_closed(m) or {}).get("reason") == DEAD_REASON
-               and who in {_canon(_sub(x)[0]) for x in _tos((m.get("metadata") or {}).get("to"))}]
+    if undo:  # 不管退役沒：收掉之後才發現名字還要用、把權杖加回來，正是最需要還原的時候
+        ids = _dead_closed(items).get(who, [])
+    elif not who or who in set(TOKENS.values()) | {"all", "user"}:
+        raise ValueError("這個名字還在上班，信要留給他自己處理")
     else:
         ids = [r[0]["id"] for r in _mailbox_rows(items).get(who, [])]
     done, failed = 0, 0
@@ -6189,7 +6229,8 @@ def _feed(limit: int, multi: bool = False) -> dict:
             "sessions": _session_names(),
             "aliases": {n: _canon(n) for s in ALIAS_SETS for n in s if _canon(n) != n},
             **({"multi_to": True} if multi else {}), "avatars": _avatars(), "ssh_keys": _sshkey_board(items),
-            "agents": sorted(TOKENS.values()), "mailbox": _mailbox(items), "seen": _last_seen(items), "roster": _roster()}
+            "agents": sorted(TOKENS.values()), "mailbox": _mailbox(items),
+            "mailbox_undo": {k: len(v) for k, v in _dead_closed(items).items()}, "seen": _last_seen(items), "roster": _roster()}
 
 
 STAGE_LABEL = {"planning": "規劃", "implementing": "進行中", "verifying": "驗證", "done": "完成"}
