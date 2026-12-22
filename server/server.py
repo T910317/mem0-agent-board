@@ -2636,6 +2636,13 @@ def _thread_rows(mid, replies: dict) -> list:
     return out
 
 
+def _ticket_rows(md: dict, by_id: dict) -> list:
+    """審查信對應的審查單：判定記在單子上，_owed 要看得到它，不然判過的人還是會被算成欠。"""
+    ref = str(md.get("ref") or "")
+    t = by_id.get(ref[7:]) if ref.startswith("ticket:") else None
+    return [t] if t else []
+
+
 def _session_sub_ids() -> set:
     return {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
 
@@ -2697,7 +2704,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                 continue
             # 舊行為：整個身分共用，任何一串 ACK 過就算讀過
             read = me in readers or any(r.startswith(me + ":") for r in readers)
-        thread = _thread_rows(m.get("id"), replies)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
+        thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
         op = _opinions(m, thread, active)
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
@@ -6111,7 +6118,7 @@ def _each(items: list, fn) -> None:
 
 def _mailbox_rows(items: list) -> dict:
     """{身分: [(留言, 沒讀, 欠, 逾期)]}，舊到新。全部收件人都退役的信才放進退役名字底下；還有活人收的由活人處理。"""
-    _, replies, active = _msg_index(items)
+    by_id, replies, active = _msg_index(items)
     now = dt.datetime.now(dt.timezone.utc)
     out = {}
 
@@ -6128,7 +6135,7 @@ def _mailbox_rows(items: list) -> dict:
         read = {_sub(_canon(r))[0] for r in _readers(m)}
         owed, late = set(), False
         if (md.get("needs_action") == "yes" or md.get("ask_opinion") == "yes") and not md.get("escalation_of"):
-            thread = _thread_rows(m.get("id"), replies)
+            thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)
             if not _chain_resolved(m, thread):
                 for x in _owed(m, thread, active):
                     who = {_canon(_sub(n)[0]) for n in _members(x)}
