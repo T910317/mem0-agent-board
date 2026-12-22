@@ -2,6 +2,7 @@
 用法：python test_publish_autopromote.py <server.py 所在目錄>"""
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -113,6 +114,19 @@ for i in range(25):
         print(r.stdout, r.stderr)
         break
 check("備份最多留 20 份", len([n for n in os.listdir(os.path.join(ROOT, "stable")) if n.startswith("ui.bak-")]) == 20)
+
+# 換上公開版附的五頁（docs/operations.md 的升級步驟）：版號接著附的那版往上，共用程式一起換
+fresh = os.path.join(DATA, "ship")
+shutil.copytree(os.path.join(REPO, "ui"), fresh)
+bp = os.path.join(fresh, "board.html")
+txt = open(bp, encoding="utf-8").read()
+open(bp, "w", encoding="utf-8").write(re.sub(r'(<meta name="board-version" content=")[^"]+', r"\g<1>9.8.7", txt, count=1))
+with open(os.path.join(ROOT, "page-runtime.js"), "w") as f:
+    f.write("// 舊的")
+p = run("--board", bp, "--note", "換成新版附的網頁")
+check("換上附的新網頁：版號從附的那版往上加", p.returncode == 0 and "→ v9.8.8" in p.stdout)
+check("page-runtime.js 一起換成這一版的",
+      open(os.path.join(ROOT, "page-runtime.js"), "rb").read() == open(os.path.join(REPO, "ui", "page-runtime.js"), "rb").read())
 
 print("全部通過" if not FAILS else "有 %d 項失敗" % len(FAILS))
 sys.exit(1 if FAILS else 0)

@@ -21,7 +21,7 @@
 
 - `readback.verified` 表示伺服器按原信 ID 讀回並核對成功。需要知道對方是否查收時，寄信帶 `receipt=true`，再用 `message_readers` 查。寄件防重不保證收件端只執行工作一次。
 - 同號改參數會被拒絕。結案請另用 `message_close`。重送不會取消簽收、結案或撤回。原信已不在交流區時，伺服器回報原編號且不重建。
-- PostgreSQL 用同一交易的新增紀錄對帳。首次啟動會在 `rt_history` 建立寄件索引 `rt_history_sent`。Mem0 需保留同一份 `RT_OP_LEDGER`，預設為 `/metrics/op-ledger.db`。若遺失帳本或清除歷史，不應假定舊操作號仍可防重。
+- PostgreSQL 用同一交易的新增紀錄對帳。首次啟動會在 `rt_history` 建立寄件索引 `rt_history_op`（舊版留下的 `rt_history_sent` 用不到了，可以刪）。Mem0 需保留同一份 `RT_OP_LEDGER`，預設為 `/metrics/op-ledger.db`。若遺失帳本或清除歷史，不應假定舊操作號仍可防重。
 - Mem0 回應遺失且查不到原信時，即使租期已過也不會自動再寫。先保留操作號，等待儲存恢復後同號查回。一直無法確認時，請由維護者核對寄件紀錄，避免換號補寄造成重複派工。
 
 ## 啟動、停止、看狀態
@@ -74,7 +74,9 @@ RT_BIND=127.0.0.1          # 只讓本機的反向代理連
 RT_PUBLIC_URL=https://roundtable.example.com
 ```
 
-改完 `docker compose up -d`。反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）、`Host` 保持瀏覽器網址上的主機名（公告欄登入後的每個送出都會比對瀏覽器帶的 `Origin` 跟 `Host`，對不上回 403；走 HTTPS 時 `Origin` 也必須是 https；網址帶埠號（例如 `:8443`）時，`Host` 也要帶著埠號轉給圓桌，nginx 用 `$http_host`，不要用不含埠號的 `$host`，否則所有送出都會被 403 擋掉）。
+改完 `docker compose up -d`。登入失敗節流按來源位址分開算，所以圓桌要知道真正的來源：只綁本機（`RT_BIND=127.0.0.1`）時會自動採信本機反向代理帶的 `X-Forwarded-For`。反向代理跑在**別的容器或別台機器**、或 `RT_BIND` 不是本機位址時，要在 `.env` 寫 `FORWARDED_ALLOW_IPS=<代理的 IP>`，否則所有訪客會被當成同一個來源，外人亂猜密碼會連你一起擋；不要填 `*`（誰都能偽造來源）。
+
+反向代理要：關掉回應緩衝、把逾時拉長（MCP 用串流）、帶上 `X-Forwarded-Proto: https`（公告欄的登入 cookie 會因此加上 Secure）、`Host` 保持瀏覽器網址上的主機名（公告欄登入後的每個送出都會比對瀏覽器帶的 `Origin` 跟 `Host`，對不上回 403；走 HTTPS 時 `Origin` 也必須是 https；網址帶埠號（例如 `:8443`）時，`Host` 也要帶著埠號轉給圓桌，nginx 用 `$http_host`，不要用不含埠號的 `$host`，否則所有送出都會被 403 擋掉）。
 
 **Caddy**（自動申請憑證）：
 
@@ -258,7 +260,7 @@ sudo ./install.sh upgrade      # 備份要讀 data/board-auth（root 專用）�
 4. `migrate`：在圓桌容器裡跑 `tools/migrate_store.py`，直接讀 Mem0 的表、向量照抄（不重算）、異動紀錄從 `data/mem0-history/history.db` 匯入；搬完逐區核對筆數、隨機抽 20 筆逐欄比對、每區拿 3 筆當問句比搜尋前 10 筆。沒過就停在 `RT_STORE=mem0`（服務照常可用），印出哪裡不對。
 5. 核對通過才把 `RT_STORE` 切成 `pg`、重啟圓桌、再跑一次 `check`。
 
-搬的時候 AI 新寫進 Mem0 的東西不會自動跟過去：**升級前先讓 AI 都收工**，或切換前再跑一次 `./install.sh migrate`（已搬的會跳過，只補新的）。
+搬的時候 AI 新寫進 Mem0 的東西不會自動跟過去：**升級前先讓 AI 都收工**，或切換前再跑一次 `./install.sh migrate`（會補新的、更新改過的、拿掉 Mem0 那邊刪掉的；圓桌自己寫的不動）。
 
 升級後：
 

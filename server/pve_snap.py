@@ -25,7 +25,7 @@ PREFIX = "rt-"
 DEFAULT_KEEP = 5
 MAX_KEEP = 20
 WAIT_SECONDS = 90  # 等 PVE 拍完的上限（不含記憶體的快照通常幾秒）
-LOCK_SECONDS = 30  # 排隊等同一台 VM 前一張快照的上限；等不到就不發證（不要卡住圓桌其他工具）
+LOCK_SECONDS = 5  # 排隊等同一台 VM 前一張快照的上限；等不到就不發證。要短：排隊的人佔著圓桌共用的工作執行緒
 
 _locks: dict = {}
 _locks_lock = threading.Lock()
@@ -155,7 +155,11 @@ def take(cfg: dict, agent: str, host: str, mode: str, reason: str, pve=None) -> 
         upid = p.call("POST", base, {"snapname": name, "description": desc, "vmstate": 0})
         if not isinstance(upid, str) or not upid.startswith("UPID:"):
             raise SnapError("PVE 沒回工作編號，不確定快照有沒有拍成，先不發證")
-        p.wait(node, upid)
+        try:
+            p.wait(node, upid)
+        except SnapError as e:  # PVE 已經收下了、只是沒等到結果：快照可能還是會出現，讓呼叫端記一筆
+            e.snapshot = {"snapshot": name, "node": node, "vmid": vmid, "pruned": [], "prune_error": ""}
+            raise
         pruned, prune_err = [], ""
         try:
             rows = p.call("GET", base) or []

@@ -179,6 +179,7 @@ def run_in(dsn):
             hits = split.search("roundtable", "問句", {"project": "rare"}, 60)
             check("  圓桌自己的搜尋真的用到 core 的向量索引（3.0 的排序寫法用不到）", scans("rt_mem_core_hnsw") > n0)
             with psycopg.connect(dsn) as c:  # 對照組：照舊說明書只建索引、不設 ef_search／iterative_scan
+                c.execute("SELECT set_config('hnsw.iterative_scan', 'off', true)")  # 新版 pgvector 預設就開，對照組要明講關掉
                 naive = c.execute("SELECT id FROM rt_mem WHERE user_id = 'roundtable' AND embedding IS NOT NULL"
                                   " AND metadata @> '{\"project\": \"rare\"}' ORDER BY embedding <=> %s::vector LIMIT 60",
                                   (store._vlit(q),)).fetchall()

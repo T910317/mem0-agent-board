@@ -23,6 +23,7 @@ import threading
 import time
 
 import pve_snap as _snap
+import secret_rules
 import ssh_keys as _sshk
 
 MODES = ("ro", "rw")
@@ -189,14 +190,13 @@ def clean_reason(s: str) -> str:
     s = " ".join((s or "").split())
     if len(s) > REASON_MAX:
         raise CertError(f"reason 最多 {REASON_MAX} 字")
-    if _sshk.looks_private(s) or _sshk.secretish(s):
+    if _sshk.looks_private(s) or _sshk.secretish(s) or secret_rules.find(s):
         raise CertError("reason 看起來像鑰匙內容，已拒絕（沒有回顯）")
     return s
 
 
-def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes: int, src: str = "",
-         ssh_keygen: str = "ssh-keygen") -> dict:
-    """用 CA 簽公鑰。回傳 {cert, principal, serial, key_id, fingerprint, valid_minutes}。"""
+def clean_public_key(public_key: str) -> tuple:
+    """公鑰合不合格。回傳 (型別＋內容那兩段, 指紋)；私鑰、DSA、太短的 RSA 一律拒收。"""
     line = (public_key or "").strip()
     if _sshk.looks_private(line):
         raise CertError("這看起來是私鑰！私鑰永遠不要交出去，只給 .pub 檔那一行（已拒絕，沒有存也沒有回顯）")
@@ -206,7 +206,14 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
         raise CertError("不收 DSA 鑰匙；請用 ssh-keygen -t ed25519 產生")
     if parts[0] == "ssh-rsa" and len(parts[1]) < 360:  # 2048 位元的 RSA 公鑰 base64 約 372 碼；1024 位元約 200 碼
         raise CertError("RSA 鑰匙太短；請用 ssh-keygen -t ed25519 產生")
-    clean = f"{parts[0]} {parts[1]}\n"  # 註解丟掉
+    return f"{parts[0]} {parts[1]}", fp  # 註解丟掉
+
+
+def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes: int, src: str = "",
+         ssh_keygen: str = "ssh-keygen") -> dict:
+    """用 CA 簽公鑰。回傳 {cert, principal, serial, key_id, fingerprint, valid_minutes}。"""
+    key, fp = clean_public_key(public_key)
+    clean = key + "\n"
     principal = f"{host}-{mode}"
     serial = secrets.randbits(62)
     key_id = f"roundtable:{agent}:{principal}:{serial}"
@@ -255,8 +262,7 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     want = int(minutes or DEFAULT_MINUTES)
     if want < 1:
         raise CertError("minutes 至少 1")
-    if not _sshk.looks_private(public_key or ""):  # 私鑰在 sign 裡拒（固定訊息）；格式錯的公鑰先擋，不吃額度
-        _sshk.fp_from_public_key((public_key or "").strip())
+    clean_public_key(public_key)  # 不合格的公鑰先擋：不吃額度，更不能等拍完快照（還清掉舊快照）才說不行
     if not rate_ok(agent):  # 在查權限表之前：被拒的請求也算次數，亂試會被擋
         raise CertError(f"一小時內最多領 {RATE_PER_HOUR} 張，請稍後再試（或檢查是不是迴圈在一直領）")
     acl = load_acl(acl_path)
@@ -268,7 +274,17 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         try:
             snap = take_snapshot(scfg, agent, h, mode, why)
         except _snap.SnapError as e:
-            raise CertError(f"進場前快照沒拍成，這次不發證：{e}") from None
-    out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
+            err = CertError(f"進場前快照沒拍成，這次不發證：{e}")
+            err.snapshot = getattr(e, "snapshot", None)
+            raise err from None
+    try:
+        if scfg:  # 等快照可能等上一分多鐘：這段時間使用者若收回權限，要照新的權限表
+            acl = load_acl(acl_path)
+            check(acl, agent, h, mode)
+            mins = min(want, acl["max_minutes"])
+        out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
+    except CertError as e:
+        e.snapshot = snap  # 快照已經拍了：讓呼叫端記一筆
+        raise
     out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60, "snapshot": snap})
     return out

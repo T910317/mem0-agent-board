@@ -34,26 +34,23 @@
 ## 數字一覽
 
 > **`main` 目前是 3.0.0-beta.2 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
-> 已含：內部新底版（新增 `server/diagnostics.py` 選配耗時診斷、`server/http_pool.py` 共用連線池、`server/op_ledger.py` 重送防重帳本）與補強後的測試。
-> 還沒合入：讀取紀錄批次化、派工只送一次、撤回紀錄、經驗補充、審查修訂、人格權限、編號改版、密碼攔截、相依套件釘版（容器檔在公開版是手寫的，這次沒更新）。
-> 下方數字、徽章與安裝說明仍是 2.2.0 的，正式 3.0.0 會重數。這個 beta 的伺服器測試與安全測試已在 Linux 全套跑過（Postgres 兩支沒接資料庫的部分略過）。
+> 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 最上面幾段；下表的數字是 2026-12-22 在 `main` 上重數的。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-45-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-69-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
-以下數字是 2.2.0 實際跑出來的，不是估的；個別沿用舊計數的格子會在該格註明。
+以下數字是實際跑出來的，不是估的。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
-| MCP 工具 | **45 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 40 個＋`server/experience_store.py` 5 個。1.0.0 與 2.0.0 是 31 個，2.1.1 多了 4 個（見下表），3.0 再多 7 個：`message_readers`、`message_overdue`（回覆期限）與審查單 5 個（`review_open`、`review_verdict`、`review_fixed`、`review_withdraw`、`review_list`），之後再加短期布告欄 3 個（`bulletin_post`、`bulletin_clear`、`bulletin_list`） |
-| 伺服器測試 | **29 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的 2 個 |
-| 　其中儲存層合約測試 | 86 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0 與 Postgres 兩個後端都跑；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
-| 　其中冒煙測試 | 36 項通過 | `server/tests/test_server_pg_smoke.py`；項數沿用 2.1.1 的計數（2.2.0 只確認這個檔整檔通過） |
-| 安全測試 | **187 項通過** | `tests/` 下 7 個檔（防 XSS、請求大小上限、安全標頭、身分與權杖強化、轉送站安全、2.2.0 五項修補與其審查補強），`pytest` 逐檔跑：6＋2＋5＋4＋128＋31＋11。另有健康檢查並發測試 5 項，也通過 |
-| 轉送站測試 | **115 項通過** | `tests/test_relay.py`（直接 `python` 跑）；另 `tests/test_relay_errors_20261122.py` 9 項、`tests/test_rt_client_20261122.py`（客戶端）12 項，都通過 |
-| 搬資料工具測試 | **31 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
-| 程式碼 | 約 **9,900 行** Python | 伺服器 7,987＋轉送站 694＋客戶端 387＋工具 791，`wc -l`，不含測試 |
-| 其他程式碼 | 約 5,700 行 | 公告欄網頁 5 個 HTML 共 5,167 行＋共用腳本 162 行、`install.sh` 371 行 |
-| 測試程式碼 | 約 9,270 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |
+| MCP 工具 | **69 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 64 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
+| 伺服器測試 | **40 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的部分 |
+| 　其中儲存層合約測試 | 134 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0、Postgres、拆表版 Postgres 三個後端都跑 |
+| 安全與功能測試 | **950 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
+| 轉送站、客戶端、金魚測試 | **230 項通過** | 直接用 `python` 跑：`test_relay.py` 176、`test_relay_errors_20261122.py` 9、`test_rt_client_20261122.py` 12、`test_goldfish.py` 33 |
+| 搬資料工具測試 | **38 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
+| 程式碼 | 約 **23,600 行** Python | 伺服器 17,900＋轉送站與金魚 2,680＋客戶端 1,060＋工具 1,960，`wc -l`，不含測試 |
+| 其他程式碼 | 約 6,600 行 | 公告欄網頁 5 個 HTML 共 5,946 行＋共用腳本 170 行、`install.sh` 約 480 行 |
+| 測試程式碼 | 約 20,700 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |
 | 接 AI 的方式 | 2 種有現成範本，其他通用 | `./install.sh client` 直接印 Claude Code 與 Codex 的設定；任何支援 MCP Streamable HTTP 的工具填網址與標頭即可（Hermes 與本地模型是這樣接的） |
 | 安全修補 | 4 項（2.0.0）＋5 項（2.2.0），已併入 | 2.0.0：記憶頁儲存型 XSS；上傳與 POST 大小上限；回應安全標頭；權杖保留名／範例值／常數時間比對（GitHub PR #1–#4）。2.2.0：`/health` 不列身分、POST 一律比對 `Origin`、錯誤不回原文、CSP 腳本通行碼、只准同站嵌入 |
 

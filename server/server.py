@@ -18,6 +18,7 @@ import inspect
 import hmac
 import html
 import io
+import ipaddress
 import json
 import uuid
 import math
@@ -278,6 +279,10 @@ _REF_READ_ERROR = "暫時無法讀取這筆資料，請稍後重試"
 def _start_refs():
     global _refs
     path = os.environ.get("RT_REF_INDEX_PATH") or os.path.join(os.environ.get("MONITOR_DIR", "/metrics"), "ref-index.db")
+    if not any(os.path.exists(path + s) for s in ("", ".initialized", ".allow-init")):
+        _refs = None  # 選配功能，從沒啟用過：不是故障，別印得像壞掉
+        print("[單號] 短碼沒有啟用（選配，要用見 docs/project-refs.md）", flush=True)
+        return
     try:
         _refs = project_refs.Registry(path)
     except Exception as exc:
@@ -1583,9 +1588,15 @@ def _save_upload(data: bytes, ctype: str) -> str:
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     p = os.path.join(UPLOAD_DIR, fid)
     if not os.path.exists(p):
-        with open(p + ".tmp", "wb") as f:
-            f.write(data)
-        os.replace(p + ".tmp", p)
+        fd, tmp = tempfile.mkstemp(prefix=".up-", dir=UPLOAD_DIR)  # 暫存檔各用各的：同一張圖同時傳兩次不會互搶
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, p)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     return fid
 
 
@@ -3155,6 +3166,13 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     try:
         out = _sshc.issue(me, host, public_key, mode, minutes, reason)
     except ValueError as e:  # 錯誤訊息都是固定句子，不引用輸入原文
+        taken = getattr(e, "snapshot", None)
+        if taken:  # 快照拍了、證沒發成：也要留紀錄，不然 PVE 上多一張（舊的還可能被清掉）卻查不到是誰
+            with _write_lock:
+                _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成：已請 PVE 拍快照 {taken['snapshot']}（VM {taken['vmid']}），但沒有發證",
+                        {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "snapshot": taken["snapshot"],
+                         "pve_node": taken["node"], "vmid": taken["vmid"], "snapshots_pruned": ",".join(taken["pruned"]),
+                         "prune_error": taken["prune_error"]})
         raise ValueError(str(e)) from None
     md = {"type": "sshcert", "project": "permissions", "agent": me, "host": out["host"], "mode": out["mode"],
           "principal": out["principal"], "serial": str(out["serial"]), "fingerprint": out["fingerprint"],
@@ -4267,6 +4285,7 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
     canon = "\n\n".join(chunks)
     sha = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     src = (source or "").strip()[:200]
+    secret_rules.check(src, "source")
     with _write_lock:
         def listing():
             return _list_uid(PERSONA_UID)
@@ -5071,6 +5090,12 @@ def memory_restore(trash_id: str, reason: str = "") -> dict:
         snap = _snap(a)
         md = dict(snap.get("metadata") or {})
         rows = _list_all()
+        old_id = snap.get("id") or ""
+        if old_id and any(m.get("id") == old_id for m in rows):  # 上次刪到一半：封存了、原記憶其實還在
+            raise ValueError(f"原記憶 {old_id} 還在，不用還原（上次刪除沒有完成）")
+        if old_id and any((m.get("metadata") or {}).get("orig_id") == old_id
+                          and (m.get("metadata") or {}).get("restored_from") != trash_id for m in rows):
+            raise ValueError("這筆記憶已經從另一張刪除紀錄還原回來了，不再還原一份")
         # 上一次寫入成功、後面讀回或標記失敗的重試：回收桶還沒標 restored_id，但活的那邊已經有這次還原出來的一筆。
         # 找到剛好一筆而且內容一樣就不再新增、直接補標記；超過一筆停下來；沒有才新增。
         exist = [m for m in rows if (m.get("metadata") or {}).get("restored_from") == trash_id]
@@ -5104,8 +5129,18 @@ def memory_history(memory_id: str) -> list:
     for m in _list_all():
         if m.get("id") == memory_id and (m.get("metadata") or {}).get("orig_id"):
             ids.add(m["metadata"]["orig_id"])
+    archived = _archive_list()
+    grew = True
+    while grew:  # 刪了又還原好幾次：每次都換新編號，沿著刪除紀錄裡的 orig_id 一路往回找
+        grew = False
+        for a in archived:
+            if (a.get("metadata") or {}).get("memory_id") in ids and (a.get("metadata") or {}).get("type") == "memory_trash":
+                prev = (_snap(a).get("metadata") or {}).get("orig_id")
+                if prev and prev not in ids:
+                    ids.add(prev)
+                    grew = True
     out = []
-    for a in _archive_list():
+    for a in archived:
         am = a.get("metadata") or {}
         if am.get("memory_id") not in ids or am.get("type") not in ("memory_revision", "memory_trash"):
             continue
@@ -5129,6 +5164,7 @@ MSG_ARCHIVE_AT = (4, 30)    # 每天當地時間幾點跑（避開週一 02:00 �
 MSG_ARCHIVE_BATCH = 25      # 每批搬幾則；搬的時候拿著寫入鎖，批跟批之間放開，別的寫入不會卡太久
 MSG_ARCHIVE_MAX = 500       # 一次最多搬幾則，剩下的隔天再搬
 MSG_ARCHIVE_ON = os.environ.get("MSG_ARCHIVE", "1") != "0"  # 設 0 就不排程（搜尋、讀取封存區照常）
+_archive_failed: set = set()  # 搬失敗過的留言編號（只在記憶體）：下一輪排最後
 _archive_last: dict = {}    # 最近一次的結果，也會印進 docker logs
 
 
@@ -5327,7 +5363,12 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
 
 
 def _archive_due(items: list, now) -> list:
-    """可以封存的留言，舊的在前。原信和回覆算一整串，整串都可以封存才一起搬：
+    """可以封存的留言（攤平）；一串一串的看 _archive_threads。"""
+    return [m for ms in _archive_threads(items, now) for m in ms]
+
+
+def _archive_threads(items: list, now) -> list:
+    """可以封存的留言，一串一個清單，舊的在前；上一輪搬失敗的那幾串排最後，免得一則壞的擋住後面全部。原信和回覆算一整串，整串都可以封存才一起搬：
     收件匣、公告欄靠原信判斷回覆是給誰的，徵求意見也要數回覆，不能只搬走一半。"""
     msgs = {m.get("id"): m for m in items if (m.get("metadata") or {}).get("type") == "message"}
     up = {}
@@ -5346,10 +5387,24 @@ def _archive_due(items: list, now) -> list:
         threads.setdefault(root(i), []).append(m)
     out = []
     for ms in threads.values():
-        if all(_archive_due_one(m, now, items) for m in ms):
-            out += ms
-    out.sort(key=lambda m: str(m.get("created_at")))
+        try:
+            due = all(_archive_due_one(m, now, items) for m in ms)
+        except Exception as e:  # 欄位壞掉、判斷不了的：那一串留著，別的照搬
+            print(f"[舊留言封存] {ms[0].get('id')} 這串判斷不了，留著不搬：{type(e).__name__}", flush=True)
+            continue
+        if due:
+            out.append(sorted(ms, key=lambda m: str(m.get("created_at"))))
+    out.sort(key=lambda ms: (any(m.get("id") in _archive_failed for m in ms), str(ms[0].get("created_at"))))
     return out
+
+
+def _still_there(oid: str) -> bool:
+    try:
+        return bool(STORE.get(oid))
+    except Exception as e:
+        if getattr(getattr(e, "response", None), "status_code", None) == 404:  # 有的 Mem0 版本找不到會回 404：就是刪掉了
+            return False
+        raise
 
 
 def _archive_msg(m: dict) -> str:
@@ -5392,18 +5447,25 @@ def _archive_msg(m: dict) -> str:
         if a["id"] != ok["id"] and not same(a):
             _st_delete(a["id"])
     _st_delete(oid)
-    if STORE.get(oid):
+    if _still_there(oid):
         raise ShownError("刪了原留言但還讀得到")
     return ok["id"]
 
 
 def _archive_old_messages(now=None, limit: int = MSG_ARCHIVE_MAX) -> dict:
-    """搬一輪：每批 MSG_ARCHIVE_BATCH 則，最多 limit 則；出錯就停（已搬的不受影響，隔天再試）。"""
+    """搬一輪：每批約 MSG_ARCHIVE_BATCH 則，最多 limit 則；出錯就停（已搬的不受影響，隔天再試，失敗的那串排到最後）。
+    一串一定在同一批搬完：剩下的額度放不下整串就留到隔天（只有一輪的第一串例外，不然超長的串永遠搬不了）。"""
     now = now or dt.datetime.now(dt.timezone.utc)
     moved, err = 0, ""
     while moved < limit and not err:
         with _write_lock:
-            due = _archive_due(_list_all(), now)[: min(MSG_ARCHIVE_BATCH, limit - moved)]
+            due = []
+            for ms in _archive_threads(_list_all(), now):
+                if due and len(due) + len(ms) > MSG_ARCHIVE_BATCH:
+                    break
+                if moved + len(due) + len(ms) > limit and (moved or due):
+                    break
+                due += ms
             if not due:
                 break
             for m in due:
@@ -5411,7 +5473,9 @@ def _archive_old_messages(now=None, limit: int = MSG_ARCHIVE_MAX) -> dict:
                     _archive_msg(m)
                 except Exception as e:
                     err = f"{m.get('id')}：{e}"
+                    _archive_failed.add(m.get("id"))
                     break
+                _archive_failed.discard(m.get("id"))
                 moved += 1
     res = {"at": _now_tw(), "moved": moved, "left": len(_archive_due(_list_all(), now)), "error": err}
     _archive_last.clear()
@@ -5428,7 +5492,7 @@ def _keep_days(name: str, default: int) -> int:
     if not raw:
         return default
     try:
-        return max(0, int(raw))
+        return min(36500, max(0, int(raw)))  # 封頂一百年：填太大會讓日期計算爆掉、清理整個停擺
     except ValueError:
         print(f"[回收桶清理] {name}={raw!r} 不是整數天數，改用預設 {default} 天", flush=True)
         return default
@@ -6419,7 +6483,10 @@ def _same_origin(request, secure: bool) -> bool:
     host = request.headers.get("host", "")
     if not origin or not host or origin == "null":
         return False
-    parts = urllib.parse.urlsplit(origin)
+    try:
+        parts = urllib.parse.urlsplit(origin)
+    except ValueError:  # 例如 http://[：網址本身就壞的，當成不同站
+        return False
     if parts.scheme not in ("http", "https") or (secure and parts.scheme != "https"):
         return False
     return parts.netloc.lower() == host.lower() and not parts.path.strip("/")
@@ -6906,7 +6973,7 @@ def _review_list() -> list:
         out.append({"id": rid, "title": data.get("title") or rid, "created": data.get("created") or "",
                     "open": n, "dry_run": bool(data.get("dry_run")),
                     "stats": data.get("stats") if isinstance(data.get("stats"), dict) else None})  # 記憶整理帶的紅燈訊號，記憶分頁照 stats.red 亮
-    out.sort(key=lambda x: x["created"], reverse=True)
+    out.sort(key=lambda x: str(x["created"]), reverse=True)
     return out
 
 
@@ -7756,6 +7823,12 @@ def _review_upload(agent: str, payload: dict) -> dict:
         raise ValueError("review 要是清單的 JSON（data/<id>.json 的內容）")
     rid = str(review.get("id") or "")
     _review_path(rid, ".json")
+    if not isinstance(review.get("created", ""), str):
+        raise ValueError("review.created 要是文字（例如 2026-12-22 09:00）")
+    try:  # NaN／Infinity 不是合法 JSON，存進去網頁會整頁讀不了
+        json.dumps(payload, allow_nan=False)
+    except ValueError:
+        raise ValueError("清單裡有 NaN 或 Infinity，請改成一般數字或拿掉") from None
     ids = [str(it.get("id") or "") for t in review["tabs"] for g in t.get("groups") or [] for it in g.get("items") or []]
     bad = [i for i in ids if not ITEM_ID_RE.match(i)]
     if bad or len(ids) != len(set(ids)):
@@ -8126,6 +8199,7 @@ class BoardSessions:
         self.auth = auth
         self.lock = threading.Lock()
         self.live = None  # {編號的 sha256: 到期時間}；第一次用到才從檔案讀
+        self.gen = 0      # 改一次密碼加一：驗密碼驗到一半時密碼被改掉，那次登入不能再發 cookie
 
     def _file(self):
         return self.auth.path.parent / "sessions.json" if self.auth.available() else None
@@ -8158,6 +8232,8 @@ class BoardSessions:
                     os.unlink(name)
         except Exception as e:  # 存不了：這次開機內名單照樣有效，只是重啟後要重登
             print(f"[board] 登入名單存檔失敗：{type(e).__name__}", flush=True)
+            with contextlib.suppress(Exception):  # 舊名單也不能留：重啟後會讓剛登出的又活過來（寧可大家重登）
+                self._file().unlink()
 
     @staticmethod
     def _key(sid: str) -> str:
@@ -8178,11 +8254,14 @@ class BoardSessions:
         except Exception:
             return None
 
-    def issue(self) -> str:
+    def issue(self, gen=None) -> str:
+        """發一張 cookie。gen＝驗密碼「之前」記下的 self.gen；期間密碼改過就不發，回空字串。"""
         now = int(dt.datetime.now().timestamp())
         exp, sid = now + COOKIE_DAYS * 86400, secrets.token_urlsafe(24)
         sig = self.auth.sign(f"{exp}.{sid}")
         with self.lock:
+            if gen is not None and gen != self.gen:
+                return ""
             self._load()
             self.live[self._key(sid)] = exp
             self._prune(now)
@@ -8213,6 +8292,7 @@ class BoardSessions:
         """改密碼：所有裝置的登入一起作廢。"""
         with self.lock:
             self.live = {}
+            self.gen += 1
             self._save()
 
 
@@ -8316,6 +8396,8 @@ LOGIN_FAIL_WINDOW = 60  # 秒
 LOGIN_FAIL_MAX = 10     # 同一個來源在視窗內失敗超過這麼多次，這個來源暫停登入到視窗結束
 LOGIN_FAIL_GLOBAL_MAX = 100  # 全站總上限（防很多來源一起猜）；比單一來源寬，外人單獨亂試不會把所有人鎖住
 _login_fails: list = []  # [(時間, 來源)]
+_change_fails: list = []  # 更改密碼頁猜錯「目前密碼」的時間；跟登入分開算，偷到 cookie 的人在這裡亂猜不會連登入一起鎖住
+_change_lock = asyncio.Lock()
 
 
 def _login_throttled(src: str = "") -> bool:
@@ -8460,15 +8542,17 @@ async def board_app(scope, receive, send):
             return await Response("too large", status_code=413)(scope, receive, send)
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
+        gen = _board_sessions.gen
         login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""), _client_of(request))
+        cookie = await _cheap_call(_board_sessions.issue, gen) if login_ok is True else ""
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
         if login_ok == "throttled":
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
-        if not login_ok:
+        if not cookie:
             return await HTMLResponse(_preview_login_page("帳號或密碼不對"), status_code=401, headers={"Cache-Control": "no-store"})(scope, receive, send)
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control": "no-store"})
-        resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
+        resp.set_cookie(COOKIE, cookie, max_age=COOKIE_DAYS * 86400, path="/board", httponly=True, secure=secure, samesite="strict")
         return await resp(scope, receive, send)
     if request.method == "POST" and path == "/board/preview/logout":
         await _cheap_call(_board_sessions.revoke, request.cookies.get(COOKIE, ""))  # 伺服器端也劃掉：這張 cookie 就算被抄走也不能再用
@@ -8483,14 +8567,16 @@ async def board_app(scope, receive, send):
             return await Response("too large", status_code=413)(scope, receive, send)
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
+        gen = _board_sessions.gen
         login_ok = await _board_login_ok(form.get("u", ""), form.get("p", ""), _client_of(request))
+        cookie = await _cheap_call(_board_sessions.issue, gen) if login_ok is True else ""
         if login_ok is None:
             return await Response("帳號驗證資料異常，請聯絡維護者", status_code=503, headers={"Cache-Control":"no-store"})(scope, receive, send)
         if login_ok == "throttled":
             return await Response("登入失敗次數太多，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
-        if login_ok:
+        if cookie:
             resp = RedirectResponse("/board", status_code=303)
-            resp.set_cookie(COOKIE, await _cheap_call(_board_sessions.issue), max_age=COOKIE_DAYS * 86400, path="/board",
+            resp.set_cookie(COOKIE, cookie, max_age=COOKIE_DAYS * 86400, path="/board",
                             httponly=True, secure=secure, samesite="strict")
             return await resp(scope, receive, send)
         return await HTMLResponse(_login_page("帳號或密碼不對"), status_code=401)(scope, receive, send)
@@ -8528,7 +8614,17 @@ async def board_app(scope, receive, send):
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
         try:
-            await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
+            async with _change_lock:  # 一次驗一個：排隊的人要看得到前面猜錯的次數
+                now = dt.datetime.now().timestamp()
+                _change_fails[:] = [t for t in _change_fails if now - t < LOGIN_FAIL_WINDOW]
+                if len(_change_fails) >= LOGIN_FAIL_MAX:
+                    return await Response("目前密碼錯太多次，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
+                try:
+                    await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
+                except ValueError as exc:
+                    if "目前密碼" in str(exc):
+                        _change_fails.append(dt.datetime.now().timestamp())
+                    raise
         except ValueError as exc:
             return await Response(str(exc), status_code=400, headers={"Cache-Control":"no-store"})(scope, receive, send)
         await _cheap_call(_board_sessions.clear)  # 改密碼：所有裝置的登入作廢，只幫這個瀏覽器發一張新的
@@ -9307,6 +9403,7 @@ def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 
     name 是看板上顯示的名稱、model 是這次用的模型，都選填。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    _guard(provider=provider, name=name, model=model)
     return _usage.tokens_add(provider, input_tokens, output_tokens, cache_read, requests, name, model, current_agent.get() or "")
 
 
@@ -9473,6 +9570,29 @@ app = AuthMiddleware(mcp.streamable_http_app())
 if _monitor is not None:
     app = _monitor.wrap_asgi(app)  # ── 監控 ── 記來源 IP、數 /mcp 的錯誤回應；失敗一律放行
 
+def _trusted_proxies(route_file: str = "/proc/net/route") -> str:
+    """誰帶來的 X-Forwarded-For 可以信（登入節流靠它分辨來源）。
+
+    容器裡看到的連線都來自 docker 閘道，不信它的話，反向代理後面的所有人會被當成同一個來源：
+    外人每分鐘亂猜 10 次，就能讓本人一直登不進去。只綁本機（RT_BIND＝127.x／::1）時，能從閘道進來的
+    只有這台主機上的程式，也就是反向代理，可以信。綁區網時外人也從閘道進來，會偽造來源，所以不信；
+    要信哪個代理由使用者用 FORWARDED_ALLOW_IPS 自己寫。"""
+    explicit = (os.environ.get("FORWARDED_ALLOW_IPS") or "").strip()
+    if explicit:
+        return explicit
+    out = ["127.0.0.1"]
+    bind = (os.environ.get("RT_BIND") or "").strip().strip("[]")
+    if bind == "::1" or bind.startswith("127."):
+        with contextlib.suppress(OSError, ValueError):
+            with open(route_file, encoding="ascii") as f:
+                for ln in f.readlines()[1:]:
+                    col = ln.split()
+                    if len(col) > 2 and col[1] == "00000000" and col[2] != "00000000":
+                        out.append(str(ipaddress.ip_address(int.from_bytes(bytes.fromhex(col[2]), "little"))))
+                        break
+    return ",".join(out)
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -9485,4 +9605,4 @@ if __name__ == "__main__":
     if CURATE_ON and _cur is not None:
         threading.Thread(target=_curate_loop, name="memory-curate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
-    uvicorn.run(app, host="0.0.0.0", port=8890)
+    uvicorn.run(app, host="0.0.0.0", port=8890, forwarded_allow_ips=_trusted_proxies())
