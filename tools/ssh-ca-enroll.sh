@@ -116,15 +116,20 @@ markers_ok() {
 
 # 主設定檔 Include 進來的檔案裡如果有 Match 區塊，它們會比我們的訪客區塊先被讀到（先讀到的算數），
 # 可能對某些來源位址放寬訪客帳號。sshd -T 一次只能問一個位址，問不完，所以看到就停手，請人先看過。
-included_match() {
-  local pat f
+included_match() { scan_includes "$SSHD_CONFIG" 0; }
+
+# 一層一層跟著 Include 往下看（片段裡還能再 Include 別的片段）；超過 8 層就當作看不完，一樣停手。
+scan_includes() {
+  local file=$1 depth=$2 pat f
+  if (( depth > 8 )); then echo "$file（Include 超過 8 層，看不完）"; return 0; fi
   while read -r pat; do
     [[ $pat == /* ]] || pat=/etc/ssh/$pat
     for f in $ROOT$pat; do   # 這裡要展開萬用字元
       [[ -f $f ]] || continue
       if tr -d '\r' < "$f" | grep -qiE '^[[:space:]]*"?match"?[[:space:]=]'; then echo "$f"; return 0; fi
+      if scan_includes "$f" $((depth + 1)); then return 0; fi
     done
-  done < <(tr -d '\r' < "$SSHD_CONFIG" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++){gsub(/"/,"",$i);print $i}}')
+  done < <(tr -d '\r' < "$file" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++){gsub(/"/,"",$i);print $i}} tolower($1)~/^include=/{sub(/^[^=]*=/,"",$1);gsub(/"/,"",$1);print $1}')
   return 1
 }
 
@@ -327,6 +332,8 @@ cmd_install() {
     echo "$MATCH_BEGIN"
     echo "Match User $userlist"
     echo "    AuthorizedKeysFile none"
+    echo "    AuthorizedKeysCommand none"          # 有些機器另外用程式查鑰匙（例如接目錄服務），那條路也要關
+    echo "    AuthorizedPrincipalsCommand none"
     echo "    PasswordAuthentication no"
     if ver_ge 8 7; then echo "    KbdInteractiveAuthentication no"; else echo "    ChallengeResponseAuthentication no"; fi
     echo "    AllowTcpForwarding no"
@@ -362,7 +369,7 @@ cmd_install() {
     local eff want
     for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
       eff=$(sshd -T -f "$SSHD_CONFIG" -C "user=$u,host=x,addr=127.0.0.1" 2>/dev/null | tr '[:upper:]' '[:lower:]')
-      for want in "authorizedkeysfile none" "passwordauthentication no" "allowtcpforwarding no" "allowagentforwarding no" \
+      for want in "authorizedkeysfile none" "authorizedkeyscommand none" "authorizedprincipalscommand none" "passwordauthentication no" "allowtcpforwarding no" "allowagentforwarding no" \
                   "allowstreamlocalforwarding no" "x11forwarding no" "permittunnel no" \
                   "trustedusercakeys $CA_FILE_REAL" "authorizedprincipalsfile $PRINC_DIR_REAL/%u"; do
         if ! grep -qxF "$want" <<< "$eff"; then

@@ -472,3 +472,23 @@ def test_accounts_not_locked_with_bang():
     assert 'crontab -r -u "$u"' in text                                 # 既有帳號以前排的工作要清掉
     install = text[text.index("cmd_install()"):text.index("cmd_add_ca()")]
     assert "passwd -l" not in install
+
+
+def test_nested_include_with_match_refused(box, tmp_path):
+    d = box / "etc/ssh/sshd_config.d"
+    d.mkdir()
+    (d / "x.conf").write_text("Include /etc/ssh/more/*.conf\n")
+    more = box / "etc/ssh/more"
+    more.mkdir()
+    (more / "deep.conf").write_text("Match Address 10.0.0.0/8\n    AuthorizedKeysFile .ssh/authorized_keys\n")
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
+    assert r.returncode != 0 and "deep.conf" in r.stderr and cfg(box) == ORIG
+    (more / "deep.conf").write_text("Include /etc/ssh/more/*.conf\n")    # 自己引用自己：不能跑不完
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca2")))
+    assert r.returncode != 0 and "8 層" in r.stderr and cfg(box) == ORIG
+
+
+def test_guest_block_closes_key_command(box, tmp_path):
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    block = cfg(box).split("Match User")[1]
+    assert "AuthorizedKeysCommand none" in block and "AuthorizedPrincipalsCommand none" in block

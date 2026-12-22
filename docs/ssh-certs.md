@@ -134,6 +134,8 @@ Windows OpenSSH（`C:\ProgramData\ssh\sshd_config`，同樣兩行；principals �
 ```
 Match User claude-ro,claude-rw
     AuthorizedKeysFile none
+    AuthorizedKeysCommand none
+    AuthorizedPrincipalsCommand none
     PasswordAuthentication no
     KbdInteractiveAuthentication no
     ChannelTimeout session*=30m
