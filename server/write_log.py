@@ -66,7 +66,7 @@ class WriteLog:
     # ---- 讀
     def rows(self) -> list:
         try:
-            with open(self.path, encoding="utf-8") as f:
+            with open(self.path, encoding="utf-8", errors="replace") as f:  # 壞掉的字只毀那一行
                 lines = f.readlines()
         except OSError:
             return []
@@ -79,8 +79,8 @@ class WriteLog:
                 r = json.loads(ln)
             except ValueError:
                 continue  # 寫到一半斷電的半行：跳過，不讓整頁壞掉
-            t = _parse_ts(r.get("ts"))
-            if isinstance(r, dict) and t:
+            t = _parse_ts(r.get("ts")) if isinstance(r, dict) else None
+            if t:
                 r["_t"] = t
                 out.append(r)
         return out
@@ -125,8 +125,13 @@ class WriteLog:
                     if not self.make_dir:  # 預設位置（/metrics）是 docker 掛進來的；不在就是本機或測試，不自己亂建資料夾
                         return None
                     os.makedirs(d, exist_ok=True)
-                with open(self.path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                with open(self.path, "a+b") as f:
+                    if f.tell():  # 上次寫到一半斷電、沒換行：先補換行，別把這筆黏在壞掉的那行後面
+                        f.seek(-1, os.SEEK_END)
+                        torn = f.read(1) != b"\n"
+                    else:
+                        torn = False
+                    f.write((("\n" if torn else "") + json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
                 p = person(agent)
                 counts[p] = counts.get(p, 0) + 1
                 try:

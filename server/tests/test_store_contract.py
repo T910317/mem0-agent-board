@@ -286,6 +286,12 @@ def pg_extra(dsn):
         check("[pg] add_once 同號不同內容拒絕", False)
     except ValueError:
         check("[pg] add_once 同號不同內容拒絕", True)
+    S2.delete(r1["id"])
+    try:
+        S2.add_once("ct-op", "a", "第一次", {"k": 1}, "op-1", "fp-1")
+        check("[pg] add_once 寫過又刪掉的，遲來的重送不會復活", False)
+    except ValueError as e:
+        check("[pg] add_once 寫過又刪掉的，遲來的重送不會復活", "不會重建" in str(e), str(e))
     r3, _ = S2.add_once("ct-op", "b", "第一次", {}, "op-1", "fp-1")
     check("[pg] add_once 不同作者同號是不同筆", r3["id"] != r1["id"])
     import threading as _th

@@ -25,7 +25,7 @@ PREFIX = "rt-"
 DEFAULT_KEEP = 5
 MAX_KEEP = 20
 WAIT_SECONDS = 90  # 等 PVE 拍完的上限（不含記憶體的快照通常幾秒）
-LOCK_SECONDS = 30  # 排隊等同一台 VM 前一張快照的上限；等不到就不發證（不要卡住圓桌其他工具）
+LOCK_SECONDS = 5  # 排隊等同一台 VM 前一張快照的上限；等不到就不發證。要短：排隊的人佔著圓桌共用的工作執行緒
 
 _locks: dict = {}
 _locks_lock = threading.Lock()

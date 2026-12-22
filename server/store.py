@@ -443,8 +443,8 @@ _SCHEMA = (
     " actor text,"
     " at timestamptz NOT NULL DEFAULT now())",
     "CREATE INDEX IF NOT EXISTS rt_history_memory_id ON rt_history (memory_id)",
-    "CREATE INDEX IF NOT EXISTS rt_history_sent ON rt_history ((new_metadata->>'rt_op_key'))"
-    " WHERE event='ADD' AND new_metadata->>'type'='message' AND new_metadata ? 'rt_op_key'",
+    "CREATE INDEX IF NOT EXISTS rt_history_op ON rt_history ((new_metadata->>'rt_op_key'))"
+    " WHERE event='ADD' AND new_metadata ? 'rt_op_key'",
 )
 
 
@@ -518,6 +518,8 @@ class PgStore(Store):
         while True:
             try:
                 with self._connect() as c:
+                    # 兩個程序同時在空資料庫起動，CREATE … IF NOT EXISTS 還是會互撞；排隊一個一個建
+                    c.execute("SELECT pg_advisory_xact_lock(hashtextextended('rt_schema', 0))")
                     for stmt in self._schema_for(c):
                         c.execute(stmt.replace("{dims}", str(self.dims)))  # 不用 str.format：SQL 裡的 '{}' 會被當成佔位
                     have = c.execute("SELECT atttypmod FROM pg_attribute WHERE attrelid = %s::regclass AND attname = 'embedding'",
@@ -614,6 +616,10 @@ class PgStore(Store):
                 if (row.get("metadata") or {}).get(self.OP_FP) != fingerprint:
                     raise ValueError("operation_id 已用於另一項新增操作")
                 return row, False
+            gone = c.execute("SELECT memory_id FROM rt_history WHERE event='ADD' AND new_metadata ? 'rt_op_key'"
+                             " AND new_metadata->>'rt_op_key'=%s ORDER BY id LIMIT 1", (key,)).fetchone()
+            if gone:  # 寫過、後來被刪掉：遲來的重送不能讓它復活
+                raise ValueError(f"這次新增早就寫過（{gone[0]}），後來被刪除，不會重建；真的要再寫一筆請換 operation_id")
             mid = str(uuid.uuid4())
             r = c.execute(f"INSERT INTO {self.T} (id, user_id, agent_id, memory, metadata, embedding)"
                           f" VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector) RETURNING {_COLS}",

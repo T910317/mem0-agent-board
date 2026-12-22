@@ -148,6 +148,20 @@ def write_pages(folder, snapshot):
             write_atomic(p, content)
 
 
+def refresh_runtime():
+    """五頁共用的 page-runtime.js 是程式不是頁面，沒有版本紀錄；換頁面時一起換成這份程式附的，新頁面才不會配到舊程式。"""
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "ui", "page-runtime.js")
+    dst = os.path.join(ROOT, "ui", "page-runtime.js")
+    try:
+        with open(src, "rb") as f:
+            new = f.read()
+    except OSError:
+        return
+    if not os.path.isfile(dst) or open(dst, "rb").read() != new:
+        write_atomic(dst, new)
+        print("page-runtime.js 換成這一版附的。")
+
+
 def prune_backups():
     entries = sorted((e.name for e in os.scandir(STABLE) if e.is_file(follow_symlinks=False) and BACKUP_RE.fullmatch(e.name)),
                      key=lambda n: n.split("-", 1)[1])
@@ -226,6 +240,7 @@ def main():
         lock = open(os.path.join(HISTORY, ".lock"), "a")
         fcntl.flock(lock, fcntl.LOCK_EX)
         promote()
+        refresh_runtime()
         return
 
     notes = [n.strip() for n in a.note if n.strip()]
@@ -287,6 +302,9 @@ def main():
             fail("--version %s 要比現在的預覽版 %s 大" % (a.version, base))
         version = a.version
     else:
+        # 換上公開版附的網頁時，它自己的版號可能比這台現在的大很多：接著它往上加，不然新網頁會頂著舊號碼
+        own = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", head_meta(text["board.html"], "board", "version") or "")
+        cur = max(cur, tuple(int(x) for x in own.groups())) if own else cur
         version = "%d.%d.%d" % (cur[0], cur[1], cur[2] + 1)
     vt = text["versions.html"]
     if vt.count(MARK) != 1:
@@ -349,6 +367,7 @@ def main():
         print("提醒：只放了預覽（--preview-only）。到 /board/preview 確認，要上正式版就按「採用」或跑 --promote-only。")
         return
     promote()
+    refresh_runtime()
 
 
 if __name__ == "__main__":

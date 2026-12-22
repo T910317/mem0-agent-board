@@ -8,9 +8,12 @@
 2. rest：Mem0 在別台（例如另一組 Postgres）。走 Mem0 REST：每區 GET /memories 撈完、用 EMB_URL 重算向量存進 pg；
    異動紀錄逐筆 GET /memories/{id}/history。
 
-核對（兩條路都做）：每區筆數（來源的每一筆都要在）、每區隨機抽 --sample 筆逐欄比（內文、metadata、agent_id、created_at）、
+核對（兩條路都做）：每區筆數（來源的每一筆都要在）、每一筆逐欄比（內文、metadata、agent_id、created_at）、
 每區拿 --queries 筆內文當問句比搜尋前 10 筆。有一項不過就以結束碼 2 結束，install.sh 看到就不切 RT_STORE。
-可以重跑：已經搬過的列（同 id）跳過，同一筆異動紀錄不會進兩次。不會動 Mem0 的資料。
+可以重跑，同一筆異動紀錄不會進兩次，也不會動 Mem0 的資料。重跑時聽誰的，看現在圓桌用哪個後端（RT_STORE）：
+- mem0（還沒切過去）：以 Mem0 為準。上次搬完之後 Mem0 改過的列會更新、刪掉的列會拿掉；圓桌自己在新表寫的不動。
+- pg（已經切過去了）：以圓桌為準。已經在的列不動；圓桌刪過的列不會被搬回來（不然刪掉的記憶會復活）。
+RT_STORE=pg-split 時不能跑：這支只搬進 rt_memories，那邊沒人在讀。
 
 環境變數（在 roundtable 容器裡跑時 compose 已經給了大半）：
   DATABASE_URL                   目的地，圓桌的 Postgres（必要）
@@ -224,6 +227,21 @@ class Target:
         with self.pg._connect() as c:
             return {str(r[0]) for r in c.execute("SELECT id FROM rt_memories WHERE user_id = %s", (zone,)).fetchall()}
 
+    def zones(self) -> list:
+        with self.pg._connect() as c:
+            return [r[0] for r in c.execute("SELECT DISTINCT user_id FROM rt_memories ORDER BY 1").fetchall()]
+
+    def native(self, event: str) -> set:
+        """圓桌自己（不是這支工具搬來的）新增或刪除過的記憶編號。圓桌寫的紀錄一定帶 metadata，搬來的沒有。"""
+        col = {"ADD": "new_metadata", "DELETE": "old_metadata"}[event]
+        with self.pg._connect() as c:
+            return {str(r[0]) for r in c.execute(f"SELECT DISTINCT memory_id FROM rt_history WHERE event = %s AND {col} IS NOT NULL",
+                                                 (event,)).fetchall()}
+
+    def remove(self, ids: list) -> None:
+        with self.pg._connect() as c:
+            c.execute("DELETE FROM rt_memories WHERE id = ANY(%s::uuid[])", (ids,))
+
     def insert(self, rows: list) -> int:
         now = dt.datetime.now(dt.timezone.utc)
         data = []
@@ -235,7 +253,9 @@ class Target:
         with self.pg._connect() as c:
             cur = c.cursor()
             cur.executemany("INSERT INTO rt_memories (id, user_id, agent_id, memory, metadata, embedding, created_at, updated_at)"
-                            " VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector, %s, %s) ON CONFLICT (id) DO NOTHING", data)
+                            " VALUES (%s, %s, %s, %s, %s::jsonb, %s::vector, %s, %s) ON CONFLICT (id) DO UPDATE SET user_id = excluded.user_id,"
+                            " agent_id = excluded.agent_id, memory = excluded.memory, metadata = excluded.metadata,"
+                            " embedding = excluded.embedding, created_at = excluded.created_at, updated_at = excluded.updated_at", data)
         return len(data)
 
     def history_keys(self) -> set:
@@ -259,8 +279,31 @@ class Target:
 
 # ---- 搬 ----
 
-def copy_zone(src, tgt: Target, zone: str, embed) -> tuple:
-    have, buf, done, skipped = tgt.existing_ids(zone), [], 0, 0
+def diff_fields(s: dict, p: dict) -> list:
+    """來源那列 s 跟圓桌那列 p 哪幾欄不一樣。來源沒有 created_at 時，搬的當下補了時間，不算不一樣。"""
+    out = []
+    if (s["memory"] or "") != (p["memory"] or ""):
+        out.append("內文")
+    if (s["metadata"] or {}) != (p["metadata"] or {}):
+        out.append("metadata")
+    if (s["agent_id"] or None) != (p["agent_id"] or None):
+        out.append("agent_id")
+    if parse_ts(s["created_at"]) and not same_ts(s["created_at"], p["created_at"]):
+        out.append("created_at")
+    return out
+
+
+def newer_here(s: dict, p: dict) -> bool:
+    """圓桌這邊的版本比來源新：搬過來之後在圓桌改過（搬的時候 updated_at 照抄來源，所以比得出來）。"""
+    a, b = parse_ts(s["updated_at"]) or parse_ts(s["created_at"]), parse_ts(p["updated_at"])
+    return bool(a and b and (b - a).total_seconds() > 0.001)
+
+
+def copy_zone(src, tgt: Target, zone: str, embed, live: bool = False) -> tuple:
+    """live＝圓桌已經在用新表（RT_STORE=pg）：只補沒有的，已經在的不碰、圓桌刪過的不搬回來。"""
+    have, buf, done, skipped = {r["id"]: r for r in tgt.pg.list(zone)}, [], 0, 0
+    deleted_here = tgt.native("DELETE") if live else set()
+    seen, changed, dead = set(), 0, 0
 
     def flush():
         nonlocal done
@@ -283,14 +326,28 @@ def copy_zone(src, tgt: Target, zone: str, embed) -> tuple:
         if not is_uuid(r["id"]):
             say(f"  警告：{zone} 有一筆編號不是 uuid（{r['id']!r}），跳過")
             continue
-        if r["id"] in have:
-            skipped += 1
+        seen.add(r["id"])
+        if r["id"] in deleted_here and r["id"] not in have:
+            dead += 1
             continue
+        if r["id"] in have:
+            old = have[r["id"]]
+            if live or not diff_fields(r, old) or newer_here(r, old):
+                skipped += 1
+                continue
+            changed += 1
         buf.append(r)
         if len(buf) >= BATCH:
             flush()
     flush()
-    say(f"{zone}：搬了 {done} 筆" + (f"（已經在的 {skipped} 筆跳過）" if skipped else ""))
+    gone = [] if live else sorted(set(have) - seen - tgt.native("ADD"))
+    if gone:  # 上次搬來、後來在 Mem0 刪掉的
+        tgt.remove(gone)
+    notes = [f"其中 {changed} 筆是 Mem0 那邊改過、換成新版"] if changed else []
+    notes += [f"已經在的 {skipped} 筆跳過"] if skipped else []
+    notes += [f"Mem0 已刪的 {len(gone)} 筆拿掉"] if gone else []
+    notes += [f"圓桌刪過的 {dead} 筆不搬回來"] if dead else []
+    say(f"{zone}：搬了 {done} 筆" + (f"（{'、'.join(notes)}）" if notes else ""))
     return done, skipped
 
 
@@ -354,8 +411,10 @@ def compare_search(s_hits: list, p_hits: list, mode: str) -> tuple:
     return False, f"前 {len(s_ids)} 筆只有 {overlap} 筆相同：來源 {s_ids[:5]}… 圓桌 {p_ids[:5]}…"
 
 
-def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random.Random) -> list:
+def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random.Random, live: bool = False) -> list:
     fails = []
+    native_add = tgt.native("ADD")
+    deleted_here = tgt.native("DELETE") if live else set()
     for z in zones:
         all_rows = list(src.rows(z))
         srows = {r["id"]: r for r in all_rows if is_uuid(r["id"])}
@@ -363,42 +422,49 @@ def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random
             fails.append(f"{z} 有 {len(all_rows) - len(srows)} 筆編號不是 uuid，沒搬")
         prows = {r["id"]: r for r in tgt.pg.list(z)}
         missing, extra = set(srows) - set(prows), set(prows) - set(srows)
+        dead = missing & deleted_here  # 切過去之後在圓桌刪掉的：不在才對
+        missing -= dead
+        stale = set() if live else extra - native_add
         line = f"{z}：來源 {len(srows)} 筆、rt_memories {len(prows)} 筆"
         if missing:
             fails.append(f"{z} 少了 {len(missing)} 筆")
             line += f"，少了 {len(missing)} 筆（例如 {sorted(missing)[:3]}）"
         else:
-            line += "，來源的每一筆都在" + (f"（rt_memories 另有 {len(extra)} 筆是之後新寫的）" if extra else "")
+            line += "，來源的每一筆都在" + (f"（另有 {len(dead)} 筆在圓桌刪掉了，不算少）" if dead else "")
+            line += f"（rt_memories 另有 {len(extra - stale)} 筆是之後新寫的）" if extra - stale else ""
+        if stale:
+            fails.append(f"{z} 多了 {len(stale)} 筆 Mem0 已經沒有的")
+            line += f"，多了 {len(stale)} 筆 Mem0 已經沒有的（例如 {sorted(stale)[:3]}）"
         say(line)
         if not srows:
             continue
-        ids = rnd.sample(sorted(srows), min(sample, len(srows)))
-        bad = 0
-        for mid in ids:
-            s, p = srows[mid], prows.get(mid)
-            if p is None:
-                bad += 1
+        both = sorted(set(srows) & set(prows))
+        bad, mine = 0, set()
+        for mid in both:
+            diffs = diff_fields(srows[mid], prows[mid])
+            if not diffs:
                 continue
-            diffs = []
-            if (s["memory"] or "") != (p["memory"] or ""):
-                diffs.append("內文")
-            if (s["metadata"] or {}) != (p["metadata"] or {}):
-                diffs.append("metadata")
-            if (s["agent_id"] or None) != (p["agent_id"] or None):
-                diffs.append("agent_id")
-            if not same_ts(s["created_at"], p["created_at"]):
-                diffs.append("created_at")
-            if diffs:
-                bad += 1
+            if newer_here(srows[mid], prows[mid]):
+                mine.add(mid)
+                continue
+            bad += 1
+            if bad <= 20:
                 say(f"  {mid}：{'、'.join(diffs)} 不一致")
-        say(f"  抽 {len(ids)} 筆逐欄比：" + ("全部一致" if not bad else f"{bad} 筆不一致"))
+        say(f"  {len(both)} 筆逐欄比：" + ("全部一致" if not bad else f"{bad} 筆不一致")
+            + (f"（{len(mine)} 筆在圓桌改過，以圓桌的新版為準）" if mine else ""))
         if bad:
-            fails.append(f"{z} 抽樣 {bad} 筆不一致")
+            fails.append(f"{z} 有 {bad} 筆不一致")
+        # 兩邊本來就會不同的不拿來比搜尋：圓桌新寫、改過、刪掉的，和來源沒有向量、這次補算的
+        skip = extra | mine | dead | ({i for i, r in srows.items() if r["vector"] is None} if src.name == "sql" else set())
+        ids = rnd.sample(sorted(set(both) - skip), min(sample, len(set(both) - skip)))
         for mid in ids[:max(0, queries)]:
             q = srows[mid]["memory"]
             if not q.strip():
                 continue
-            ok, why = compare_search(src.search(z, q, 10), [(r["id"], r["score"]) for r in tgt.pg.search(z, q, {}, 10)], src.name)
+            k = 10 + len(skip)
+            s_hits = [h for h in src.search(z, q, k) if h[0] not in skip][:10]
+            p_hits = [(r["id"], r["score"]) for r in tgt.pg.search(z, q, {}, k) if r["id"] not in skip][:10]
+            ok, why = compare_search(s_hits, p_hits, src.name)
             say(f"  搜尋「{q[:20]}…」：{why}")
             if not ok:
                 fails.append(f"{z} 搜尋前 10 筆不一致")
@@ -434,7 +500,7 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
     ap = argparse.ArgumentParser(description="把 Mem0 裡的記憶搬進圓桌自己的表並核對")
     ap.add_argument("--mode", choices=["auto", "sql", "rest"], default="auto", help="來源：同一個 Postgres 直接讀（sql）或走 Mem0 REST（rest）；auto 自己挑")
     ap.add_argument("--zones", default="", help="只搬這些區（逗號隔開）；預設搬來源裡的每一區")
-    ap.add_argument("--sample", type=int, default=20, help="每區隨機抽幾筆逐欄比對（預設 20）")
+    ap.add_argument("--sample", type=int, default=20, help="搜尋比對的問句從每區隨機抽的幾筆裡挑（預設 20）；逐欄比對一律每筆都比")
     ap.add_argument("--queries", type=int, default=3, help="每區拿幾筆內文當問句比搜尋前 10 筆（預設 3）")
     ap.add_argument("--dry-run", action="store_true", help="只列出來源各區筆數，不搬、不核對")
     ap.add_argument("--verify-only", action="store_true", help="不搬，只核對")
@@ -442,6 +508,11 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
     ap.add_argument("--seed", type=int, default=None, help="抽樣的亂數種子（要重現時用）")
     a = ap.parse_args(argv)
 
+    kind = (os.environ.get("RT_STORE") or "pg").strip().lower()
+    if kind == "pg-split":
+        sys.exit("RT_STORE=pg-split 時不能跑 migrate：這支搬進 rt_memories，但圓桌現在讀的是 rt_mem，搬了也看不到。"
+                 "真的要再搬：先照 docs/operations.md 用 tools/pg_split.py to-single 換回 pg，搬完再換過去。")
+    live = kind != "mem0"
     store_mod = load_store()
     dsn = os.environ.get("DATABASE_URL", "")
     if not dsn:
@@ -472,25 +543,27 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
             return 2
         return 0
 
+    if all_zones and not live:  # 整區在 Mem0 刪光的，來源就不列那一區了；上次搬來的要一起清
+        zones = sorted(set(zones) | set(tgt.zones()))
     warn = None
     if not a.verify_only:
         migrated = set()
         for z in zones:
-            copy_zone(src, tgt, z, embed)
+            copy_zone(src, tgt, z, embed, live)
             migrated |= tgt.existing_ids(z)
         if not a.skip_history:
             warn = copy_history(src, tgt, zones, migrated, all_zones)
             if warn:
                 say("注意：" + warn)
     say("核對…")
-    fails = verify(src, tgt, zones, a.sample, a.queries, random.Random(a.seed))
+    fails = verify(src, tgt, zones, a.sample, a.queries, random.Random(a.seed), live)
     if unzoned and all_zones:
         fails.append(f"來源有 {unzoned} 筆沒有 user_id，沒搬（請先替它們補上 user_id 再搬）")
     if fails:
         say("核對沒過：" + "；".join(fails))
-        say("RT_STORE 不要切成 pg。處理好再跑一次（已搬的會跳過），或加 --verify-only 只核對。")
+        say("RT_STORE 不要切成 pg。處理好再跑一次（只補差的），或加 --verify-only 只核對。")
         return 2
-    say("核對全部通過：筆數對、抽樣逐欄一致、搜尋前 10 筆一致。" + (f"（但：{warn}）" if warn else ""))
+    say("核對全部通過：筆數對、每筆逐欄一致、搜尋前 10 筆一致。" + (f"（但：{warn}）" if warn else ""))
     return 0
 
 

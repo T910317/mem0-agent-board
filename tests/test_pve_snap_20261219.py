@@ -240,3 +240,27 @@ def test_busy_vm_lock_times_out(monkeypatch):
             pve_snap.take({"node": "pve9", "vmid": 999, "keep": 5}, "claude", "kali", "rw", "")
     finally:
         lock.release()
+
+
+def test_bad_public_key_never_reaches_pve(ca, db, pve):
+    """不合格的公鑰先擋：不然每次都多拍一張、還把乾淨的舊快照輪替掉。"""
+    _acl(ca, {"node": "pve1", "vmid": 111})
+    for bad in ("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+                "ssh-rsa " + __import__("base64").b64encode(b"\0\0\0\x07ssh-rsa" + b"\0\0\0\x03\1\0\1" + b"\0\0\0\x81" + b"\1" * 129).decode()):
+        with pytest.raises(ValueError):
+            _as("claude", server.ssh_cert_request, "kali", bad, "rw")
+    assert not pve.log and not db
+
+
+def test_revoked_while_snapshotting_is_refused_and_recorded(ca, db, pve, monkeypatch):
+    _acl(ca, {"node": "pve1", "vmid": 111})
+    real = ssh_certs.take_snapshot
+
+    def slow(*a):
+        out = real(*a)
+        (ca / "acl.json").write_text(json.dumps({"grants": {"claude": {"w680": ["ro"]}}}), encoding="utf-8")
+        return out
+    monkeypatch.setattr(ssh_certs, "take_snapshot", slow)
+    with pytest.raises(ValueError, match="沒有授權"):
+        _as("claude", server.ssh_cert_request, "kali", _keygen(ca / "k"), "rw")
+    assert len(db) == 1 and db[0]["metadata"]["failed"] == "1" and db[0]["metadata"]["snapshot"].startswith("rt-")

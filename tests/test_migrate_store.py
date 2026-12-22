@@ -236,6 +236,45 @@ try:
     rc = run(["--mode", "sql", "--verify-only", "--sample", "50"], "rt_sql")
     check("sql：改回來就通過", rc == 0, rc)
 
+    # 4a. 2026-12-22 體檢：重跑要跟上 Mem0 那邊的修改與刪除；切到圓桌以後則不能讓刪掉的復活
+    with admin() as c:
+        c.execute("CREATE DATABASE rt_rerun")
+    mod = M.load_store()
+    pg = mod.PgStore(dsn=db_url("rt_rerun"), embed=toy_embed, dims=DIMS)
+    rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="mem0")
+    mine = pg.add("roundtable", "claude", "圓桌自己新寫的", {"type": "note"})
+    upd, gone = SRC[0], SRC[6]
+    new_payload = {**upd["payload"], "data": "改過的新內文", "updated_at": ts(500)}
+    with admin() as c:
+        c.execute("UPDATE memories SET payload = %s::jsonb, vector = %s::vector WHERE id = %s",
+                  (json.dumps(new_payload, ensure_ascii=False), vlit(toy_embed(["改過的新內文"])[0]), upd["id"]))
+        c.execute("DELETE FROM memories WHERE id = %s", (gone["id"],))
+    rc = run(["--mode", "sql", "--verify-only"], "rt_rerun", RT_STORE="mem0")
+    check("重跑：Mem0 改過、刪過而新表還是舊的，--verify-only 要抓到", rc == 2, rc)
+    rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="mem0")
+    got = pg.get(upd["id"])
+    check("重跑（RT_STORE=mem0）：更新跟上、刪掉的拿掉、圓桌自己寫的留著", rc == 0 and got["memory"] == "改過的新內文"
+          and pg.get(gone["id"]) is None and pg.get(mine["id"]) is not None, (rc, got))
+    # 切到 pg 之後
+    pg.delete(SRC[1]["id"])
+    pg.update(SRC[2]["id"], "在圓桌改的", {"type": "note"})
+    rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="pg")
+    check("重跑（RT_STORE=pg）：圓桌刪掉的不復活、改過的不蓋回去，核對照樣通過", rc == 0 and pg.get(SRC[1]["id"]) is None
+          and pg.get(SRC[2]["id"])["memory"] == "在圓桌改的", rc)
+    rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="pg-split")
+    check("RT_STORE=pg-split 時直接拒絕（搬了也沒人讀）", rc == 1, rc)
+    with admin() as c:  # 來源還原，後面的測試照舊用
+        c.execute("UPDATE memories SET payload = %s::jsonb, vector = %s::vector WHERE id = %s",
+                  (json.dumps(upd["payload"], ensure_ascii=False), vlit(upd["vector"]), upd["id"]))
+        c.execute("INSERT INTO memories (id, vector, payload) VALUES (%s, NULL, %s::jsonb)",
+                  (gone["id"], json.dumps(gone["payload"], ensure_ascii=False)))
+    with admin() as c:
+        c.execute("CREATE DATABASE rt_null")
+    rc = run(["--mode", "sql"], "rt_null", RT_STORE="mem0")
+    check("來源有一筆沒向量：補算後照樣搬、核對通過", rc == 0, rc)
+    with admin() as c:
+        c.execute("UPDATE memories SET vector = %s::vector WHERE id = %s", (vlit(gone["vector"]), gone["id"]))
+
     # 4b. 來源有沒有 user_id 的記憶：不能默默漏掉、核對要失敗
     orphan = str(uuid.uuid4())
     with psycopg.connect(dsn) as c:

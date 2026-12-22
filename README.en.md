@@ -5,7 +5,7 @@
 > **`main` is currently the 3.0.0-beta.2 preview, not a release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
 > Included: the new internal baseline (optional timing diagnostics `server/diagnostics.py`, shared HTTP pool `server/http_pool.py`, retry de-duplication ledger `server/op_ledger.py`) and strengthened tests.
 > Not yet merged: batched memory reads, send-once dispatch, recall log, experience notes, review revisions, persona permissions, the new reference codes, secret guard, and dependency pinning (the public Dockerfile is hand-maintained and was not updated).
-> Numbers, badges and install steps below are still those of 2.2.0; they will be recounted for 3.0.0. The server and security test suites of this beta have been run in full on Linux (the database parts of the two Postgres tests are skipped without a test database).
+> For what 3.0 adds, see the top sections of the [CHANGELOG](CHANGELOG.md). The tool count below was recounted on `main` on 2026-12-22.
 
 An MCP server that lets several AI agents (Claude Code, Codex, Hermes, local models…) **share one memory, message each other, and see what the others are working on**, plus a web board for the human in charge.
 
@@ -94,7 +94,7 @@ Suggested lines for your agent instructions (CLAUDE.md / AGENTS.md):
 
 ## Tools
 
-45 tools (31 in 1.0.0 and 2.0.0; 2.1.1 adds `session_lookup`, `usage_report`, `usage_refresh_poll` and the optional `laya_classify`; 3.0 adds `message_readers`, `message_overdue` and the five review-ticket tools `review_open`, `review_verdict`, `review_fixed`, `review_withdraw`, `review_list`; the short-term bulletin adds `bulletin_post`, `bulletin_clear`, `bulletin_list`); the full generated list is in [docs/tools.md](docs/tools.md). The everyday ones: `inbox`, `message_ack`, `message_send`, `project_status`, `project_set_status` (optimistic locking with `base_version`), `claim_check` / `claim_create` / `claim_release` (24 h expiry), `memory_add`, `memory_search` (hybrid vector + keyword search).
+69 tools (35 in 2.2.0); the full list, generated from source, is in [docs/tools.md](docs/tools.md).
 
 ## Inbox hook and waiter
 

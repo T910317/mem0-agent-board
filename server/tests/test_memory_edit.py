@@ -168,7 +168,8 @@ DB[-1]["metadata"].update({"to": "claude", "from": "codex-max", "subject": "hi",
 # 0. 其他工具輸出不變（只多 version 欄位）
 for who in ["claude", "codex-max"]:
     as_(who)
-    strip = lambda rows: [{k: v for k, v in r.items() if k != "version"} for r in rows]
+    # 之後多的欄位：version；recall_log（撤回紀錄，沒撤回過是空字串）
+    strip = lambda rows: [{k: v for k, v in r.items() if k != "version" and not (k == "recall_log" and v == "")} for r in rows]
     check(f"memory_list unchanged except version ({who})", strip(rows_of(new)) == strip(rows_of(old)))
     check(f"claim_check unchanged except version ({who})", strip(new.claim_check()) == strip(old.claim_check()))
     ps_new, ps_old = new.project_status("mem0"), old.project_status("mem0")

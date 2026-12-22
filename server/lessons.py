@@ -103,7 +103,7 @@ class LessonBook:
         when, do = _txt(when, "when（什麼情況）", WHEN_MAX), _txt(do, "do（該怎麼做／別做什麼）", DO_MAX)
         tags = _tags(tags)
         project, source = (project or "").strip()[:60], (source or "").strip()[:200]
-        self._scan(when, do, source)
+        self._scan(when, do, source, project)
         with self.lock:
             rows = self._rows()
             today = _now()[:10]
