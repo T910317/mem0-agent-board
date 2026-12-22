@@ -22,13 +22,15 @@
 
 參數：`project`（str，預設 ''）、`target`（str，預設 ''）
 
-查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。
+查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim（含 overlap：範圍包住你或被你包住）就停下來問使用者。
+兩個都不填只列 7 天內的牌子；stale=true 是超過 24 小時沒續、已過期。
 
 ### `claim_create`
 
 參數：`project`（str，必填）、`target`（str，必填）、`summary`（str，必填）、`session`（str，預設 ''）
 
-開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
+開工標記：宣告你正在動某個目標。target 寫到服務或資料夾，一項一張（例如 vm219:relay、max:/models/x），不要整台機器一把鎖。
+別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。24 小時過期，還在做就用同樣的 project、target 再呼叫一次續掛。
 Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
 做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。
 
@@ -576,7 +578,7 @@ items＝新增的待改項（一行一項；退回時必填，有條件通過時
 
 列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
 可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
-金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。
+金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、送審說明（note）、判定理由（reasons）都不要給它。
 
 ### `refs`
 

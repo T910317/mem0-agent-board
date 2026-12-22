@@ -4,7 +4,7 @@
 
 | 症狀 | 可能原因 | 處理 |
 |---|---|---|
-| 安裝時 `embed` 一直不是 healthy | 第一次要從 Hugging Face 下載 640MB 模型，網路慢 | `docker compose logs -f embed` 看下載進度；連不上 huggingface.co 就要先解決網路（或手動把 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放進 `data/models`） |
+| 安裝時 `embed` 一直不是 healthy | 第一次要從 Hugging Face 下載 640MB 模型，網路慢 | `docker compose logs -f embed` 看下載進度；連不上 huggingface.co 就要先解決網路（或從已經下載好的機器把整個 `data/models` 複製過來） |
 | `./install.sh check` 說 `store_ok` 不是 true，或圓桌一直重啟、紀錄有「連不上 Postgres」 | Postgres 沒起來，或 `.env` 的 `PG_USER`／`PG_DB`／`POSTGRES_PASSWORD` 跟 `data/postgres` 初始化時的不一樣（從 1.0.0 升上來的是 `mem0`／`mem0`） | `docker compose logs postgres roundtable`；對一下 `.env` 那三個值；從 1.0.0 升級請用 `./install.sh upgrade`，它會自動補 |
 | 圓桌啟動就停，紀錄說「rt_memories 的向量是 N 維，EMB_DIMS 設 M」 | 改了 `EMB_DIMS` 或換了 embedding 模型 | 改回原本的值；真的要換模型照 docs/operations.md「換 embedding 模型」 |
 | `./install.sh migrate`（或 `upgrade`）停在「核對沒過」 | 搬的時候 AI 還在寫 Mem0、目的地有舊資料，或 Mem0 在別台走 REST 重算向量 | 看它印出哪一區少幾筆、哪幾筆不一致；讓 AI 先收工再跑一次（已搬的會跳過）。沒通過前 `RT_STORE` 留在 `mem0`，服務照常可用 |

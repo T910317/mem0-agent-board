@@ -12,6 +12,7 @@ import contextlib
 import concurrent.futures
 import time
 import datetime as dt
+import fcntl
 import functools
 import hashlib
 import inspect
@@ -135,10 +136,14 @@ def _agent_for(authorization: str):
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 
+DOOR_RULE = ("動手改共用的機器、服務、資料夾或檔案（含刪除、搬移、安裝、重啟）之前：先 claim_check，"
+             "再 claim_create 掛牌（一項一張，target 寫「機器:服務」或「機器:資料夾」，不要整台），做完 claim_release。"
+             "開工先看 inbox；只查記憶不算查過門牌。")
+
 mcp = FastMCP(
     "roundtable-memory",
-    # 每個 AI 連上時看得到的提示（MCP_INSTRUCTIONS，沒設就不給）
-    instructions=os.environ.get("MCP_INSTRUCTIONS", "").strip() or None,
+    # 每個 AI 連上時看得到的提示：固定一句開工規矩＋自訂的 MCP_INSTRUCTIONS
+    instructions="\n".join(x for x in (DOOR_RULE, os.environ.get("MCP_INSTRUCTIONS", "").strip()) if x),
     host="0.0.0.0",
     port=8890,
     stateless_http=True,
@@ -1013,7 +1018,7 @@ def _nudge_send(me: str, project: str, subject: str) -> list:
     return out
 
 
-def _nudge_claim(me: str, project: str, summary: str) -> list:
+def _nudge_claim(me: str, project: str, summary: str, target: str = "") -> list:
     if not NUDGE_ON:
         return []
     out = []
@@ -1022,31 +1027,87 @@ def _nudge_claim(me: str, project: str, summary: str) -> list:
         out.append(f"你在 {project} 現在掛著 {len(mine)} 張告示牌；做完的請 claim_release，牌子堆太多大家就不看了。")
     if RECEIPT_RE.search(summary or ""):
         out.append("告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
+    if target and not re.search(r"[:/\\.：／＼]", target):
+        out.append(f"「{target}」如果是整台機器，請改掛「{target}:服務」或「{target}:資料夾」並放掉這張，別人才能動其他部分。")
     return out
+
+
+def _claim_over_note(over: list) -> dict:
+    """掛牌時，別人有效的牌子範圍跟你重疊：不擋（修電燈泡不用全社區停電），但要先問過對方。"""
+    if not over:
+        return {}
+    return {"overlap_warning": "範圍跟別人有效的牌子重疊：" + "、".join(_claim_tag(m) for m in over[:5])
+            + "。先寄信問對方或問使用者，對方說可以再動手。"}
 
 
 def _claim_hidden(m: dict) -> bool:
     return _age_hours(m) > CLAIM_HIDE_DAYS * 24
 
 
+def _claim_fresh(m: dict) -> bool:
+    return _age_hours(m) <= CLAIM_TTL_HOURS
+
+
+def _claim_target(m: dict) -> str:
+    return str((m.get("metadata") or {}).get("target") or "")
+
+
+def _claim_overlap(a: str, b: str) -> bool:
+    """兩個 target 不同、但一個包住另一個：max 包住 max:lunamica，/a/b 包住 /a/b/c。只在 : / \\ 的分界算，vm21 不包住 vm213。"""
+    x, y = (re.sub(r"[/\\:：／＼]+", "/", _norm(t)).strip("/") for t in (a, b))
+    return bool(x and y) and _norm(a) != _norm(b) and (x == y or x.startswith(y + "/") or y.startswith(x + "/"))
+
+
+def _claim_tag(m: dict) -> str:
+    """一張牌濃縮成「目標」（誰，專案）。target 是別的 AI 寫的字：只留看得見的字、壓成一行、用「」框住（內容裡的框字元已換掉）、
+    句讀換成空格，沒辦法假裝成伺服器說的話。"""
+    t = _bulletin_oneline(re.sub(r"[；;。｜|！!？?，]", " ", _bulletin_unframe(_claim_target(m))), 48)
+    md = m.get("metadata") or {}
+    return f"「{t}」（{m.get('agent_id')}{':' + md['session'] if md.get('session') else ''}，{md.get('project')}）"
+
+
+def _claim_until(m: dict) -> str:
+    return _due_label((dt.datetime.now(dt.timezone.utc)
+                       + dt.timedelta(hours=CLAIM_TTL_HOURS - _age_hours(m))).isoformat())
+
+
+def _claim_note(text: str) -> dict:
+    """claim_check 清單最後的說明列。欄位跟牌子一樣、stale=True，照欄位讀的程式不會把它當成有人佔用。"""
+    return {"id": "", "type": "note", "project": "", "target": "", "agent": "", "text": text, "stale": True}
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_check(project: str = "", target: str = "") -> list:
-    """查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim 就停下來問使用者。"""
+    """查有沒有 AI 正在動某專案或目標。動手前先呼叫；有別人的有效 claim（含 overlap：範圍包住你或被你包住）就停下來問使用者。
+    兩個都不填只列 7 天內的牌子；stale=true 是超過 24 小時沒續、已過期。"""
     p = _proj(project) if project.strip() else None
     t = _norm(target) if target.strip() else None
-    out = []
-    for m in _claim_rows():
-        if not _match(m, type="claim", project=p):
+    rows = [m for m in _claim_rows() if _match(m, type="claim")]
+    out, hidden = [], 0
+    for m in rows:
+        same = not t or _norm(_claim_target(m)) == t
+        over = not same and _claim_overlap(_claim_target(m), target)
+        if not (same or over) or not (_match(m, project=p) or (t and _claim_fresh(m))):
             continue
-        if t and _norm((m.get("metadata") or {}).get("target")) != t:
+        if not p and not t and _claim_hidden(m):
+            hidden += 1
             continue
-        out.append({**_fmt(m), "stale": _age_hours(m) > CLAIM_TTL_HOURS})
+        out.append({**_fmt(m), "stale": not _claim_fresh(m), **({"overlap": True} if over else {})})
+    if hidden:
+        out.append(_claim_note(f"另有 {hidden} 張超過 7 天沒更新的舊牌子沒列；要看請帶 project 或 target。"))
+    if t and not any(not x["stale"] for x in out):  # 查不到不代表沒人：同一台機器可能寫成別的名字（max／mac-studio）
+        live = [m for m in rows if _claim_fresh(m)]
+        if live:
+            out.append(_claim_note("這個名字沒有有效的牌子。別的名字現在有效的："
+                                   + "、".join(_claim_tag(m) for m in live[:10])
+                                   + (f"……共 {len(live)} 張" if len(live) > 10 else "") + "。確認不是同一個東西再動手。"))
     return out
 
 
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def claim_create(project: str, target: str, summary: str, session: str = "") -> dict:
-    """開工標記：宣告你正在動某個目標（target 寫主機或服務名）。別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。
+    """開工標記：宣告你正在動某個目標。target 寫到服務或資料夾，一項一張（例如 vm219:relay、max:/models/x），不要整台機器一把鎖。
+    別人有效的 claim 會拒絕，過期的可接手但要告訴使用者。24 小時過期，還在做就用同樣的 project、target 再呼叫一次續掛。
     Claude 串帶 session=串名：同身分另一串的有效 claim 也會拒絕（不再默默續期搶走）。
     做完一定要 claim_release；告示牌是開工鎖，不是簽收單（讀過用 message_ack）。超過 7 天沒更新的牌子公告欄不再顯示。"""
     p, t = _proj(project), _clean(target, "target", 80).lower()
@@ -1060,7 +1121,8 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
         md["session"] = sess
     with _claim_guard(t), _write_lock:  # 先拿資料庫鎖再拿本程序鎖：等別台時不擋住本程序其他寫入
         mine, stale = None, []
-        for m in _claims(t):
+        rows = _claim_rows()
+        for m in [m for m in rows if _norm(_claim_target(m)) == _norm(t)]:
             if m.get("agent_id") in _names(me):  # 舊名開的 claim 也算自己的
                 other_sess = (m.get("metadata") or {}).get("session") or ""
                 if sess and other_sess and other_sess != sess and _age_hours(m) <= CLAIM_TTL_HOURS:
@@ -1071,15 +1133,18 @@ def claim_create(project: str, target: str, summary: str, session: str = "") -> 
                 raise ValueError(f"{m.get('agent_id')} 已在處理 {t}（專案 {other}），請先問使用者")
             else:
                 stale.append(_fmt(m))
+        own = sess or ((mine or {}).get("metadata") or {}).get("session") or ""  # 續期沒帶 session：照原本那串判斷
+        over = [m for m in rows if _claim_fresh(m) and _claim_overlap(_claim_target(m), t)
+                and (m.get("agent_id") not in _names(me) or (own and (m.get("metadata") or {}).get("session") not in (None, "", own)))]
         if mine:
             _st_update(mine["id"], text, {**(mine.get("metadata") or {}), **md})  # 續期沒帶 session：沿用原本的串名
-            return {"by": me, "renewed": mine["id"], "previous": mine.get("memory"),
+            return {"by": me, "renewed": mine["id"], "previous": mine.get("memory"), **_claim_over_note(over),
                     "warning": "你的身分原本就有這個 claim，已續期並換成新說明。若 previous 不是你這個對話寫的，"
                                "代表你的另一個對話可能正在做，請先問使用者。"}
         res = _add(text, md)
-    out = {"by": me, "result": res}
+    out = {"by": me, "result": res, **_claim_over_note(over)}
     try:  # 只是提醒，出錯不能讓認領失敗
-        nudge = _nudge_claim(me, p, summary)
+        nudge = _nudge_claim(me, p, summary, t)
         if nudge:
             out["nudge"] = nudge
     except Exception as e:
@@ -2237,6 +2302,10 @@ def _owed(m: dict, items: list, active: set | None = None) -> list:
         return sorted(x for x in set(op["pending"]) | off if _sub(x)[0] != "user")
     got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
+    if str(md.get("ref") or "").startswith("ticket:"):  # 審查信：用 review_verdict 判過就算回了
+        t = next((x for x in items if x.get("id") == md["ref"][7:]), None)
+        done = _tk_json((t or {}).get("metadata") or {}, "verdicts", {})
+        return [r for r in _tos(md.get("to")) if _sub(r)[0] != "user" and _canon(r) not in done and not _answered_by(r, got, sender)]
     if _receipt_only(md):  # 只要求查收：簽收或回覆都算還清（寄件人自己簽的不算）
         return [t for t in _tos(md.get("to")) if _sub(t)[0] != "user" and not _answered_by(t, got, sender)
                 and not _handled(t, _signers(m, t))]
@@ -2566,6 +2635,10 @@ def _thread_rows(mid, replies: dict) -> list:
     return out
 
 
+def _session_sub_ids() -> set:
+    return {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def inbox(include_read: bool = False, session: str = "", projects: str = "") -> list:
     """看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。"""
@@ -2575,7 +2648,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     # 用「串名＋訂閱專案」分信的只有 RT_SESSION_SUB_IDS 裡的身分（預設 Claude）。其他身分帶 session 卻沒給 projects 時，
     # 以前會把寫給整個身分的直寄和廣播全部濾掉、靜默回空（2026-11-26 審查）；現在照全收。
     # 要退回舊行為：把那個身分加進 RT_SESSION_SUB_IDS。
-    sub_ids = {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
+    sub_ids = _session_sub_ids()
     scoped = (bool(label) and me in sub_ids) or bool((projects or "").strip())
     want = _proj_filter(projects) if scoped else (lambda proj: True)
     out = []
@@ -3247,6 +3320,154 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
                 "snapshot_note": "進場前已幫這台拍好快照；萬一搞壞，請使用者在 PVE 退回這張"} if snap else {})}
 
 
+# ── 門牌提醒 ── AI 常只查記憶、不查誰在動手也不收信（12/22 兩個 AI 在同一台機器撞工）。雲端的 AI 沒有 hook，
+# 所以在「查資料」的工具回應最後面附一行現況：誰正在動什麼、你的牌快過期、幾封信沒讀。內容沒變時 DOOR_GAP_S 內不重複。
+# 放最後面：不動原本第一段，只看第一段的程式不受影響。NUDGE=0 或請求帶 X-RT-Digest: 0 就不附。
+DOOR_TOOLS = {"memory_search", "memory_get", "memory_list", "project_status"}
+DOOR_GAP_S = 600.0
+DOOR_WAIT_S = 1.5            # 查現況最多等這麼久，慢了這次就不附，不拖慢工具
+DOOR_MAIL_HOURS = 72         # 只數最近三天的未讀信；更舊的多半已過時，一直提反而沒人看
+CLAIM_REMIND_HOURS = 4       # 過期前這麼久開始提醒續掛
+_door_sent: dict = {}        # 身分 → (上次給的時間, 內容代號)
+_door_lock = threading.Lock()
+_door_busy = threading.Lock()
+
+
+def _door_unread(me: str) -> int:
+    """寄給整個身分（不含指定某一串的）、最近三天、沒讀沒結案的信。只讀快取列，不改。"""
+    me, n = _canon(me), 0
+    if me in _session_sub_ids():  # 依專案分信給各串的身分：這裡不知道是哪一串，數字會誤導，不數
+        return 0
+    for m in _inbox_rows(copy=False):
+        md = m.get("metadata") or {}
+        if md.get("type") != "message" or _canon(md.get("from")) == me or not md.get("to"):
+            continue
+        age = _ts(m.get("created_at"))
+        if not age or (dt.datetime.now(dt.timezone.utc) - age).total_seconds() > DOOR_MAIL_HOURS * 3600:
+            continue
+        if not any(_for_me(x, me) and not _sub(x)[1] for x in _tos(md["to"])) or _closed(m):
+            continue
+        if not any(_canon(_sub(r)[0]) == me for r in _readers(m)):
+            n += 1
+    return n
+
+
+def _door_line(me: str, project: str = "") -> tuple:
+    """(內容代號, 那一行字)。"""
+    rows = [m for m in _claim_rows() if _match(m, type="claim")]
+    live = sorted((m for m in rows if _claim_fresh(m)), key=_age_hours)
+    live.sort(key=lambda m: not _match(m, project=project or None))  # 有指定專案的先列同專案的
+    mine = [m for m in rows if m.get("agent_id") in _names(me)]
+    soon = [m for m in mine if CLAIM_TTL_HOURS - CLAIM_REMIND_HOURS <= _age_hours(m) <= CLAIM_TTL_HOURS]
+    gone = [m for m in mine if CLAIM_TTL_HOURS < _age_hours(m) <= CLAIM_TTL_HOURS * 2]
+    unread = _door_unread(me)
+    out = ["正在動手的：" + "、".join(_claim_tag(m) for m in live[:4]) + (f"…共 {len(live)} 張" if len(live) > 4 else "")
+           if live else "現在沒人掛牌"]
+    if soon:
+        out.append(f"你身分的牌快過期：{'、'.join(_claim_tag(m) for m in soon[:3])}，是你這串掛的、還在做才續掛（claim_create，帶原本的 session）")
+    if gone:
+        out.append(f"你身分的牌已過期：{'、'.join(_claim_tag(m) for m in gone[:3])}，是你這串掛的才重掛或 claim_release（帶原本的 session）")
+    if unread:
+        out.append(f"{unread} 封新信沒讀（inbox）")
+    out.append("要改東西先 claim_check、claim_create")
+    key = (tuple(sorted(str(m.get("id")) for m in live)), tuple(sorted(str(m.get("id")) for m in soon + gone)), bool(unread))
+    return key, "🔑 門牌｜" + "；".join(out) + "。"
+
+
+def _door_due(me: str, key, now: float) -> bool:
+    with _door_lock:
+        last = _door_sent.get(me)
+        if last and last[1] == key and now - last[0] < DOOR_GAP_S:
+            return False
+        _door_sent[me] = (now, key)
+        return True
+
+
+def _door_try(me: str, project: str):
+    """同時只算一份：後端慢時前一份還沒算完就直接跳過，不堆執行緒、也不讓每次查詢都多等。"""
+    lock = _door_busy
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        return _door_line(me, project)
+    finally:
+        lock.release()
+
+
+async def _door_for(tool: str, arguments: dict) -> str:
+    me = current_agent.get() or ""
+    if not NUDGE_ON or tool not in DOOR_TOOLS or not me or me == "user" or current_no_digest.get():
+        return ""
+    project = str((arguments or {}).get("project") or "").strip().lower()
+    got = []
+    with anyio.move_on_after(DOOR_WAIT_S):
+        got.append(await anyio.to_thread.run_sync(_door_try, me, project, abandon_on_cancel=True))
+    if not got or not got[0] or not _door_due(me, got[0][0], time.monotonic()):
+        return ""
+    return got[0][1]
+
+
+CLAIM_WATCHER = "claim-watch"  # 寄續掛提醒用的寄件人
+_claim_warned: set = set()      # 這次開機已處理過的「牌子@更新時間」；重開機後靠信上的 claim_notice 認
+
+
+def _claim_expiry_letters() -> int:
+    """牌子快過期（或剛過期一天內）寄一封信給掛牌的人，讓過期不再無聲無息。同一張牌每次續掛最多提醒一次；
+    同一個人（同一串）同專案的合成一封（各串照專案分信，混在一起別串收不到）。不寫牌子本身：一寫就等於幫他續期。回寄出幾封。"""
+    due = {}
+    for m in _claim_rows():
+        if _match(m, type="claim") and CLAIM_TTL_HOURS - CLAIM_REMIND_HOURS <= _age_hours(m) <= CLAIM_TTL_HOURS * 2:
+            k = f"{m.get('id')}@{m.get('updated_at') or m.get('created_at')}"
+            if k not in _claim_warned:
+                due[k] = m
+    if not due:
+        return 0
+    told = {k for x in _inbox_rows(copy=False) for k in str((x.get("metadata") or {}).get("claim_notice") or "").split(",") if k}
+    groups = {}
+    for k, m in due.items():
+        if k in told:
+            _claim_warned.add(k)
+            continue
+        who, sess = _canon(m.get("agent_id") or ""), (m.get("metadata") or {}).get("session") or ""
+        to = f"{who}:{sess}" if sess and LABEL_RE.match(sess) else who
+        groups.setdefault((to, (m.get("metadata") or {}).get("project") or "general"), []).append((k, m))
+    sent = 0
+    for (to, proj), got in groups.items():
+        tail = ("\n還在做：用同樣的 project、target（有 session 的要帶同一個 session）再 claim_create 一次就續 24 小時。做完了：claim_release。"
+                "不是你掛的請忽略，別替別人續或放。過期後別人可以直接接手。這封由伺服器自動寄出，每張牌每次續掛只提醒一次，不用回。")
+        lines, fit = [], 0
+        for _, m in got[:8]:  # 放不下的留到下一輪另寄一封，不切掉結尾的說明
+            ln = f"- {_claim_tag(m)}：{'已於 ' if not _claim_fresh(m) else ''}{_claim_until(m)} 過期"
+            if lines and len("\n".join([*lines, ln])) + len(tail) > 1000:
+                break
+            lines.append(ln)
+            fit += 1
+        got, body = got[:fit], "\n".join(lines) + tail
+        try:
+            _send(CLAIM_WATCHER, to, f"{to[:40]} 有 {len(got)} 張告示牌快過期或剛過期", body, False, proj, "",
+                  extra={"claim_notice": ",".join(k for k, _ in got)})
+            sent += 1
+        except json.JSONDecodeError:  # 也是 ValueError，但代表儲存層回了怪東西：下一輪再寄
+            print(f"[門牌] 過期提醒這輪沒寄成（{to}），下輪再試：JSONDecodeError", flush=True)
+            continue
+        except ValueError as e:  # 身分已停用之類：重試也沒用，記一次就好
+            print(f"[門牌] 過期提醒寄不出給 {to}：{type(e).__name__}", flush=True)
+        except Exception as e:  # 儲存層一時寫不進去：不記，下一輪再寄
+            print(f"[門牌] 過期提醒這輪沒寄成（{to}），下輪再試：{type(e).__name__}", flush=True)
+            continue
+        _claim_warned.update(k for k, _ in got)
+    return sent
+
+
+def _claim_watch_loop() -> None:
+    while True:
+        time.sleep(900)
+        try:
+            _claim_expiry_letters()
+        except Exception as e:
+            print(f"[門牌] 這輪過期提醒失敗：{type(e).__name__}", flush=True)
+
+
 async def _call_tool_with_bulletin(name: str, arguments: dict):
     """所有 MCP 工具共用的出口：有生效中的公告時，在回應最前面加一段純文字橫幅；
     發布站有額度警訊、而且輪到這個身分時（見 _digest_due），再加一段額度摘要（在公告之後）。
@@ -3280,18 +3501,26 @@ async def _call_tool_with_bulletin(name: str, arguments: dict):
     if dg:
         extra.append(dg)
         fields["digest"] = {"text": dg}
-    if not extra:
+    try:
+        door = await _door_for(name, arguments)
+    except Exception as e:  # noqa: BLE001  提醒出錯不影響工具結果
+        print(f"[門牌] 組提醒失敗，這次不附：{type(e).__name__}", flush=True)
+        door = ""
+    if door:
+        fields["door"] = door
+    if not extra and not door:
         return res
+    tail = [_mcp_types.TextContent(type="text", text=door)] if door else []
     blocks = [_mcp_types.TextContent(type="text", text=t) for t in extra]
     if isinstance(res, tuple) and len(res) == 2:
         unstructured, structured = res
         if isinstance(structured, dict):
             structured = {**structured, **{k: v for k, v in fields.items() if k not in structured}}
-        return ([*blocks, *list(unstructured)], structured)
+        return ([*blocks, *list(unstructured), *tail], structured)
     if isinstance(res, dict):  # 只有結構化結果：照低階伺服器的做法補上 JSON 文字，再把橫幅放最前面
-        return ([*blocks, _mcp_types.TextContent(type="text", text=json.dumps(res, indent=2))],
+        return ([*blocks, _mcp_types.TextContent(type="text", text=json.dumps(res, indent=2)), *tail],
                 {**res, **{k: v for k, v in fields.items() if k not in res}})
-    return [*blocks, *list(res)]
+    return [*blocks, *list(res), *tail]
 
 
 _mcp_call_tool_orig = mcp.call_tool
@@ -3745,17 +3974,18 @@ def _tk_close_msg(mid: str, reason: str) -> None:
 TICKET_NOTE_MAX = 900  # 通知信本文上限（_send 收 1000 字）；完整內容留在審查單上
 
 
-def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str) -> str:
-    if len(body) > TICKET_NOTE_MAX:
+def _tk_notify(frm: str, session: str, to: str, subject: str, body: str, md: dict, tid: str, due: bool = True) -> str:
+    if len(body) > TICKET_NOTE_MAX:  # 全文存在單子上（note、reasons、items），信只是通知
         body = body[:TICKET_NOTE_MAX - 40].rstrip() + f"…\n（完整內容用 review_list(ticket_id=\"{tid}\") 看）"
-    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session)
+    res = _send(frm, to, subject[:80], body, True, md.get("project") or "", f"ticket:{tid}", from_session=session,
+                default_due=due)
     return next((r.get("id") for r in _items(res) if r.get("id")), "")
 
 
 def _tk_parse_items(text: str) -> list:
     out = []
     for ln in (text or "").splitlines():
-        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}[.、)）])\s*", "", ln).strip()
+        t = re.sub(r"^\s*(?:[-*•]|\d{1,2}(?:[、)）]|\.(?!\d)))\s*", "", ln).strip()
         if t:
             out.append(_clean(t, "items", 200))
     if len(out) > TICKET_ITEMS_MAX:
@@ -3814,16 +4044,21 @@ def _review_open(me: str, reviewers: str, title: str, target: str, project: str,
         md = {"type": "ticket", "title": ttl, "author": author, "reviewers": ",".join(revs),
               "target": _clean(target, "target", 200) if (target or "").strip() else "", "project": _proj(project) if (project or "").strip() else "general",
               "state": "open", "round": "1", "opened_at": _tk_now(), "round_at": _tk_now(),
-              "verdicts": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk}
+              "verdicts": "{}", "reasons": "{}", "items": "[]", "log": "[]", "last_msg": "", "mode": mode, "packet": pk,
+              "note": _clean(body, "body", TICKET_PACKET_MAX) if (body or "").strip() else ""}
         row = _st_add(OPS_UID, me, f"[審查單] {author}→{md['reviewers']}｜{ttl}｜待審（第 1 輪）", md)
         tid = row.get("id") or next((r.get("id") for r in _items(row.get("raw") or {}) if r.get("id")), "")
         m = _find_ticket(tid)
         md = dict(m.get("metadata") or {})
-        msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
-                         "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
-                                               f"標的：{md['target']}" if md["target"] else "", body or "",
-                                               f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)") if x),
-                         md, tid)
+        try:
+            msg = _tk_notify(me, session, md["reviewers"], f"請審查：{ttl}",
+                             "\n".join(x for x in (GOLDFISH_RULE if mode == "goldfish" else "",
+                                                   f"判定請用 review_verdict(ticket_id=\"{tid}\", verdict=pass|conditional|changes, reason=…)",
+                                                   f"標的：{md['target']}" if md["target"] else "", body or "") if x),
+                             md, tid)
+        except Exception:
+            _st_delete(m["id"])  # 信寄不出去（例如審查者名字打錯）就不留單，不然白板上掛著沒人會審的單
+            raise
         md["last_msg"] = msg
         _tk_write(m, md, {"by": author, "do": "open", "mode": mode})
         return _tk_view(_find_ticket(tid))
@@ -3850,6 +4085,8 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             raise ValueError("只有這張單指定的審查者能判定")
         # 同身分好幾串都被指定時，用 session 對到自己那一格；沒對到就取還沒判的那一格（沒指定串名的優先）
         exact = f"{_canon(me)}:{fs}" if fs else ""
+        if _tk_base(me) == _tk_base(md.get("author")) and exact not in mine:
+            raise ValueError("送審者跟你是同一個身分：要由單子指定的那一串判定，請帶自己的 session")
         who = (exact if exact in mine else None) or next(
             (r for r in sorted(mine, key=lambda r: bool(_sub(r)[1])) if r not in verdicts
              and not (_sub(r)[1] and fs and _sub(r)[1] != fs)), None)
@@ -3863,6 +4100,11 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
         bad = sorted(n for n in nums if not 1 <= n <= len(todo))
         if bad:
             raise ValueError(f"checked 的項次 {bad} 不在待改清單裡（共 {len(todo)} 項）")
+        cur = int(md.get("round") or 1)
+        # 這一輪別的審查者剛開的項目，作者還沒改：不能由你勾掉，也不擋你判通過
+        fresh = {i for i, it in enumerate(todo, 1) if not it.get("done") and it.get("by") != who and int(it.get("round") or 0) >= cur}
+        if nums & fresh:
+            raise ValueError(f"第 {sorted(nums & fresh)} 項是這一輪別的審查者剛列的，作者還沒改，不能勾掉")
         for i, it in enumerate(todo, 1):
             if i in nums:
                 it.update(done=True, by=who, round=int(md.get("round") or 1))
@@ -3871,12 +4113,13 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             raise ValueError("退回要列出待改清單（items，一行一項），作者才知道改什麼")
         if v == "pass" and new:
             raise ValueError("通過就不要再加待改項；要附條件請用 conditional")
-        if v == "pass" and any(not it.get("done") for it in todo):
-            left = [i for i, it in enumerate(todo, 1) if not it.get("done")]
+        left = [i for i, it in enumerate(todo, 1) if not it.get("done") and i not in fresh]
+        if v == "pass" and left:
             raise ValueError(f"待改清單還有第 {left} 項沒勾，不能判通過；複驗通過的項次放 checked，或改判 conditional／changes")
         for t in new:
             todo.append({"n": len(todo) + 1, "text": t, "done": False, "by": who, "round": int(md.get("round") or 1)})
         verdicts[who] = v
+        reasons = {**_tk_json(md, "reasons", {}), who: why}
         revs = _tos(md.get("reviewers"))
         if "changes" in verdicts.values():
             state = "changes"
@@ -3884,10 +4127,11 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
             state = "conditional" if "conditional" in verdicts.values() else "pass"
         else:
             state = md.get("state")
-        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
+        md.update(verdicts=json.dumps(verdicts, ensure_ascii=False), reasons=json.dumps(reasons, ensure_ascii=False), items=json.dumps(todo, ensure_ascii=False), state=state)
         tid = m["id"]
         if state not in TICKET_WAITING:
-            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）", f"理由：{why}"]
+            lines = [f"判定：{TICKET_STATES[state]}（第 {md.get('round')} 輪）"]
+            lines += [f"理由：{why}"] if len(reasons) == 1 else [f"{r}（{TICKET_STATES[verdicts[r]]}）：{t}" for r, t in reasons.items()]
             left = [f"{it['n']}. {it['text']}" for it in todo if not it.get("done")]
             if left:
                 lines.append("待改：\n" + "\n".join(left))
@@ -3895,7 +4139,7 @@ def _review_verdict(me: str, ticket_id: str, verdict: str, reason: str, items: s
                 lines.append(f"改完請用 review_fixed(ticket_id=\"{tid}\", note=…)，會自動請原審查者複驗")
             prev = md.get("last_msg")  # 新通知寄成功才結掉舊的，寄失敗時單子和舊通知都不動
             md["last_msg"] = _tk_notify(me, session, md.get("author"), f"審查{TICKET_STATES[state]}：{md.get('title')}",
-                                        "\n".join(lines), md, tid)
+                                        "\n".join(lines), md, tid, due=state == "changes")  # 通過、有條件通過不欠回覆，不催
             _tk_close_msg(prev, f"審查單已判定：{TICKET_STATES[state]}")
         md["last_reason"] = why
         _tk_write(m, md, {"by": by, "do": v, "reason": why[:200], "added": len(new), "checked": sorted(nums),
@@ -3917,15 +4161,15 @@ def _review_fixed(me: str, ticket_id: str, note: str, session: str, packet: str 
         pk = _tk_packet(packet, mode, "複驗要給修改後的完整內容，不能只寫「改好了」")
         if pk or mode == "goldfish":
             md["packet"] = pk
-        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}")
+        md.update(state="recheck", round=str(int(md.get("round") or 1) + 1), round_at=_tk_now(), verdicts="{}", reasons="{}",
+                  note=_clean(note, "note", 1000) if (note or "").strip() else "")
         tid = m["id"]
         left = [f"{it['n']}. {it['text']}" for it in _tk_json(md, "items", []) if not it.get("done")]
         prev = md.get("last_msg")
         md["last_msg"] = _tk_notify(me, session, md.get("reviewers"), f"請複驗（第 {md['round']} 輪）：{md.get('title')}",
                                     "\n".join(x for x in (GOLDFISH_RULE + "（這一輪也要重開，不沿用上一輪的對話）" if mode == "goldfish" else "",
-                                                          _clean(note, "note", 1000) if (note or "").strip() else "",
-                                                          ("待勾：\n" + "\n".join(left)) if left else "",
-                                                          f"勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")") if x),
+                                                          "勾掉已修好的項次用 review_verdict(..., checked=\"1,2\")",
+                                                          md["note"], ("待勾：\n" + "\n".join(left)) if left else "") if x),
                                     md, tid)
         _tk_close_msg(prev, "作者已改好，進入複驗")
         _tk_write(m, md, {"by": by, "do": "fixed", "note": (note or "")[:200]})
@@ -4012,11 +4256,12 @@ def review_withdraw(ticket_id: str, reason: str, session: str = "") -> dict:
 def review_list(project: str = "", state: str = "", mine: bool = False, ticket_id: str = "") -> list:
     """列審查單（新到舊）。project、state（open／recheck／pass／conditional／changes／withdrawn，或 active＝還沒結束的）
     可縮小範圍；mine=true 只列我送審或我要審的；ticket_id 給了就只回那一張（含最近 10 筆紀錄與審查包 packet）。
-    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、判定理由都不要給它。"""
+    金魚盲審時只把 packet 交給全新的上下文，紀錄（log）、送審說明（note）、判定理由（reasons）都不要給它。"""
     items = _list_all()
     if (ticket_id or "").strip():
         m = _find_ticket(ticket_id, items)
-        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {})}]
+        return [{**_tk_view(m, items), "packet": _tk_packet_view(m.get("metadata") or {}),
+                 "note": (m.get("metadata") or {}).get("note") or "", "reasons": _tk_json(m.get("metadata") or {}, "reasons", {})}]
     me = current_agent.get()
     want = (state or "").strip().lower()
     out = []
@@ -4244,12 +4489,14 @@ def persona_get(name: str, kind: str = "soul") -> dict:
         groups.setdefault((m.get("metadata") or {}).get("sha256"), []).append(m)
     if len(groups) > 1:
         full = [g for g in groups.values()
-                if len(g) == int((g[0].get("metadata") or {}).get("parts") or 0)]
+                if len({(x.get("metadata") or {}).get("part") for x in g}) == int((g[0].get("metadata") or {}).get("parts") or 0)]
         if full:
             parts = max(full, key=lambda g: max(str(x.get("created_at") or "") for x in g))
-    parts.sort(key=lambda m: int((m.get("metadata") or {}).get("part") or 0))
+    # 重送時舊的刪不掉，同一版會有兩份：每段只取一份
+    parts = sorted({int((m.get("metadata") or {}).get("part") or 0): m for m in parts}.items())
+    parts = [m for _, m in parts]
     md = parts[0].get("metadata") or {}
-    return {"persona": n, "kind": k, "source": md.get("source"), "text": "\n\n".join(m.get("memory") or "" for m in parts)}
+    return {"persona": n, "kind": k, "source": md.get("source"), "text": _persona_join(parts)}
 
 
 def _persona_name(name: str) -> str:
@@ -4294,24 +4541,33 @@ SECRET_PATTERNS = [
 ]
 
 
+def _persona_join(rows: list) -> str:
+    """把一份人格的各段接回全文：段落之間空一行；同一段被硬切開的（glue）直接相接。"""
+    out = ""
+    for m in rows:
+        out += ("" if not out or (m.get("metadata") or {}).get("glue") else "\n\n") + (m.get("memory") or "")
+    return out
+
+
 def _persona_chunks(text: str) -> list:
-    """依空行分段後合併到約 PERSONA_CHUNK 字；過長的段落硬切。結果用 \\n\\n 接回即為標準形。"""
+    """依空行分段後合併到約 PERSONA_CHUNK 字；過長的段落硬切。回 [(文字, 是不是接續上一塊)]。"""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     pieces = []
     for p in paras:
+        glue = False
         while len(p) > PERSONA_CHUNK:
-            pieces.append(p[:PERSONA_CHUNK])
-            p = p[PERSONA_CHUNK:]
-        pieces.append(p)
-    out, cur = [], ""
-    for p in pieces:
-        if cur and len(cur) + 2 + len(p) > PERSONA_CHUNK:
-            out.append(cur)
-            cur = p
+            at = PERSONA_CHUNK
+            while at > 1 and (p[at - 1].isspace() or p[at].isspace()):  # 不切在空白旁邊：存的時候頭尾空白會被去掉
+                at -= 1
+            pieces.append((p[:at], glue))
+            p, glue = p[at:], True
+        pieces.append((p, glue))
+    out = []
+    for p, glue in pieces:
+        if out and not glue and len(out[-1][0]) + 2 + len(p) <= PERSONA_CHUNK:
+            out[-1] = (f"{out[-1][0]}\n\n{p}", out[-1][1])
         else:
-            cur = f"{cur}\n\n{p}" if cur else p
-    if cur:
-        out.append(cur)
+            out.append((p, glue))
     return out
 
 
@@ -4337,7 +4593,7 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
     if hits:
         raise ValueError(f"內容疑似含機密（{'、'.join(hits)}），已拒絕寫入；請移除後再送，不要把機密放進記憶")
     chunks = _persona_chunks(t)
-    canon = "\n\n".join(chunks)
+    canon = _persona_join([{"memory": ch, "metadata": {"glue": glue}} for ch, glue in chunks])
     sha = hashlib.sha256(canon.encode("utf-8")).hexdigest()
     src = (source or "").strip()[:200]
     secret_rules.check(src, "source")
@@ -4345,24 +4601,26 @@ def persona_put(name: str, kind: str, text: str, source: str = "") -> dict:
         def listing():
             return _list_uid(PERSONA_UID)
         old = _persona_parts(listing(), n, k)
-        if old and "\n\n".join(m.get("memory") or "" for m in old) == canon:
+        had = {m["id"] for m in old}  # 撤回時只動這次寫的：舊的可能剛好是同一份內容
+        if old and _persona_join(old) == canon:
             return {"persona": n, "kind": k, "changed": False, "parts": len(old), "sha256": sha}
         src_final = src or ((old[0].get("metadata") or {}).get("source") or "") if old else src
         try:
-            for i, ch in enumerate(chunks, 1):
+            for i, (ch, glue) in enumerate(chunks, 1):
                 _st_add(PERSONA_UID, f"hermes-{n}", ch,
                           {"type": "persona", "persona": n, "kind": k, "part": i, "parts": len(chunks),
-                           "source": src_final, "sha256": sha, "written_by": me})
+                           "source": src_final, "sha256": sha, "written_by": me, **({"glue": True} if glue else {})})
         except Exception:
             # 2026-11-21 審查第 6 條：分段寫到一半失敗，把這次已寫的段撤掉（舊的保留），不讓新舊混在庫裡
             with contextlib.suppress(Exception):
                 for m in _persona_parts(listing(), n, k):
-                    if (m.get("metadata") or {}).get("sha256") == sha:
+                    if (m.get("metadata") or {}).get("sha256") == sha and m["id"] not in had:
                         _st_delete(m["id"])
             raise
         now = listing()
-        fresh = [m for m in _persona_parts(now, n, k) if (m.get("metadata") or {}).get("sha256") == sha]
-        if "\n\n".join(m.get("memory") or "" for m in fresh) != canon or len(fresh) != len(chunks):
+        fresh = [m for m in _persona_parts(now, n, k)
+                 if (m.get("metadata") or {}).get("sha256") == sha and m["id"] not in had]
+        if _persona_join(fresh) != canon or len(fresh) != len(chunks):
             for m in fresh:  # 讀回不一致：撤掉剛寫的，保留舊的（撤不掉也照樣報下面那個錯）
                 with contextlib.suppress(Exception):
                     _st_delete(m["id"])
@@ -6437,7 +6695,30 @@ def _whiteboard(items: list) -> tuple:
 
 
 UI_DIR = os.environ.get("UI_DIR", "/ui")
-_ui_lock = threading.RLock()
+class _UiLock:
+    """網頁發布鎖：本程序的執行緒鎖，加上跟 tools/publish_preview.py 共用的檔案鎖（ui/stable/.lock）。
+    少了檔案鎖，發布工具換到一半時有人開公告欄，會被當成「上次換壞了」把舊版蓋回去。"""
+    def __init__(self):
+        self._lock, self._depth, self._fd = threading.RLock(), 0, None
+
+    def __enter__(self):
+        self._lock.acquire()
+        self._depth += 1
+        if self._depth == 1:
+            with contextlib.suppress(OSError):  # 還沒有正式版資料夾、或唯讀：沒有東西要搶
+                self._fd = os.open(os.path.join(UI_DIR, "stable", ".lock"), os.O_RDONLY | os.O_CREAT, 0o664)
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self._depth -= 1
+        if self._depth == 0 and self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        self._lock.release()
+
+
+_ui_lock = _UiLock()
 _UI_FILES = ("board.html", "memory.html", "versions.html", "monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 跟公告欄一起採用／回滾
 _UI_OPTIONAL = ("monitor.html", "usage.html")  # ── 監控 ──／── 額度 ── 舊備份沒有這兩頁，照樣可以讀、可以回滾（回滾回去就沒有那一頁）
 _last_rollback = {}
@@ -9694,6 +9975,11 @@ def usage_report(report: dict) -> dict:
                 for w in pv.get("windows") or []:
                     if isinstance(w, dict) and w.get("label") is not None:
                         _guard(額度報告視窗名稱=str(w["label"]))
+                hook = pv.get("hook")
+                _guard(**{f"額度報告 hook {k}": hook.get(k) for k in ("name", "error")} if isinstance(hook, dict) else {"額度報告 hook": hook})
+        for mt in report.get("model_totals") or [] if isinstance(report.get("model_totals"), list) else []:
+            if isinstance(mt, dict):
+                _guard(額度報告模型=mt.get("model") or mt.get("name"))
     return _usage.put(report, current_agent.get() or "")
 
 
@@ -9769,6 +10055,9 @@ def usage_receipt_report(receipt: dict) -> dict:
     同一天同一台重送就覆蓋。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    for e in receipt.get("entries") or [] if isinstance(receipt, dict) else []:
+        if isinstance(e, dict):
+            _guard(對帳單用戶端=e.get("client"), 對帳單模型=e.get("model"))
     return _usage.receipt_put(receipt, current_agent.get() or "")
 
 
@@ -9937,6 +10226,8 @@ if __name__ == "__main__":
         threading.Thread(target=_archive_loop, name="msg-archive", daemon=True).start()
     if ESCALATE_ON:
         threading.Thread(target=_escalate_loop, name="overdue-escalate", daemon=True).start()
+    if NUDGE_ON:
+        threading.Thread(target=_claim_watch_loop, name="claim-watch", daemon=True).start()
     if CURATE_ON and _cur is not None:
         threading.Thread(target=_curate_loop, name="memory-curate", daemon=True).start()
     _mon_start()  # ── 監控 ── 背景執行緒；起不來只印 log
