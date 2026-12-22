@@ -1,0 +1,63 @@
+# 從零安裝演練：照說明書在乾淨的機器上跑 ./install.sh，真的建映像、起容器、跑自我檢查。
+# 其他測試只跑原始碼，容器檔漏抄一個模組、基底映像或套件裝不起來都測不到（3.0.0-beta.1 就這樣壞過一次）。
+# 只在會影響安裝的檔案有改時跑；不發版、不推任何東西。
+name: fresh-install
+
+on:
+  pull_request:
+    paths:
+      - "server/**"
+      - "mem0/**"
+      - "relay/**"
+      - "ui/**"
+      - "client/**"
+      - "tools/migrate_store.py"
+      - "docker-compose.yml"
+      - "install.sh"
+      - ".github/workflows/fresh-install.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        flags: ["", "--with-mem0 --with-relay"]
+    name: install ${{ matrix.flags || '(預設)' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 從零安裝（含下載 embedding 模型、自我檢查）
+        env:
+          RT_AGENTS: claude,codex
+        run: ./install.sh ${{ matrix.flags }}
+      - name: 再跑一次自我檢查
+        run: ./install.sh check
+      - name: 寫一筆、搜得到、另一個身分收得到信
+        run: |
+          set -euo pipefail
+          tok() { grep -E "^MCP_TOKEN_$1=" .env | cut -d= -f2-; }
+          call() {  # call 權杖 工具 JSON參數
+            curl -fsS -m 60 -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
+              -H "Accept: application/json, text/event-stream" -H "X-RT-Digest: 0" \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" \
+              http://127.0.0.1:8890/mcp
+          }
+          ok() { grep -q '"isError":false'; }
+          call "$(tok CLAUDE)" memory_add '{"type":"note","project":"ci","content":"從零安裝演練：藍色燈塔在 192.0.2.77"}' | ok
+          call "$(tok CLAUDE)" memory_search '{"query":"藍色燈塔"}' | tee /tmp/search.txt | ok
+          grep -q "192.0.2.77" /tmp/search.txt
+          call "$(tok CLAUDE)" message_send '{"to":"codex","subject":"從零安裝演練的信","project":"ci"}' | ok
+          call "$(tok CODEX)" inbox '{}' | tee /tmp/inbox.txt | ok
+          grep -q "從零安裝演練的信" /tmp/inbox.txt
+      - name: 失敗時印出各容器狀態與紀錄
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --tail 80 || true
