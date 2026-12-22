@@ -225,3 +225,24 @@ def test_only_one_door_line_computed_at_a_time(db):
     finally:
         server._door_busy.release()
     assert len(_run("memory_search")) == 2
+
+
+def test_other_session_claims_are_named_not_called_yours(db):
+    _, claim, _ = db
+    claim("claude", "vm1:web", 21, session="deploy")
+    line = _run("memory_search")[-1].text
+    assert "「vm1:web」（claude:deploy，pk）" in line and "帶原本的 session" in line
+
+
+def test_expiry_letter_never_cut(db):
+    rows, claim, _ = db
+    proj = "p" * 55
+    for i in range(8):
+        claim("codex", f"h{i}:" + "長" * 60, 21, project=proj)
+    n = 0
+    while server._claim_expiry_letters():
+        n += 1
+        assert n < 9
+    mails = [r["metadata"]["body"] for r in rows if r["metadata"]["type"] == "message"]
+    assert all(len(b) <= 1000 and b.endswith("不用回。") for b in mails)
+    assert all(sum(f"「h{i}:" in b for b in mails) == 1 for i in range(8))

@@ -1058,7 +1058,8 @@ def _claim_tag(m: dict) -> str:
     """一張牌濃縮成「目標」（誰，專案）。target 是別的 AI 寫的字：只留看得見的字、壓成一行、用「」框住（內容裡的框字元已換掉）、
     句讀換成空格，沒辦法假裝成伺服器說的話。"""
     t = _bulletin_oneline(re.sub(r"[；;。｜|！!？?，]", " ", _bulletin_unframe(_claim_target(m))), 48)
-    return f"「{t}」（{m.get('agent_id')}，{(m.get('metadata') or {}).get('project')}）"
+    md = m.get("metadata") or {}
+    return f"「{t}」（{m.get('agent_id')}{':' + md['session'] if md.get('session') else ''}，{md.get('project')}）"
 
 
 def _claim_until(m: dict) -> str:
@@ -3303,9 +3304,9 @@ def _door_line(me: str, project: str = "") -> tuple:
     out = ["正在動手的：" + "、".join(_claim_tag(m) for m in live[:4]) + (f"…共 {len(live)} 張" if len(live) > 4 else "")
            if live else "現在沒人掛牌"]
     if soon:
-        out.append(f"你的牌快過期：{'、'.join(_claim_tag(m) for m in soon[:3])}，還在做就再 claim_create 一次")
+        out.append(f"你身分的牌快過期：{'、'.join(_claim_tag(m) for m in soon[:3])}，是你這串掛的、還在做才續掛（claim_create，帶原本的 session）")
     if gone:
-        out.append(f"你的牌已過期：{'、'.join(_claim_tag(m) for m in gone[:3])}，還在做就重掛，做完就 claim_release")
+        out.append(f"你身分的牌已過期：{'、'.join(_claim_tag(m) for m in gone[:3])}，是你這串掛的才重掛或 claim_release（帶原本的 session）")
     if unread:
         out.append(f"{unread} 封新信沒讀（inbox）")
     out.append("要改東西先 claim_check、claim_create")
@@ -3372,12 +3373,18 @@ def _claim_expiry_letters() -> int:
         groups.setdefault((to, (m.get("metadata") or {}).get("project") or "general"), []).append((k, m))
     sent = 0
     for (to, proj), got in groups.items():
-        got = got[:8]  # 太多張就分幾輪寄，內文才放得下
-        lines = [f"- {_claim_tag(m)}：{'已於 ' if not _claim_fresh(m) else ''}{_claim_until(m)} 過期" for _, m in got]
-        body = ("\n".join(lines) + "\n還在做：用同樣的 project、target 再 claim_create 一次就續 24 小時。做完了：claim_release。"
-                "過期後別人可以直接接手。這封由伺服器自動寄出，每張牌每次續掛只提醒一次，不用回。")[:1000]
+        tail = ("\n還在做：用同樣的 project、target（有 session 的要帶同一個 session）再 claim_create 一次就續 24 小時。做完了：claim_release。"
+                "不是你掛的請忽略，別替別人續或放。過期後別人可以直接接手。這封由伺服器自動寄出，每張牌每次續掛只提醒一次，不用回。")
+        lines, fit = [], 0
+        for _, m in got[:8]:  # 放不下的留到下一輪另寄一封，不切掉結尾的說明
+            ln = f"- {_claim_tag(m)}：{'已於 ' if not _claim_fresh(m) else ''}{_claim_until(m)} 過期"
+            if lines and len("\n".join([*lines, ln])) + len(tail) > 1000:
+                break
+            lines.append(ln)
+            fit += 1
+        got, body = got[:fit], "\n".join(lines) + tail
         try:
-            _send(CLAIM_WATCHER, to, f"你有 {len(got)} 張告示牌快過期或剛過期", body, False, proj, "",
+            _send(CLAIM_WATCHER, to, f"{to[:40]} 有 {len(got)} 張告示牌快過期或剛過期", body, False, proj, "",
                   extra={"claim_notice": ",".join(k for k, _ in got)})
             sent += 1
         except ValueError as e:  # 身分已停用之類：重試也沒用，記一次就好
