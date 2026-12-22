@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.2"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.34.2"><meta name="usage-revision" content="20"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.34.3"><meta name="usage-revision" content="21"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -729,12 +729,12 @@ $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
 go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
 sending=true;const done=busy(go,'送出中…');say('送出中…');
 // 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
-try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||'';if(!att)throw new Error('截圖沒傳上去：伺服器沒給編號')}
+try{if(!last||last.d!==d||last.pic!==pic){const img=pic;let att='';if(img){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':img.type},body:img,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||'';if(!att)throw new Error('截圖沒傳上去：伺服器沒給編號')}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+last={d,pic:img,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
 const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
 if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
@@ -1373,7 +1373,7 @@ $('s-fresh').innerHTML=ps.map(p=>{if((p.id==='claude'||p.id==='codex')&&T(p.hook
 // ---- 最上面：現在該用哪家（每家看它最緊的那一個額度） ----
 function renderPick(){const box=$('s-pick'),cs=(data.providers||[]).map((p,i)=>({p,i})).filter(x=>!LOCAL(x.p)&&(x.p.windows||[]).some(w=>w.remaining!=null&&!isSub(w,x.p))).map(x=>{const ws=x.p.windows.filter(w=>w.remaining!=null),mws=ws.filter(w=>!isSub(w,x.p));
 return Object.assign(x,{tight:mws.reduce((a,w)=>w.remaining<a.remaining?w:a),out:!!outOf(x.p),risk:ws.some(w=>w.used<100&&pred(w).runsOut===true),l:lastOf(x.p)})});
-if(!cs.length){box.querySelector('.rank').textContent='還沒有額度資料';return}
+if(!cs.length){box.innerHTML='<h2>現在該用哪家</h2><div class="rank">現在沒有可用的額度讀數，等新資料</div>';return}
 cs.sort((a,b)=>(a.out-b.out)||(a.risk-b.risk)||(b.tight.remaining-a.tight.remaining));
 const worst=cs.slice().sort((a,b)=>a.tight.remaining-b.tight.remaining)[0],wr=T(worst.tight.resets_at);
 box.innerHTML='<h2>現在該用哪家</h2><div class="rank">建議先用'+cs.map(c=>'<span><i style="background:'+pc(c.p.id,c.i)+'"></i><b>'+esc(c.p.name)+'</b>'+(c.out?'用完了':'剩 '+P(c.tight.remaining))+(c.risk&&!c.out?'<span class="tag">會比重置早用完</span>':'')+(c.l.old?'<span class="tag">'+AGO(c.l.t)+'的資料</span>':'')+'</span>').join('<span class="ar">→</span>')+'</div>'
