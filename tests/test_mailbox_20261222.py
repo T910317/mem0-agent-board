@@ -1,0 +1,184 @@
+"""各家信箱：每個 AI 積了幾封、欠幾件；一鍵催；寄給退役名字的死信整批結案（可還原）；左側名單的白話名字。"""
+import datetime as dt
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+import server
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = {"origin": "http://testserver", "accept": "application/json"}
+
+
+@pytest.fixture
+def db(monkeypatch):
+    rows = []
+
+    def add(uid, agent_id, text, md):
+        r = {"id": str(uuid.uuid4()), "user_id": uid, "agent_id": agent_id, "memory": text, "metadata": dict(md),
+             "created_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+        rows.append(r)
+        return r
+
+    def update(mid, text, md):
+        for r in rows:
+            if r["id"] == mid:
+                r["memory"], r["metadata"] = text, dict(md)
+
+    monkeypatch.setattr(server, "TOKENS", {"t1": "claude-chat", "t2": "claude-lab", "t3": "codex", "t4": "gemini"})
+    monkeypatch.setattr(server, "ALIAS_SETS", [])
+    monkeypatch.setattr(server, "_list_all", lambda *a, **k: [{**r, "metadata": dict(r["metadata"])} for r in rows])
+    monkeypatch.setattr(server, "_st_add", add)
+    monkeypatch.setattr(server, "_st_update", update)
+    server._mailbox_reset()
+    yield rows
+    server._mailbox_reset()
+
+
+def mail(db, frm, to, hours_ago=1, **md):
+    t = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)).isoformat()
+    m = {"id": str(uuid.uuid4()), "user_id": "ops", "agent_id": frm, "memory": "x", "created_at": t,
+         "metadata": {"type": "message", "from": frm, "to": to, "subject": md.pop("subject", "主旨"), "body": "", "read_by": "",
+                      "needs_action": "no", "project": "general", **md}}
+    db.append(m)
+    return m
+
+
+def box():
+    server._mailbox_reset()
+    return server._mailbox(server._list_all())
+
+
+def test_unread_and_owe(db):
+    old = mail(db, "codex", "gemini", 50)
+    ask = mail(db, "codex", "gemini", 5, needs_action="yes", read_by="gemini:web")
+    b = box()["gemini"]
+    assert (b["unread"], b["owe"], b["total"]) == (1, 1, 2) and b["oldest"] == old["created_at"]
+    mail(db, "gemini", "codex", 1, reply_to=ask["id"], read_by="codex")  # 回了就不欠
+    assert box()["gemini"]["owe"] == 0
+    old["metadata"]["closed_by"] = "user"
+    assert "gemini" not in box()
+
+
+def test_same_unread_as_inbox(db):
+    mail(db, "codex", "claude")          # 群組：兩個 claude 都算
+    mail(db, "claude-chat", "all")       # 廣播：自己寄的不算自己的
+    mail(db, "codex", "claude-chat:abc")
+    mail(db, "gemini", "claude-chat,codex", read_by="claude-chat")
+    got = box()
+    for who in ("claude-chat", "claude-lab", "codex", "gemini"):
+        tok = server.current_agent.set(who)
+        try:
+            want = len(server.inbox())
+        finally:
+            server.current_agent.reset(tok)
+        assert (got.get(who) or {}).get("unread", 0) == want, who
+
+
+def test_late_only_when_overdue(db):
+    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
+    mail(db, "codex", "gemini", 30, needs_action="yes", due_at=past, due_hours="24")
+    mail(db, "codex", "gemini", 3, needs_action="yes")
+    assert (box()["gemini"]["owe"], box()["gemini"]["late"]) == (2, 1)
+
+
+def test_dead_mail_only_when_everyone_retired(db):
+    mail(db, "codex", "claude-old:nav")
+    mail(db, "codex", "claude-old,gemini")  # 還有活人收：算 gemini 的，不算死信
+    b = box()
+    assert b["claude-old"]["dead"] and b["claude-old"]["total"] == 1
+    assert b["gemini"]["unread"] == 1 and "dead" not in b["gemini"]
+
+
+def test_close_dead_in_batches_and_undo(db, monkeypatch):
+    monkeypatch.setattr(server, "DEAD_BATCH", 2)
+    ids = {mail(db, "codex", "claude-old")["id"] for _ in range(5)}
+    keep = mail(db, "codex", "gemini")
+    mine = mail(db, "codex", "claude-old", closed_by="user", closed_reason="已完成")
+    left = []
+    while True:
+        r = server._mailbox_close_dead("claude-old")
+        left.append(r["left"])
+        if not r["left"]:
+            break
+    assert left == [3, 1, 0] and "claude-old" not in box()
+    assert not keep["metadata"].get("closed_by") and len(db) == 7  # 一封都沒刪
+    while server._mailbox_close_dead("claude-old", undo=True)["left"]:
+        pass
+    assert {m["id"] for m in db if not m["metadata"].get("closed_by")} == ids | {keep["id"]}
+    assert mine["metadata"]["closed_by"] == "user"  # 本來就結案的不會被一起還原
+
+
+def test_close_dead_refuses_live(db):
+    mail(db, "codex", "gemini")
+    for who in ("gemini", "claude", "all", "user", ""):
+        with pytest.raises(ValueError):
+            server._mailbox_close_dead(who)
+
+
+def test_nudge_once_then_replaces_old(db):
+    mail(db, "codex", "gemini", needs_action="yes")
+    assert server._mailbox_nudge("gemini")["sent"]
+    n = [m for m in db if m["metadata"].get("mailbox_nudge")]
+    assert len(n) == 1 and n[0]["metadata"]["from"] == "user" and "1 封沒讀" in n[0]["metadata"]["subject"]
+    assert not server._mailbox_nudge("gemini")["sent"]  # 冷卻中不重寄
+    assert not server._is_todo(n[0]) and box()["gemini"]["nudged"]
+    n[0]["created_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=7)).isoformat()
+    assert server._mailbox_nudge("gemini")["sent"]
+    n = [m for m in db if m["metadata"].get("mailbox_nudge")]
+    assert len(n) == 2 and n[0]["metadata"]["closed_by"] == "user" and "1 封沒讀" in n[1]["metadata"]["subject"]  # 催信不算進數字
+    for who in ("claude-old", "codex", "claude"):  # 退役、空信箱、群組
+        with pytest.raises(ValueError):
+            server._mailbox_nudge(who)
+
+
+def test_seen_ignores_server_mail_in_old_name(db):
+    mail(db, "claude-old", "gemini", 200)
+    mail(db, "claude-old", "gemini", 0, escalation_of="x", from_session="overdue-escalate")
+    seen = server._last_seen(server._list_all())["claude-old"]
+    assert dt.datetime.fromisoformat(seen) < dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=100)
+
+
+def test_roster_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "UI_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_roster_cache", {"mtime": None, "val": {}})
+    assert server._roster() == {}
+    f = tmp_path / "roster.json"
+    f.write_text(json.dumps({"Codex": {"name": "機房的 Codex", "role": "寫程式"}, "_說明": "略", "x": {"name": 3}}), encoding="utf-8")
+    assert server._roster() == {"codex": {"name": "機房的 Codex", "role": "寫程式"}}
+
+
+@pytest.fixture
+def web(db, monkeypatch):
+    monkeypatch.setattr(server, "BOARD_REV_CHECK", False)
+    c = TestClient(server.app, raise_server_exceptions=False)
+    anon = c.get("/board/api/mailbox?who=codex", headers={"accept": "application/json"}, follow_redirects=False)
+    assert anon.status_code in (302, 303, 401)
+    r = c.post("/board/login", data={"u": "tester", "p": "test-board-password-123"}, headers=ORIGIN, follow_redirects=False)
+    assert r.status_code in (200, 302, 303), r.text
+    return c
+
+
+def test_http(web, db):
+    mail(db, "codex", "claude-old", subject="<b>嗨</b>")
+    d = web.get("/board/api/feed", headers={"accept": "application/json"}).json()
+    assert d["mailbox"]["claude-old"]["dead"] and d["agents"] == ["claude-chat", "claude-lab", "codex", "gemini"]
+    d = web.get("/board/api/mailbox?who=claude-old").json()
+    assert d["dead"] and d["rows"][0]["subject"] == "<b>嗨</b>"
+    body = {"who": "claude-old"}
+    assert web.post("/board/api/mailbox/close-dead", data=body).status_code == 403  # 沒帶來源：跨站擋下
+    assert web.post("/board/api/mailbox/close-dead", data=body, headers=ORIGIN).json() == {"done": 1, "failed": 0, "left": 0}
+    assert web.post("/board/api/mailbox/nudge", data=body, headers=ORIGIN).status_code == 400
+
+
+def test_old_pages_cannot_write():
+    assert "/board/api/mailbox/nudge".startswith(server._REV_WRITE_PREFIXES)
+
+
+def test_page_never_puts_mail_text_into_innerhtml():
+    page = (ROOT / "ui" / "board.html").read_text(encoding="utf-8")
+    seg = page[page.index("function sideRow("):page.index("function keyOf(")]
+    assert "innerHTML" not in seg and "html(" not in seg

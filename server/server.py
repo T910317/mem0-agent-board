@@ -1416,6 +1416,8 @@ def _is_todo(m: dict) -> bool:
     """待辦＝要對方動手、寄件人還沒結案（也沒撤回）。已讀不是結案：全員已讀也留在待辦，追到寄件人結案才離開
     。目前沒有「收件人回覆了就算有答案」的判斷，只有寄件人結案或撤回才離開。"""
     md = m.get("metadata") or {}
+    if md.get("mailbox_nudge"):  # 公告欄催人清信箱的信：進度看信箱數字，不再多佔一格紅色待辦
+        return False
     return md.get("type") == "message" and md.get("needs_action") == "yes" and not _closed(m) and not _is_test(m)
 
 
@@ -5801,6 +5803,170 @@ def _archived_reply(oid: str) -> dict:
             "subject": _rich(amd.get("subject") or ""), "archived": str(amd.get("archived_at") or "")[:10]}
 
 
+# ── 各家信箱（公告欄「信箱」視窗）：每個 AI 積了幾封沒讀、欠幾件要動手的、最久的放了多久 ──
+# 沒讀的算法跟 inbox 一樣（同身分任何一串按過已讀就算讀過）；欠＝要動手或徵求意見、他還沒回、寄件人也沒結案。
+# 收件人的權杖已經拿掉＝退役：沒有人會來收，算「死信」，公告欄讓使用者一次結案。
+MAILBOX_S = 15.0  # 公告欄每 10～20 秒來拿一次資料，這段時間內共用同一份結果
+MAILBOX_ROWS = 200  # 一個信箱最多列幾封（最舊的在前）
+NUDGE_COOLDOWN_H = 6  # 同一個 AI 幾小時內只催一次
+DEAD_BATCH = 25  # 死信一次結案幾封：每封都要寫回再讀回核對，頁面分批叫，畫面才有進度
+DEAD_REASON = "收件人已退役，沒有人會來收，整批結案"
+_mailbox_cache = {"at": 0.0, "key": None, "val": None, "epoch": 0}
+_mailbox_lock = threading.Lock()
+
+
+def _retired(name: str) -> bool:
+    """這個收件身分已經沒有權杖了（不是群組、all、使用者）。"""
+    base = _canon(_sub(name or "")[0])
+    return bool(base) and base not in _recipients()
+
+
+def _mailbox_rows(items: list) -> dict:
+    """{身分: [(留言, 沒讀, 欠, 逾期)]}，舊到新。全部收件人都退役的信才放進退役名字底下；還有活人收的由活人處理。"""
+    _, replies, active = _msg_index(items)
+    now = dt.datetime.now(dt.timezone.utc)
+    out = {}
+    for m in sorted(items, key=lambda x: str(x.get("created_at"))):
+        md = m.get("metadata") or {}
+        if md.get("type") != "message" or _closed(m) or _is_test(m) or md.get("mailbox_nudge"):
+            continue  # 催信本身不算進去，不然越催欠越多
+        tos = _tos(md.get("to"))
+        dead = {_canon(_sub(x)[0]) for x in tos if _retired(x)}
+        live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b != "user"}
+        holders = live or (dead if all(_retired(x) for x in tos) else set())
+        if not holders:
+            continue
+        sender = _canon(_sub(md.get("from") or "")[0])
+        read = {_sub(_canon(r))[0] for r in _readers(m)}
+        owed, late = set(), False
+        if (md.get("needs_action") == "yes" or md.get("ask_opinion") == "yes") and not md.get("escalation_of"):
+            thread = _thread_rows(m.get("id"), replies)
+            if not _chain_resolved(m, thread):
+                for x in _owed(m, thread, active):
+                    who = {_canon(_sub(n)[0]) for n in _members(x)}
+                    owed |= who - {sender} if len(who) > 1 else who
+                late = bool(md.get("due_at")) and _overdue(m, thread, now, active) is not None
+        for h in holders:
+            unread, owe = h != sender and h not in read, h in owed
+            if unread or owe:
+                out.setdefault(h, []).append((m, unread, owe, owe and late))
+    return out
+
+
+def _last_seen(items: list) -> dict:
+    """{身分: 最後一次自己寫東西的時間}。伺服器用他名義自動寄的催信、彙整不算，不然停用的名字也會看起來在線。"""
+    out = {}
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("escalation_of") or str(md.get("from_session") or "").startswith("overdue-"):
+            continue
+        who, at = _canon(_sub(md.get("from") or m.get("agent_id") or "")[0]), str(m.get("created_at") or "")
+        if who and at > out.get(who, ""):
+            out[who] = at
+    return out
+
+
+def _last_nudges(items: list) -> dict:
+    """{身分: 使用者最近一次催他清信箱的那封}。"""
+    out = {}
+    for m in items:
+        md = m.get("metadata") or {}
+        if md.get("mailbox_nudge") and not _recalled(m) and str(m.get("created_at")) > str((out.get(md["mailbox_nudge"]) or {}).get("created_at") or ""):
+            out[md["mailbox_nudge"]] = m
+    return out
+
+
+def _mailbox(items: list) -> dict:
+    """公告欄名單旁邊的數字：{身分: {unread, owe, late, total, oldest, dead?, nudged?}}。"""
+    key = (id(STORE), tuple(sorted(TOKENS.values())))
+    with _mailbox_lock:
+        c, epoch = _mailbox_cache, _mailbox_cache["epoch"]
+        if c["val"] is not None and c["key"] == key and time.monotonic() - c["at"] < MAILBOX_S:
+            return c["val"]
+    out = {}
+    for who, rows in _mailbox_rows(items).items():
+        out[who] = {"unread": sum(r[1] for r in rows), "owe": sum(r[2] for r in rows), "late": sum(r[3] for r in rows),
+                    "total": len(rows), "oldest": rows[0][0].get("created_at"), **({"dead": True} if _retired(who) else {})}
+    for who, m in _last_nudges(items).items():
+        if who in out:
+            out[who]["nudged"] = m.get("created_at")
+    with _mailbox_lock:
+        if _mailbox_cache["epoch"] == epoch:  # 算到一半有人催過或結案過：這份已經舊了，不存
+            _mailbox_cache.update(at=time.monotonic(), key=key, val=out)
+    return out
+
+
+def _mailbox_reset() -> None:
+    with _mailbox_lock:
+        _mailbox_cache.update(val=None, epoch=_mailbox_cache["epoch"] + 1)
+
+
+def _mailbox_list(who: str) -> dict:
+    """某一個信箱裡還沒讀或還欠著的信，最舊的在前。主旨是原文，頁面要用 textContent 畫。"""
+    who = _canon((who or "").strip().lower())
+    rows = _mailbox_rows(_list_all()).get(who, [])
+    return {"who": who, "dead": _retired(who), "total": len(rows),
+            "rows": [{"id": m.get("id"), "subject": (m.get("metadata") or {}).get("subject") or "",
+                      "from": _canon((m.get("metadata") or {}).get("from") or "?"), "created": m.get("created_at"),
+                      "unread": unread, "owe": owe, "late": late} for m, unread, owe, late in rows[:MAILBOX_ROWS]]}
+
+
+_nudge_mail_lock = threading.Lock()  # 兩個分頁同時按催：只寄一封
+
+
+def _mailbox_nudge(who: str) -> dict:
+    """使用者在公告欄按「催」：以使用者名義寄一封要動手的信。冷卻時間內不重寄；上一封催信順手結案，不讓催信自己也變成積信。"""
+    who = _canon((who or "").strip().lower())
+    if who not in set(TOKENS.values()):
+        raise ValueError("這個名字已經退役或不存在，寄了也沒有人收")
+    with _nudge_mail_lock:
+        items = _list_all()
+        old = _last_nudges(items).get(who)
+        born = _created(old) if old else None
+        if born and dt.datetime.now(dt.timezone.utc) - born < dt.timedelta(hours=NUDGE_COOLDOWN_H):
+            return {"sent": False, "nudged": old.get("created_at")}
+        rows = _mailbox_rows(items).get(who, [])
+        if not rows:
+            raise ValueError("他的信箱是空的，不用催")
+        unread, owe = sum(r[1] for r in rows), sum(r[2] for r in rows)
+        body = (f"使用者在公告欄看到你的信箱積了 {len(rows)} 封：{unread} 封沒讀、{owe} 件要你回的還沒回，最久的一封是 {_tw(rows[0][0].get('created_at'))} 寄的。\n"
+                "請今天清完：\n1. 用 inbox 逐封看，看完 message_ack。\n2. 要你動手的，做完用 reply_to 回信；不做也回一句原因，不要只按已讀。\n"
+                "3. 你自己寄出、已經沒用的信，用 message_close 結案。\n4. 清完回這封：原本幾封、現在幾封、還卡著哪幾件。")
+        res = _send("user", who, f"請清信箱：{unread} 封沒讀、{owe} 件沒回", body, True, "", "",
+                    extra={"mailbox_nudge": who})
+        if old and not _closed(old):
+            try:
+                _close("user", old["id"], "已改寄新的催信")
+            except Exception as e:  # 舊催信收不掉不影響這次
+                print(f"[信箱] 舊催信 {old['id']} 沒收掉：{e}", flush=True)
+        _mailbox_reset()
+        return {"sent": True, "id": _first_id(res), "nudged": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+
+
+def _mailbox_close_dead(who: str, undo: bool = False) -> dict:
+    """把寄給退役名字的信結案一批（最多 DEAD_BATCH 封），回還剩幾封，頁面接著叫到 0。
+    undo＝把這樣結案過的還原。只動收件人全部退役的信，一封都不刪。"""
+    who = _canon((who or "").strip().lower())
+    if not _retired(who):
+        raise ValueError("這個名字還在上班，信要留給他自己處理")
+    items = _list_all()
+    if undo:
+        ids = [m["id"] for m in items if (_closed(m) or {}).get("by") == "user" and (_closed(m) or {}).get("reason") == DEAD_REASON
+               and who in {_canon(_sub(x)[0]) for x in _tos((m.get("metadata") or {}).get("to"))}]
+    else:
+        ids = [r[0]["id"] for r in _mailbox_rows(items).get(who, [])]
+    done, failed = 0, 0
+    for mid in ids[:DEAD_BATCH]:
+        try:
+            _close("user", mid, "" if undo else DEAD_REASON, undo)
+            done += 1
+        except Exception as e:  # 一封壞掉不擋其他封；頁面看到這批一封都沒成功就停
+            failed += 1
+            print(f"[信箱] {mid} {'還原' if undo else '結案'}失敗：{e}", flush=True)
+    _mailbox_reset()
+    return {"done": done, "failed": failed, "left": len(ids) - done}
+
+
 def _message_feed(m: dict, items: list, active: set | None = None) -> dict:
     md = m.get("metadata") or {}
     reply = None
@@ -5868,6 +6034,31 @@ def _session_names() -> dict:
             names = {}
         _session_names_cache.update(mtime=mtime, names=names)
     return dict(_session_names_cache["names"])
+
+
+_roster_cache = {"mtime": None, "val": {}}
+
+
+def _roster() -> dict:
+    """公告欄左側名單的白話名字：UI_DIR/roster.json＝{身分: {"name": 白話名, "role": 做什麼用}}（說明見 docs/sessions.md）。
+    檔案不在或寫壞就回空的，頁面用內建名稱。改了不用重啟。"""
+    path = os.path.join(UI_DIR, "roster.json")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {}
+    if mtime != _roster_cache["mtime"]:
+        val = {}
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                for k, v in json.load(f).items():
+                    if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip():
+                        role = v.get("role")
+                        val[k.strip().lower()] = {"name": v["name"].strip()[:40], "role": role.strip()[:60] if isinstance(role, str) else ""}
+        except (OSError, ValueError, AttributeError):
+            val = {}
+        _roster_cache.update(mtime=mtime, val=val)
+    return _roster_cache["val"]
 
 
 # ── U11 誰寫了多少／U05 找收件人──
@@ -5997,7 +6188,8 @@ def _feed(limit: int, multi: bool = False) -> dict:
             "recipients": sorted(_recipients() - {"user"}), "statuses": statuses, "research": research,
             "sessions": _session_names(),
             "aliases": {n: _canon(n) for s in ALIAS_SETS for n in s if _canon(n) != n},
-            **({"multi_to": True} if multi else {}), "avatars": _avatars(), "ssh_keys": _sshkey_board(items)}
+            **({"multi_to": True} if multi else {}), "avatars": _avatars(), "ssh_keys": _sshkey_board(items),
+            "agents": sorted(TOKENS.values()), "mailbox": _mailbox(items), "seen": _last_seen(items), "roster": _roster()}
 
 
 STAGE_LABEL = {"planning": "規劃", "implementing": "進行中", "verifying": "驗證", "done": "完成"}
@@ -6553,7 +6745,8 @@ def _same_origin(request, secure: bool) -> bool:
     return parts.netloc.lower() == host.lower() and not parts.path.strip("/")
 
 
-_REV_WRITE_PREFIXES = ("/board/api/review/", "/board/api/memory/", "/board/api/experience/", "/board/api/project/")
+_REV_WRITE_PREFIXES = ("/board/api/review/", "/board/api/memory/", "/board/api/experience/", "/board/api/project/",
+                       "/board/api/mailbox/")
 _REV_META = re.compile(r'<meta name="(?:board|memory|release|monitor|usage)-revision" content="(\d+)"')
 _REV_GUARD_JS = """<script>(function(){var T=%s,F=window.fetch;
 function stale(){if(document.getElementById('board-stale'))return;var d=document.createElement('div');d.id='board-stale';d.setAttribute('role','alert');
@@ -9016,6 +9209,16 @@ async def board_app(scope, receive, send):
             data["bulletins"] = _bulletin_rows_nowait()  # 短期布告欄（生效中）；是原文、沒跳脫，前端要用 textContent
             data.update(await run_in_threadpool(_ui_state))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/mailbox":  # 某個 AI 信箱裡還沒讀、還欠著的信
+            data = await run_in_threadpool(_mailbox_list, request.query_params.get("who", ""))
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "POST" and path in ("/board/api/mailbox/nudge", "/board/api/mailbox/close-dead"):
+            form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
+            if path.endswith("/nudge"):
+                result = await run_in_threadpool(_mailbox_nudge, form.get("who", ""))
+            else:
+                result = await run_in_threadpool(_mailbox_close_dead, form.get("who", ""), form.get("undo") == "yes")
+            return await JSONResponse(result)(scope, receive, send)
         if request.method == "GET" and path.startswith("/board/files/"):
             p = _file_path(path[len("/board/files/"):])
             return await FileResponse(p, headers={"Cache-Control": "private, max-age=86400"})(scope, receive, send)

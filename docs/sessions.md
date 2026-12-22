@@ -52,3 +52,14 @@ Claude Code 的 `session_id` 在 hook 收到的輸入（JSON 的 `session_id` �
 把同一份路由表複製到伺服器的 `data/ui/session-routes.json`，公告欄就會把 `claude-laptop:backup` 顯示成「備份（NAS 搬家）」的短名（括號前那段）。沒有這個檔，公告欄直接顯示串名。檔案改了不用重啟。
 
 `label` 以 `inbox-test` 開頭的串不會顯示名字（留給測試用）。
+
+## 左側名單的白話名字
+
+代號（`codex-epyc` 這種）人看不懂。在伺服器放一份 `data/ui/roster.json`，寫每個身分叫什麼、做什麼用，公告欄就照它顯示；代號只在點選那一列時才出現。改了不用重啟，沒寫到的身分會自動唸成「epyc 上的 Codex」。
+
+```json
+{
+  "codex-epyc": { "name": "機房伺服器上的 Codex", "role": "寫程式" },
+  "gemini": { "name": "Gemini", "role": "審查、上網查資料" }
+}
+```
