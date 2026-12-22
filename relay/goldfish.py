@@ -106,7 +106,7 @@ _SECRET_KEY = (r"(?:[A-Za-z0-9_.-]{0,64}(?:token|api[_-]?key|secret|password|pas
 _REDACT = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.S), "[已遮私鑰]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [已遮]"),
-    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s{0,200}[=:：＝]\s{0,200})(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9])(" + _SECRET_KEY + r")([\"']?\s*[=:：＝]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"),
      r"\1\2[已遮]"),
     (re.compile(r"(?i)(?<![a-z0-9])[a-z][a-z0-9+.-]{0,30}://[^\s/:@]+:[^\s/@]+@"), "[已遮帳密]@"),  # scheme://帳號:密碼@主機
     (re.compile(r"(?<![A-Za-z0-9])(sk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abprs]|hf|npm|pypi)[-_][A-Za-z0-9_-]{10,}"), "[已遮金鑰]"),
