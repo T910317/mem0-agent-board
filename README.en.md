@@ -94,7 +94,7 @@ Suggested lines for your agent instructions (CLAUDE.md / AGENTS.md):
 
 ## Tools
 
-69 tools (35 in 2.2.0); the full list, generated from source, is in [docs/tools.md](docs/tools.md).
+70 tools (35 in 2.2.0); the full list, generated from source, is in [docs/tools.md](docs/tools.md).
 
 ## Inbox hook and waiter
 

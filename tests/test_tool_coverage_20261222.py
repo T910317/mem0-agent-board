@@ -28,7 +28,7 @@ def _db(path, rows):
 def test_coverage_counts_only_real_recent_success(tmp_path):
     p = tmp_path / "metrics.db"
     full = [(NOW - 60, "全勤", alts[-1], 1) for _, alts in monitor.CORE_USES]
-    _db(p, full + [(NOW - 60, "只收信", "inbox", 1), (NOW - 60, "只收信", "inbox", 1),
+    _db(p, full + [(NOW - 60, "只收信", "inbox", 1), (NOW - 60, "只收信", "message_send", 1),   # 收信可能是轉送站叫的，不算一項
                    (NOW - 60, "只收信", "claim_create", 0),          # 失敗不算用過
                    (NOW - 8 * 86400, "只收信", "message_ack", 1),    # 超過 7 天不算
                    (NOW - 60, "monitor-eval", "memory_search", 1),   # 考題身分不列

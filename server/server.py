@@ -137,9 +137,9 @@ def _agent_for(authorization: str):
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 
-DOOR_RULE = ("動手改共用的機器、服務、資料夾或檔案（含刪除、搬移、安裝、重啟）之前：先 claim_check，"
-             "再 claim_create 掛牌（一項一張，target 寫「機器:服務」或「機器:資料夾」，不要整台），做完 claim_release。"
-             "開工先看 inbox；只查記憶不算查過門牌。")
+DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"
+             "（一項一張，寫「機器:服務」，不要整台），做完 claim_release；只查記憶不算查過。"
+             "開工先看 inbox，讀完就 message_ack，做完用 reply_to 回；收工更新進度卡。")
 
 mcp = FastMCP(
     "roundtable-memory",
@@ -9922,15 +9922,17 @@ def laya_classify(text: str) -> dict:
 @mcp.tool()
 def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
     """把雜事交給自家的本地模型：摘要、初稿、第一輪盲審、分信。雲端 AI 連不到內網也能用，由圓桌代打，不花雲端額度。
-    mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬字）；或給 ids（圓桌編號，逗號隔開，最多 40 個），圓桌自己讀內容，不必先讀過。
+    mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬字）；或給 ids（圓桌編號，逗號隔開，最多 40 個、合計 6 萬字），圓桌自己讀內容，不必先讀過。
     分類只吃 ids：回 letters，每封 kind＝純通知／已完成／已過時／還有事要辦／不確定，加一句理由；只是建議，不會動任何信。
     輸出是草稿，核對過才能用。疑似含密碼或金鑰的不會送。忙線時回 busy=true，等一分鐘再叫。"""
     if mode == "分類" and not (ids or "").strip():
         return {"error": "分類請給 ids（圓桌信的編號）"}
     if bool((text or "").strip()) == bool((ids or "").strip()):
         return {"error": "text 和 ids 給一種就好"}
-    if not local_llm.enabled() or mode not in local_llm.PROMPTS:
-        return local_llm.ask(mode, text or "x")  # 沒啟用或 mode 不對，先回錯誤，不白讀資料
+    if TOOL_SERIAL:
+        return {"error": "圓桌開了一次只跑一件（RT_TOOL_SERIAL=1），叫本地模型會卡住大家，先不提供"}
+    if not local_llm.enabled() or mode not in local_llm.PROMPTS or local_llm.busy() or len(text or "") > local_llm.MAX_TEXT:
+        return local_llm.ask(mode, text or "x")  # 會被擋的先回錯誤，不白讀資料、不白掃祕密
     skipped: dict = {}
     want: list = []
     if (ids or "").strip():
@@ -9948,7 +9950,10 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
             elif secret_rules.find(row.get("text") or ""):
                 skipped[w] = "疑似含密碼或金鑰，沒送"
             else:
-                lines.append(json.dumps({"id": w, "date": str(row.get("created") or "")[:10], "text": row.get("text") or ""}, ensure_ascii=False))
+                item = {"id": w, "date": str(row.get("created") or "")[:10], "text": row.get("text") or ""}
+                if row.get("closed"):
+                    item["closed"] = row["closed"]  # 已結案的要讓模型知道，不然舊請求會被當成還沒做
+                lines.append(json.dumps(item, ensure_ascii=False))
         want = [w for w in want if w not in skipped]
         if not want:
             return {"error": "沒有可以送的內容", "skipped": skipped}

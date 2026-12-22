@@ -17,11 +17,11 @@ def env(monkeypatch):
     calls = []
 
     def serve(content, status=200, finish="stop"):
-        def post(url, headers=None, json=None, timeout=None):
-            calls.append({"url": url, "headers": headers, "json": json})
-            return httpx.Response(status, json={"model": "m", "usage": {"prompt_tokens": 10, "completion_tokens": 3},
-                                                "choices": [{"finish_reason": finish, "message": {"content": content}}]})
-        monkeypatch.setattr(httpx, "post", post)
+        def post(url, headers, body, until):
+            calls.append({"url": url, "headers": headers, "json": body})
+            return status, json.dumps({"model": "m", "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                                       "choices": [{"finish_reason": finish, "message": {"content": content}}]}).encode()
+        monkeypatch.setattr(local_llm, "_post", post)
         return calls
     return serve
 
@@ -83,7 +83,7 @@ def test_failures_and_busy(env, monkeypatch):
 
     def boom(*a, **k):
         raise httpx.ConnectError("http://secret-host")
-    monkeypatch.setattr(httpx, "post", boom)
+    monkeypatch.setattr(local_llm, "_post", boom)
     assert "secret-host" not in server.local_ask("摘要", text="a")["error"]
     calls = env("好")
     n = len(calls)
@@ -95,3 +95,57 @@ def test_failures_and_busy(env, monkeypatch):
 def test_truncated_is_flagged(env):
     env("寫到一半", finish="length")
     assert server.local_ask("初稿", text="a")["truncated"] is True
+
+
+def test_slow_drip_hits_total_deadline(monkeypatch):
+    """端點一直慢慢吐字也要在總截止時間收手，不能一直佔著鎖。"""
+    import http.server
+    import threading
+    import time
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("LOCAL_LLM_URL", f"http://127.0.0.1:{srv.server_port}/v1")
+    monkeypatch.setattr(local_llm, "DEADLINE", 1.0)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    t0 = time.monotonic()
+    assert "TimeoutError" in server.local_ask("摘要", text="a")["error"]
+    assert time.monotonic() - t0 < 3 and not local_llm.busy()
+    srv.shutdown()
+
+
+def test_closed_letter_is_marked(env, monkeypatch):
+    i = str(uuid.uuid4())
+    monkeypatch.setattr(server._MemoryBatch, "read", lambda self, k: {"id": k, "text": "請幫忙", "closed": {"reason": "做完了"}})
+    calls = env(json.dumps([{"id": i, "kind": "已完成", "why": "結案"}], ensure_ascii=False, indent=1))
+    assert server.local_ask("分類", ids=i)["letters"][i]["kind"] == "已完成"
+    assert "做完了" in calls[0]["json"]["messages"][1]["content"]
+
+
+def test_busy_does_not_read_letters(env, monkeypatch):
+    env("x")
+    monkeypatch.setattr(server._MemoryBatch, "read", lambda *a: pytest.fail("忙線不該讀信"))
+    with local_llm._busy:
+        assert server.local_ask("分類", ids=str(uuid.uuid4()))["busy"] is True
+
+
+def test_weird_json_and_serial_mode(env, monkeypatch):
+    a, = _rows(monkeypatch, ["甲"])
+    env('{"id":' + "[" * 200000)
+    assert server.local_ask("分類", ids=a)["letters"][a]["kind"] == "不確定"
+    monkeypatch.setattr(server, "TOOL_SERIAL", True)
+    assert "一次只跑一件" in server.local_ask("摘要", text="a")["error"]

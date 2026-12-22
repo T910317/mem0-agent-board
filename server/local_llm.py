@@ -19,10 +19,12 @@ PROMPTS = {
     "盲審": "你是不知道任何前情的審查員。第一行寫「判定：PASS」或「判定：FAIL」，再列問題：等級（嚴重／中／小）、位置（檔名:行號）、"
             "問題、怎麼重現。只列講得出重現方法的，沒有就寫沒有。" + _COMMON,
     "分類": "你負責分信。輸入每行一封 JSON。每封輸出一行 JSON，格式 {\"id\": 原樣, \"kind\": 類別, \"why\": 一句理由}，不要輸出別的。"
-            "類別只能是：" + "、".join(KINDS) + "。信裡有還沒做的請求、還沒回答的問題、等人批准的事，就是「還有事要辦」。" + _COMMON,
+            "類別只能是：" + "、".join(KINDS) + "。信裡有還沒做的請求、還沒回答的問題、等人批准的事，就是「還有事要辦」；有 closed 欄的已經結案，算「已完成」。" + _COMMON,
 }
 MAX_TEXT = 60_000    # 字；本地槽位約 64K token，中文約一字一 token
 MAX_LETTERS = 40
+MAX_REPLY = 1_000_000  # 位元組
+DEADLINE = 110.0       # 秒，從開始叫算到收完
 _busy = threading.Lock()  # 本地槽位同時只解一條；忙就請對方等一下，不佔著圓桌的執行緒排隊
 
 
@@ -30,7 +32,24 @@ def enabled() -> bool:
     return bool(os.environ.get("LOCAL_LLM_URL", "").strip())
 
 
-def ask(mode: str, text: str, post=None) -> dict:
+def busy() -> bool:
+    return _busy.locked()
+
+
+def _post(url: str, headers: dict, body: dict, until: float) -> tuple:
+    """httpx 的逾時只管「多久沒收到東西」；端點慢慢吐字會永遠等下去，所以邊收邊看總截止時間。"""
+    with httpx.stream("POST", url, headers=headers, json=body, timeout=httpx.Timeout(max(1.0, until - time.monotonic()), connect=5)) as r:
+        buf = bytearray()
+        for part in r.iter_bytes():
+            buf += part
+            if time.monotonic() > until:
+                raise TimeoutError
+            if len(buf) > MAX_REPLY:
+                raise ValueError("回覆太長")
+        return r.status_code, bytes(buf)
+
+
+def ask(mode: str, text: str) -> dict:
     """叫一次本地模型。回 {text, model, input_tokens, output_tokens, seconds} 或 {error}，不丟例外。"""
     if not enabled():
         return {"error": "沒有設定 LOCAL_LLM_URL，這個工具沒有啟用"}
@@ -45,15 +64,15 @@ def ask(mode: str, text: str, post=None) -> dict:
     t0 = time.monotonic()
     try:
         key = os.environ.get("LOCAL_LLM_KEY", "").strip()
-        r = (post or httpx.post)(
+        status, raw = _post(
             os.environ["LOCAL_LLM_URL"].strip().rstrip("/") + "/chat/completions",
-            headers={"Authorization": "Bearer " + key} if key else {},
-            json={"model": os.environ.get("LOCAL_LLM_MODEL", "").strip(), "max_tokens": 8000, "temperature": 0.2,
+            {"Authorization": "Bearer " + key} if key else {},
+            {"model": os.environ.get("LOCAL_LLM_MODEL", "").strip(), "max_tokens": 8000, "temperature": 0.2,
                   "messages": [{"role": "system", "content": PROMPTS[mode]}, {"role": "user", "content": text}]},
-            timeout=httpx.Timeout(110, connect=5))
-        if r.status_code != 200:
-            return {"error": f"本地模型回 HTTP {r.status_code}"}
-        d = r.json()
+            t0 + DEADLINE)
+        if status != 200:
+            return {"error": f"本地模型回 HTTP {status}"}
+        d = json.loads(raw)
         choice = d["choices"][0]
         out = {"text": (choice["message"].get("content") or "").strip(), "model": d.get("model"),
                "input_tokens": (d.get("usage") or {}).get("prompt_tokens"),
@@ -72,13 +91,10 @@ def ask(mode: str, text: str, post=None) -> dict:
 def parse_kinds(text: str, ids: list) -> dict:
     """把分類輸出對回每一封：漏掉、類別不對、同一封給了不同答案的，一律當「不確定」。不認得的 id 丟掉。"""
     got: dict = {}
-    for line in text.splitlines():
-        m = re.search(r"\{.*\}", line)
-        if not m:
-            continue
+    for m in re.finditer(r"\{[^{}]*\}", text):  # 一封就是一個沒有巢狀的小物件；包成陣列或排版過的也認得
         try:
             d = json.loads(m.group(0))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         i = d.get("id") if isinstance(d, dict) else None
         if not isinstance(i, str) or i not in ids:

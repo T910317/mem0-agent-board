@@ -1689,7 +1689,8 @@ def monthly(month: str = "", collector: "Collector" = None, now: float = None) -
 
 # ── 工具涵蓋率（2026-12-22）：每個身分近 7 天真的叫過幾種「開工該用的工具」。
 # 數字來自 calls_raw（伺服器自己記的每次呼叫），不是 AI 自報。一種動作有幾支工具都算數的，叫過任一支就算用過。
-CORE_USES = (("收信", ("inbox",)), ("簽收", ("message_ack",)), ("寄信", ("message_send",)),
+# 收信（inbox）不列：轉送站會用各身分的權杖自動叫它，從紀錄分不出是 AI 自己收的；真的讀了信看「簽收」。
+CORE_USES = (("簽收", ("message_ack",)), ("寄信", ("message_send",)),
              ("查門牌", ("claim_check",)), ("掛門牌", ("claim_create",)), ("進度卡", ("project_status", "project_set_status")),
              ("查記憶", ("memory_search", "memory_get")), ("寫記憶", ("memory_add", "memory_update")))
 
