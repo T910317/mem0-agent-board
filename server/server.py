@@ -10114,9 +10114,12 @@ def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 
     圓桌加進今天和這個小時的統計，額度頁和 usage_overview 都看得到。平常聊天做事不用呼叫，給腳本或框架的掛勾用
     （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
     provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
-    name 是看板上顯示的名稱、model 是這次用的模型，都選填。"""
+    name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+    本來要叫雲端、改叫本地模型做完的雜事，provider 用 localask-<機器>：額度頁會算進「本地幫你省了幾次雲端請求」。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
+    if (provider or "").strip().lower() == _usage.LOCALASK:
+        return {"error": "localask 由圓桌自己記；各機的腳本請用 localask-<機器>，例如 localask-mini"}
     _guard(provider=provider, name=name, model=model)
     return _usage.tokens_add(provider, input_tokens, output_tokens, cache_read, requests, name, model, current_agent.get() or "")
 
@@ -10307,6 +10310,12 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
     elif secret_rules.find(text):
         return {"error": "內容疑似含密碼或金鑰，沒送。請遮掉再試"}
     out = local_llm.ask(mode, text)
+    if _usage is not None and not out.get("error"):  # 額度頁「本地幫你省了幾次雲端請求」；記不進去不影響結果
+        try:
+            _usage.tokens_add(_usage.LOCALASK, out.get("input_tokens") or 0, out.get("output_tokens") or 0, 0, 1, "圓桌代打本地模型",
+                              out.get("model") or "", current_agent.get() or "")
+        except Exception as e:  # noqa: BLE001
+            print(f"[local_ask] 次數沒記到：{type(e).__name__}", flush=True)
     if mode == "分類" and not out.get("error"):
         out["letters"] = local_llm.parse_kinds(out.pop("text"), want)
     if skipped:
