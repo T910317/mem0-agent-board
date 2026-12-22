@@ -78,6 +78,14 @@ def test_same_unread_as_inbox(db):
         assert (got.get(who) or {}).get("unread", 0) == want, who
 
 
+def test_reviewer_who_gave_verdict_owes_nothing(db):
+    t = mail(db, "codex", "gemini")
+    t["metadata"] = {"type": "ticket", "verdicts": json.dumps({"gemini": {"verdict": "pass"}})}
+    mail(db, "codex", "gemini,claude-lab", needs_action="yes", ref="ticket:" + t["id"])
+    b = box()
+    assert b["gemini"]["owe"] == 0 and b["claude-lab"]["owe"] == 1
+
+
 def test_late_only_when_overdue(db):
     past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
     mail(db, "codex", "gemini", 30, needs_action="yes", due_at=past, due_hours="24")
