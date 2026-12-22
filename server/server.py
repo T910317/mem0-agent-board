@@ -2562,7 +2562,7 @@ def _escalate_overdue(now=None) -> list:
         if now < _ts(od["due_at"]) + step * level:
             continue
         target = chain[level]
-        ronly = _signing_settles(md) and md.get("ask_opinion") != "yes"
+        ronly = _signing_settles(md)
         subj = f"逾期沒{'查收' if ronly else '回'}（第 {level + 1} 層）：{(md.get('subject') or '')[:36]}"
         # 大象金魚：升級信要讓沒看過前情的人（金魚）也看得懂，原信主旨、內文摘錄、誰欠、晚多久、能做什麼都寫在信裡
         orig = (md.get("body") or "").strip()
@@ -3730,6 +3730,8 @@ def _receipt_only(md: dict) -> bool:
 def _signing_settles(md: dict) -> bool:
     """這封簽收了就不算欠：只要求查收的，和期限是系統自動給的（使用者要抓的是「沒人簽收」，不是每封例行回報都得回信）。
     寄件人自己寫 due_hours 的、徵求意見的、審查信，照舊要回了才算。"""
+    if md.get("ask_opinion") == "yes" or str(md.get("ref") or "").startswith("ticket:"):
+        return False
     return _receipt_only(md) or md.get("due_default") == "yes"
 
 
@@ -3828,7 +3830,8 @@ def message_ack(message_id: str, session: str = "") -> dict:
     label = _label(session)
     who = f"{me}:{label}" if label else me
     with _write_lock:
-        for m in _list_all():
+        items = _list_all()
+        for m in items:
             if m.get("id") != message_id:
                 continue
             md = dict(m.get("metadata") or {})
@@ -3859,6 +3862,9 @@ def message_ack(message_id: str, session: str = "") -> dict:
             if md.get("receipt") == "yes" and not label and threads:  # 要求查收、寄給某一串：不帶串名的簽收不算查收
                 out["warning"] = (f"這封要求查收、是寄給 {'、'.join(threads)} 那一串的；不帶 session 的簽收記不到哪一串，"
                                   f"不算查收。請用 message_ack(message_id, session=\"{threads[0]}\") 再簽一次")
+            elif not label and threads and _signing_settles(md) and _owed({**m, "metadata": md}, items, set()):  # 只差一個簽收就還清，卻簽錯格
+                out["warning"] = (f"這封是寄給 {'、'.join(threads)} 那一串的；不帶 session 的簽收不算還清，期限到了會列成逾期。"
+                                  f"請用 message_ack(message_id, session=\"{threads[0]}\") 再簽一次，或用 reply_to 回信")
             return out
     raise ValueError("找不到這則留言")
 

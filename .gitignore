@@ -7,3 +7,7 @@ secrets/
 .update.lock
 .update.failed
 .update.blocked
+# 照 docs/operations.md 手動備份會產生的檔
+roundtable-backup-*.tgz
+pg-*.sql.gz
+files-*.tgz

@@ -61,7 +61,7 @@ echo COMPOSE_PROJECT_NAME=rt-test >> .env      # 之後在這個資料夾下 doc
 
 ## 公告欄密碼
 
-- 登入後在預覽頁的「更改密碼」可以改。改過後密碼存在 `data/board-auth/credential.json`（只存雜湊），`.env` 的 `BOARD_PASSWORD` 就不再使用。
+- 登入後按右上角的齒輪 →「帳號」→「更改密碼」（或直接開 `/board/preview/password`）。新密碼要 12 個字以上。改過後密碼存在 `data/board-auth/credential.json`（只存雜湊），`.env` 的 `BOARD_PASSWORD` 就不再使用。
 - **忘記密碼**：刪掉 `data/board-auth/credential.json`，再 `docker compose restart roundtable`，就回到 `.env` 的 `BOARD_PASSWORD`。
 - 連續登入失敗太多次會暫停一分鐘。
 

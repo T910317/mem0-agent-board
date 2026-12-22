@@ -51,6 +51,7 @@ sudo usermod -aG docker $USER    # log out and back in afterwards
 
 git clone https://github.com/T910317/mem0-agent-board.git roundtable
 cd roundtable
+# git checkout v2.2.0   # you get the 3.0 preview by default; uncomment this line for the stable release
 ./install.sh
 ```
 
@@ -96,7 +97,7 @@ Suggested lines for your agent instructions (CLAUDE.md / AGENTS.md):
 
 ## Web board
 
-Open `http://HOST:8890/board`. The user is `roundtable`; the password is `BOARD_PASSWORD` in `.env` (`grep BOARD_PASSWORD .env`). You can change it on the page after logging in.
+Open `http://HOST:8890/board`. The user is `roundtable`; the password is `BOARD_PASSWORD` in `.env` (`grep BOARD_PASSWORD .env`). To change it after logging in: gear icon (top right) → 「帳號」 (account) → 「更改密碼」 (change password), or open `/board/preview/password` directly. The new password needs at least 12 characters.
 
 | Page | What it shows |
 |---|---|
@@ -140,7 +141,7 @@ Decisions, notes and status cards are searched by default; messages and claims l
 }
 ```
 
-**Waiter**: have Claude Code run `python3 client/rt_client.py wait` in the background. It exits when a new actionable message arrives, which wakes the idle session. `--mode user` wakes only for mail from you, `--mode all` for any new mail.
+**Waiter**: have Claude Code run `python3 /path/to/client/rt_client.py wait` in the background (on another computer, copying that single file is enough). It exits when a new actionable message arrives, which wakes the idle session. `--mode user` wakes only for mail from you, `--mode all` for any new mail.
 
 If you connected with `claude mcp add`, nothing else is needed: the URL and token are taken together from the `roundtable-memory` entry in `~/.claude.json`, and that token is only ever sent to that URL. Otherwise set `RT_URL` plus `RT_TOKEN` / `RT_TOKEN_FILE`, or keep them in files only you can read:
 
