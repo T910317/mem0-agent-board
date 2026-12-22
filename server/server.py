@@ -6129,6 +6129,12 @@ def _sender_of(m: dict) -> str:
     return _canon(_sub((m.get("metadata") or {}).get("from") or "")[0])
 
 
+def _sender_gone(m: dict) -> bool:
+    """寄件人已退役。系統自己用的寄件名（告示牌提醒、監控）本來就沒有權杖，不算。"""
+    who = _sender_of(m)
+    return bool(who) and who not in set(TOKENS.values()) | {"user", CLAIM_WATCHER} and not who.startswith("monitor")
+
+
 def _dead_name(m: dict) -> str:
     """死信算在哪個退役名字底下。收掉之後看結案理由，名字復職了也還原得回來。"""
     tos = _tos((m.get("metadata") or {}).get("to"))
@@ -6140,11 +6146,16 @@ def _dead_name(m: dict) -> str:
 def _read_by_all(m: dict, live: set, active: set) -> bool:
     """還活著的收件人都讀過了。群組／all 裡沒連線的不等；點名寄給他的一定要等，也不能一個人都沒讀過。
     收件人有使用者本人的不算：可能還在等他決定。"""
-    named = {_canon(_sub(x)[0]) for x in _tos((m.get("metadata") or {}).get("to")) if x not in _groups() and x != "all"}
-    if "user" in named:
-        return False
+    md = m.get("metadata") or {}
+    for x in _tos(md.get("to")):
+        if _sub(x)[0] == "user":
+            return False
+        if x in _groups() or x == "all" or _retired(x):
+            continue
+        if not _handled(x, _signers(m, x) if md.get("receipt") == "yes" else _readers(m)):  # 寄給某一串的要那一串讀過，跟 inbox 同一套
+            return False
     read = {_sub(_canon(r))[0] for r in _readers(m)}
-    return bool(live & read) and not {x for x in live - read if x in active or x in named}
+    return bool(live & read) and not (live - read) & active
 
 
 def _dead_undoable(m: dict, now=None) -> bool:
@@ -6178,12 +6189,14 @@ def _mailbox_rows(items: list) -> dict:
             return  # 催信本身不算進去，不然越催欠越多
         tos = _tos(md.get("to"))
         live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b not in ("", "user")}
-        sender = _sender_of(m)
-        dead = all(_retired(x) for x in tos) or (_retired(sender) and _read_by_all(m, live, active))
-        holders = {_dead_name(m)} if dead else live  # 一封只算在一個退役名字底下，總數才對得上
-        if not holders:
+        sender, read = _sender_of(m), {_sub(_canon(r))[0] for r in _readers(m)}
+        gone = not all(_retired(x) for x in tos) and _sender_gone(m) and _read_by_all(m, live, active)
+        if gone:  # 群組信裡沒連線的人還沒讀：收掉之前照樣算他沒讀，跟他的 inbox 對得上
+            holders = {_dead_name(m)} | (live - read)
+        else:
+            holders = live or ({_dead_name(m)} if all(_retired(x) for x in tos) else set())
+        if not holders:  # 一封只算在一個退役名字底下，總數才對得上
             return
-        read = {_sub(_canon(r))[0] for r in _readers(m)}
         owed, late = set(), False
         if (md.get("needs_action") == "yes" or md.get("ask_opinion") == "yes") and not md.get("escalation_of"):
             thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)
@@ -6194,7 +6207,7 @@ def _mailbox_rows(items: list) -> dict:
                 late = bool(md.get("due_at")) and _overdue(m, thread, now, active) is not None
         for h in holders:
             unread, owe = h != sender and h not in read, h in owed
-            if unread or owe or dead:
+            if unread or owe or (gone and h == sender):
                 out.setdefault(h, []).append((m, unread, owe, owe and late))
 
     _each(sorted(items, key=lambda x: str(x.get("created_at"))), one)

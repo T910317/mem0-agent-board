@@ -558,7 +558,7 @@ if(!toInit){toInit=true;if(!toList.length){const last=lastTo().filter(v=>v.inclu
 function sideRow(r){const n=r.n,b=el('button','ch'),t=el('span','anm',r.who[0]),rt=el('span','rt');b.type='button';b.dataset.ch=n;if(r.who[1])t.append(el('small','rl',r.who[1]));if(codeOf(n))t.append(el('small','cd','代號 '+codeOf(n)));
 if(r.on){const o=el('span','sdot s-on');o.setAttribute('role','img');o.setAttribute('aria-label','在線');rt.append(o)}else if(r.st)rt.append(el('span','tmx',r.st));
 const tag=r.dead?'死信 '+num(r.dead):r.owe?'欠 '+num(r.owe):r.un?'未讀 '+num(r.un):'';if(tag)rt.append(el('span','mbn'+(r.owe?' owe':''),tag));
-b.append(agentDot(n),t,rt);b.title=r.who[0]+(r.who[1]?'：'+r.who[1]:'')+'\n'+(r.ret?'已退役':r.on?'在線':r.last?'最後出現 '+r.last:'最近沒出現')+(r.dead?'\n'+r.dead+' 封信寄給他，沒有人會收':r.owe||r.un?'\n欠 '+r.owe+' 件、未讀 '+r.un+' 封，最久的是 '+r.old:'')+'\n右鍵或長按：換頭像、看能登入哪些機器';
+b.append(agentDot(n),t,rt);b.title=r.who[0]+(r.who[1]?'：'+r.who[1]:'')+'\n'+(r.ret?'已退役':r.on?'在線':r.last?'最後出現 '+r.last:'最近沒出現')+(r.dead?'\n'+r.dead+' 封死信，沒有人會處理':r.owe||r.un?'\n欠 '+r.owe+' 件、未讀 '+r.un+' 封，最久的是 '+r.old:'')+'\n右鍵或長按：換頭像、看能登入哪些機器';
 b.oncontextmenu=e=>{e.preventDefault();avOpen(n,e.clientX,e.clientY,b)};
 b.onkeydown=e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const q=b.getBoundingClientRect();avOpen(n,q.left+16,q.bottom,b)}};
 let lp=null;b.onpointerdown=e=>{if(e.pointerType!=='touch')return;const x=e.clientX,y=e.clientY;clearTimeout(lp);lp=setTimeout(()=>{avSupp=Date.now();avOpen(n,x,y,b)},550);b.onpointermove=ev=>{if(Math.hypot(ev.clientX-x,ev.clientY-y)>10)clearTimeout(lp)}};b.onpointerup=b.onpointercancel=()=>{clearTimeout(lp);b.onpointermove=null};

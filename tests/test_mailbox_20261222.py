@@ -133,12 +133,25 @@ def test_broadcast_from_retired_sender_ignores_offline_readers(db, monkeypatch):
     assert "old-pc" not in box()  # 有連線的 codex 還沒讀
     m["metadata"]["read_by"] = "gemini,codex"
     assert box()["old-pc"]["total"] == 1
+    assert box()["claude-lab"]["unread"] == 1  # 沒連線的照樣算沒讀，跟他的 inbox 一致
     named = mail(db, "old-pc", "claude-lab,gemini", 9, read_by="gemini")  # 點名寄給沒連線的：等他讀
-    assert box()["old-pc"]["total"] == 1 and box()["claude-lab"]["unread"] == 1
+    assert box()["old-pc"]["total"] == 1 and box()["claude-lab"]["unread"] == 2
     named["metadata"]["read_by"] = ""
     m["metadata"]["read_by"] = ""
     monkeypatch.setattr(server, "_active", lambda items: set())
     assert "old-pc" not in box()  # 一個人都沒讀過的不算
+
+
+def test_retired_sender_edge_cases(db):
+    two = mail(db, "old-pc", "claude-lab:nav,claude-lab:web", 9, read_by="claude-lab:nav")  # 另一串還沒讀
+    mail(db, server.CLAIM_WATCHER, "gemini", 8, read_by="gemini")  # 系統寄的提醒：本來就沒有權杖
+    mail(db, "codex", "claude-old", 7, read_by="claude-old")  # 在職的人寄給退役名字、對方早讀過：不算
+    assert not [k for k, v in box().items() if v.get("dead")]
+    two["metadata"]["read_by"] = "claude-lab:nav,claude-lab:web"
+    old = mail(db, "claude", "gemini", 6, read_by="gemini")  # 舊名字跟群組同名，一樣沒有權杖
+    assert {k: v["total"] for k, v in box().items() if v.get("dead")} == {"old-pc": 1, "claude": 1}
+    server._mailbox_close_dead("claude")
+    assert old["metadata"]["closed_by"] == "user"
 
 
 def test_close_dead_in_batches_and_undo(db, monkeypatch):
