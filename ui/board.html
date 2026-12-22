@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.35.0"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.35.0"><meta name="board-revision" content="24"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.35.1"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.35.1"><meta name="board-revision" content="25"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -1304,6 +1304,8 @@ function crow(c){
   '<div class="c1"><span class="tg '+c.k+'">'+(c.k==='user'?'⚑ ':'')+LB[c.k]+'</span><b>'+(s.name||pj)+'</b></div>'+
   '<div class="c2">做到哪：'+esc(at||'—')+'</div>'+(s.blocked_on_user?'<div class="c3">⚑ 等你決定'+(s.blocked_why?'：'+s.blocked_why:'')+'</div>':'')+detail(c,open.has(s.project))+'</div>';
 }
+// 讀到了但一張專案卡都沒有（剛裝好）跟還在讀是兩回事，不然新手會看到永遠的「讀取中」
+const ready=()=>typeof data!=='undefined'&&!!data&&Array.isArray(data.statuses);
 const head=W=>'<div class="gtR head"><div class="nm">專案（點一列看細節）</div><div class="tr">'+ticks(W,true)+'</div></div>';
 function render(){
  const all=((typeof data!=='undefined'&&data&&data.statuses)||[]).map(card),W=win();
@@ -1318,8 +1320,8 @@ function render(){
  g('gtRest').innerHTML=head(W)+rest.map(c=>row(c,W)).join('');g('gtRestList').innerHTML=rest.map(crow).join('');
  if(f&&/^g[tl]:/.test(f)){const e=g('gtView').querySelector('[data-k="'+CSS.escape(f)+'"]');if(e)e.focus({preventScroll:true})}
  const us=main.filter(c=>c.k==='user'),quiet=main.filter(c=>c.k!=='paused'&&c.idle>STALE);
- g('gtMeta').textContent=all.length?'白板 '+all.length+' 張專案卡・跟著公告欄自動更新':'讀取白板中…';
- g('gtLead').innerHTML=!all.length?'讀取中…':us.length?'現在有 '+us.length+' 個專案等你決定（黃色⚑），最上面的是：'+(us[0].s.name||esc(us[0].s.project))+'。':'沒有專案等你決定。';
+ g('gtMeta').textContent=all.length?'白板 '+all.length+' 張專案卡・跟著公告欄自動更新':ready()?'白板還沒有專案卡':'讀取白板中…';
+ g('gtLead').innerHTML=!all.length?(ready()?'還沒有任何專案進度。AI 第一次更新進度卡後，會出現在這裡。':'讀取中…'):us.length?'現在有 '+us.length+' 個專案等你決定（黃色⚑），最上面的是：'+(us[0].s.name||esc(us[0].s.project))+'。':'沒有專案等你決定。';
  g('gtKpis').innerHTML='<div class="gtKpi"><div class="l">還在進行的專案</div><div class="v" style="color:var(--ac)">'+main.length+' 個</div></div>'+
   '<div class="gtKpi"><div class="l">等你決定</div><div class="v" style="color:var(--gt-warn)">'+us.length+' 個</div></div>'+
   '<div class="gtKpi"><div class="l">超過 '+STALE+' 天沒動作</div><div class="v" style="color:var(--mut)">'+quiet.length+' 個</div></div>'+
@@ -1327,7 +1329,7 @@ function render(){
  g('gtRestSum').textContent='已收工或兩週沒動的 '+rest.length+' 個專案（點開看）';
 }
 const todo=()=>{const e=g('todoN');return e?e.textContent.trim():''};
-const key=()=>{const l=(typeof data!=='undefined'&&data&&data.statuses)||[];return l.map(s=>s.project+'|'+s.epoch+'|'+s.priority+'|'+s.blocked_on_user+'|'+s.stage).join(',')+'|'+actN+'|'+new Date().getHours()+':'+Math.floor(new Date().getMinutes()/5)};
+const key=()=>{const l=(typeof data!=='undefined'&&data&&data.statuses)||[];return l.map(s=>s.project+'|'+s.epoch+'|'+s.priority+'|'+s.blocked_on_user+'|'+s.stage).join(',')+'|'+ready()+'|'+actN+'|'+new Date().getHours()+':'+Math.floor(new Date().getMinutes()/5)};
 function tick(){if(g('gtView').hidden)return;scan(typeof data!=='undefined'&&data&&data.messages);big();const t=todo();if(g('gtTodo').textContent!==t)g('gtTodo').textContent=t;g('gtTodo').hidden=!t||t==='0';const k=key();if(k!==sig){sig=k;render()}}
 function setView(v){view=v;g('gt10').setAttribute('aria-pressed',v===10);g('gt7').setAttribute('aria-pressed',v===7);sig='';tick()}
 // 其他頁的連結照抄左側導覽（預覽版的網址由公告欄自己換好）
