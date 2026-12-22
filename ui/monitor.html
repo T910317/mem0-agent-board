@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="monitor-version" content="2.34.0"><meta name="monitor-revision" content="18"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.1"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="monitor-version" content="2.34.1"><meta name="monitor-revision" content="19"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -330,29 +330,31 @@ links.forEach(a=>a.addEventListener('click',()=>{const el=document.querySelector
 const theme=()=>{const d=document.documentElement.dataset.theme;return d==='dark'||d==='light'?d:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};
 const browser=()=>{const u=navigator.userAgent,m=/(Edg|OPR|Firefox|Chrome|Version)\/([\d.]+)/.exec(u),n={Edg:'Edge',OPR:'Opera',Firefox:'Firefox',Chrome:'Chrome',Version:'Safari'};return (m?n[m[1]]+' '+m[2].split('.')[0]:'不明')+(/Mobi|Android|iPhone/.test(u)?'（手機）':'')+'・'+(/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad|Mac OS/.test(u)?'Apple':/Linux/.test(u)?'Linux':'其他')};
 const setup=()=>{const dlg=document.getElementById('rptDlg'),side=document.querySelector('.side');if(!dlg||!side||side.querySelector('.rptBtn'))return;
-const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null;
+const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null,sending=false,last=null;
 const btn=document.createElement('button');btn.type='button';btn.className='rptBtn';btn.setAttribute('aria-haspopup','dialog');
 btn.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4h11l1 2h4v9h-7l-1-2H6"/></svg>回報問題';
 (side.querySelector('.toc')||side).append(btn);
 const say=(t,k)=>{msg.textContent=t;msg.className='rmsg'+(k?' '+k:'');msg.hidden=!t};
 const showPic=()=>{$('rptFname').textContent=pic?pic.name:'';$('rptClr').hidden=!pic};
-btn.addEventListener('click',()=>{say('');go.disabled=false;go.hidden=false;go.textContent='送出';dlg.showModal();tx.focus()});
+btn.addEventListener('click',()=>{if(!sending){say('');go.disabled=false;go.hidden=false;go.textContent='送出'}dlg.showModal();tx.focus()});
 dlg.querySelectorAll('[data-rpt-close]').forEach(b=>b.addEventListener('click',()=>dlg.close()));
 dlg.addEventListener('click',e=>{if(e.target!==dlg)return;const r=dlg.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dlg.close()});
 $('rptPick').addEventListener('click',()=>file.click());
 file.addEventListener('change',()=>{pic=file.files&&file.files[0]||null;if(pic&&pic.size>8*1048576){pic=null;say('截圖超過 8 MB，換一張小一點的','bad')}showPic()});
 $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
-go.addEventListener('click',async()=>{const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
-const done=busy(go,'送出中…');say('送出中…');
-try{let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
+go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
+sending=true;const done=busy(go,'送出中…');say('送出中…');
+// 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
+try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
+last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
-catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
+if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
+catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}finally{sending=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
@@ -674,7 +676,7 @@ if(r.sl==='主節點接住')out.push('EMB 主節點沒接住、落到備援'+(pm
 else if(pmin!=null&&pmin<LIM.primary_share_min)out.push('EMB 主節點沒接住、落到備援（接住比例最低 '+PCT(pmin)+'），備援比較慢');
 if(r.sl!=='p95'){const ep=rng(i=>(e.p95_ms||[])[i]).filter(v=>v!=null),em=ep.length?Math.max(...ep):null;if(em!=null&&em>LIM.emb_p95_ms)out.push('EMB 反應變慢（p95 最高 '+MS(em)+'），連帶拖慢搜尋')}
 const es=k=>rng(i=>(er[k]||[])[i]||0).reduce((p,q)=>p+q,0),em=es('mcp'),et=es('tool'),ee=es('emb');if(em+et+ee>0)out.push('同時段有錯誤 '+N(em+et+ee)+' 次（MCP '+N(em)+'・工具 '+N(et)+'・EMB '+N(ee)+'）');
-const st=data.step_sec||300,endT=t[i1]+st;for(const n of data.nodes||[])if(n.up===false){const since=n.since?Date.parse(n.since)/1000:null;if(since==null||since<=endT)out.push(host(n.label||n.key).name+' 連不上'+(since?'（從 '+FULL(since)+' 起）':''))}
+const st=data.step_sec||300,endT=t[i1]+st;for(const n of data.nodes||[])if(nodeState(n)==='down'){const since=n.since?Date.parse(n.since)/1000:null;if(since==null||since<=endT)out.push(host(n.label||n.key).name+' 連不上'+(since?'（從 '+FULL(since)+' 起）':''))}
 if(!out.length)out.push(r.sl==='主節點接住'?'主節點短暫沒回應，請求改由備援處理':r.sl==='p95'?'同時段使用量正常，EMB 主機本身忙（例如同一台在跑別的模型）':'同時段其他圖沒有明顯異狀，單次慢查詢或網路抖動');
 return out.slice(0,3).join('；')}
 const span2=(a,z)=>{const d0=dt(a),d1=dt(z);return TS(a)+' – '+(d0.toDateString()===d1.toDateString()?TONLY(z):TS(z))};
@@ -833,7 +835,7 @@ const bad=rows.filter(r=>r.cls==='bad'&&r.tip),warn=rows.filter(r=>r.cls==='warn
 const embOk=e.p95_ms!=null&&e.p95_ms<=LIM.emb_p95_ms,rkOk=rkc==='ok',srBad=sm.p95!=null&&sm.p95>LIM.search_p95_ms;
 let cls,ic,head,sub=[];
 if(bad.length){cls='bad';ic='!';head=bad.map(r=>r.tip).join('；')}else if(warn.length){cls='warn';ic='!';head='要注意：'+warn.map(r=>r.tip).join('；')}else if(rows.some(r=>r.cls==='unk')){cls='unk';ic='?';head='有幾項沒資料，其他都在門檻內'}else{cls='ok';ic='✓';head='全部在門檻內'}
-if(srBad||rows[0].cls!=='ok'){if(embOk&&rkOk)sub.push('向量、重排序都正常，慢在圓桌本身');else if(!embOk)sub.push('向量服務也變慢（p95 '+MS(e.p95_ms)+'），先看向量主節點。')}
+if(srBad||rows[0].cls!=='ok'){if(embOk&&rkOk)sub.push('向量、重排序都正常，慢在圓桌本身');else if(e.p95_ms!=null&&!embOk)sub.push('向量服務也變慢（p95 '+MS(e.p95_ms)+'），先看向量主節點。')}
 V.className='mbV '+cls;V.innerHTML='<span class="mbi" aria-hidden="true">'+ic+'</span><div class="mbvt"><b>'+esc(head)+'</b>'+(sub.length?'<p>'+esc(sub.join(''))+'</p>':'')+'</div>';
 const gen=data.generated?new Date(data.generated):null,ok=gen&&!isNaN(gen);
 $('mbW').textContent='近 24 小時・資料時間 '+(ok?fmtAgo(gen)+'（'+fmtTime(gen)+'）':'—')+'・每 60 秒更新';
@@ -981,17 +983,17 @@ try{const s=sessionStorage.getItem('boardNotice');if(s){sessionStorage.removeIte
 // 回滾到指定的一版、採用前的確認視窗：列出會跨過哪幾版；動到後端、資料庫、依賴、架構的版本要特別警告
 const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴套件',arch:'架構'},PAGES='公告欄、記憶、監控、額度 4 頁';
 async function releaseDoc(){const t=await get(versionsUrl);return t?new DOMParser().parseFromString(t,'text/html'):null}
-async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
+async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d(?: \d\d:\d\d)?/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):null}
 function askBox(o){return new Promise(res=>{const d=$('rlAsk'),y=$('rlAskYes'),c=$('rlAskC');$('rlAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rlAskB'),o.lines);fill($('rlAskW'),o.warn);fill($('rlAskF'),o.fast);$('rlAskL').hidden=!o.need;$('rlAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rlAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rlAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
+async function askRelease(kind,from,to){const got=await relList(),miss=!got||!got.length,all=got||[],find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
 const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||(kind==='rollback'?'上一版':'這一版');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?r.when.slice(5)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
-const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
+const fresh=span.filter(r=>r.when&&Date.now()-Date.parse((r.when.length>10?r.when.replace(' ','T'):r.when+'T00:00')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
  lines:[PAGES+'會一起換回 '+bv+'。','正式版會從 '+nm(a)+' 換回 '+nm(b)+'。',span.length?'會撤掉這 '+span.length+' 次修改：'+list+'。':'','現在這一版會先留備份，換錯了可以再從「版本紀錄」換回來。'].filter(Boolean),
- warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:[],
+ warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:miss?['⚠ 讀不到版本紀錄，看不出這次會不會動到後端或資料庫。建議先取消，等一下再試。']:[],
  fast:fresh.length>=2?['最近改得很快：要撤掉的版本裡有 '+fresh.length+' 版是兩天內才放的，前後可能互相依賴。建議一次只退一版，確認沒問題再退下一版。']:[],
- need:hit.length?'我知道後端、資料庫不會跟著退回':'',yes:hit.length?'我了解，仍要回滾':'確定回滾'});
+ need:hit.length||miss?'我知道後端、資料庫不會跟著退回':'',yes:hit.length||miss?'我了解，仍要回滾':'確定回滾'});
 return askBox({title:'採用 '+nm(b)+' 成正式版？',
  lines:[PAGES+'會一起換成 '+bv+'。','正式版會從 '+nm(a)+' 換成 '+nm(b)+'。',span.length>1?'這次一起帶上 '+span.length+' 次修改：'+list+'。':'','舊的正式版會先備份，有問題可以從「版本紀錄」回滾。'].filter(Boolean),
  warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','後端已經先上線，採用只換網頁。之後如果回滾，網頁退得回去，後端不會跟著退。']:[],

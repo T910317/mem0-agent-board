@@ -1958,6 +1958,35 @@ def _send(frm: str, *args, **kwargs) -> dict:
     return out
 
 
+def _board_send(form: dict) -> dict:
+    """公告欄網頁寄信。頁面帶 operation_id 時，同一份內容重送只會有一封（逾時不代表沒寄到）。"""
+    args = ("user", form.get("to", "all"), form.get("subject", ""), form.get("body", ""), form.get("needs_action") == "yes",
+            form.get("project", ""), "", form.get("attachments", ""), form.get("reply_to", ""))
+    opts = {"ask_opinion": form.get("ask_opinion") == "yes", "files": form.get("files", "")}
+    raw = (form.get("operation_id") or "").strip()
+    if not raw:  # 還開著的舊頁面沒帶號：照舊直接寄
+        return _send(*args, **opts)
+    try:
+        key = uuid.UUID(raw)
+    except ValueError:
+        raise ValueError("operation_id 必須是 UUID") from None
+    fingerprint = hashlib.sha256(json.dumps(["board", *args, opts]).encode()).hexdigest()
+    row = STORE.message_replay(OPS_UID, "user", key, fingerprint)
+    if row:
+        return _added(row)
+    text, md, rerouted = _prepare_message(*args, **opts)
+    try:
+        row, _new = STORE.add_once(OPS_UID, "user", text, md, key, fingerprint)
+    except BaseException:
+        _list_invalidate()
+        raise
+    _list_patch(row["id"], uid=OPS_UID)
+    out = _added(row)
+    if rerouted:
+        out["rerouted"] = rerouted
+    return out
+
+
 def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
     """to="auto"：用 project＋subject 找最像的收件人；自己和寄不了的地址先排除，挑不到就退回預設收件人。回 (收件人, 說明)。"""
     fs = _label(session)
@@ -9257,10 +9286,7 @@ async def board_app(scope, receive, send):
                                           f'<p><a href="/board">回公告欄</a></p></body>', status_code=409, headers=headers)(scope, receive, send)
         if request.method == "POST" and path == "/board/send":
             form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}
-            result = await run_in_threadpool(_send, "user", form.get("to", "all"), form.get("subject", ""),
-                                    form.get("body", ""), form.get("needs_action") == "yes", form.get("project", ""), "",
-                                     form.get("attachments", ""), form.get("reply_to", ""),
-                                     ask_opinion=form.get("ask_opinion") == "yes", files=form.get("files", ""))
+            result = await run_in_threadpool(_board_send, form)
             if wants_json:
                 return await JSONResponse({"sent": True, "id": _first_id(result) or result.get("id", "")})(scope, receive, send)
             return await RedirectResponse("/board", status_code=303)(scope, receive, send)

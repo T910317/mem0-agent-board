@@ -55,25 +55,29 @@ window.fetch=async(input,init={})=>{
  const which=edition(location.pathname),key=PREFIX+meta.session+':'+which+':'+JSON.stringify(meta[which])+':'+url.pathname+url.search;
  const cached=read(key),force=headers.get('X-RT-Fresh')==='1'||init.cache==='reload';
  const network=()=>{
-  const generation=hub.generation,shared=!(init.signal||req?.signal);
+  const generation=hub.generation,begun=Date.now(),shared=!(init.signal||req?.signal);
   if(!force&&shared&&hub.requests.has(key))return hub.requests.get(key);
   const marker={};hub.latest.set(key,marker);hub.inflight++;
   const work=raw(input,init).then(async r=>{
-   if(generation!==hub.generation||hub.latest.get(key)!==marker)return Response.json({error:'資料已變更，請重試'},{status:409});
+   if(generation!==hub.generation)return Response.json({error:'資料已變更，請重試'},{status:409});
    if(!r.ok){if(r.status===401||r.status===403){clear();hub.meta=null;hub.metaAt=0}return r}
    if(!/json/i.test(r.headers.get('Content-Type')||''))return r;
    const text=await r.clone().text();let json;try{json=JSON.parse(text)}catch(e){return r}if(json?.error)return r;
-   if(generation!==hub.generation||hub.latest.get(key)!==marker)return Response.json({error:'資料已變更，請重試'},{status:409});
-   const value={text,at:Date.now()};save(key,value);hideBadge();if(cached&&cached.text!==text)emit('rt:data-updated',url.pathname+url.search);
+   if(generation!==hub.generation)return Response.json({error:'資料已變更，請重試'},{status:409});
+   if(hub.latest.get(key)!==marker)return r;// 有更新的請求在路上：資料照給，只是不存進快取
+   const value={text,at:begun};// 記開始抓的時間：公告欄靠它分辨這份是不是比自己剛做的動作還舊
+   save(key,value);hideBadge();if(cached&&cached.text!==text)emit('rt:data-updated',url.pathname+url.search);
    return response(value,false);
   }).finally(()=>{hub.inflight--;hub.done++;if(hub.requests.get(key)===work)hub.requests.delete(key);if(hub.latest.get(key)===marker)hub.latest.delete(key)});if(shared)hub.requests.set(key,work);return work;
  };
- if(cached&&!force){hub.done++;if(Date.now()-cached.at>=FRESH){badge(cached.at);network().catch(()=>{})}else hideBadge();return response(cached,true)}
+ if(cached&&!force){hub.done++;if(Date.now()-cached.at>=FRESH){badge(cached.at);network().then(r=>emit(r.ok?'rt:refresh-ok':'rt:refresh-failed',url.pathname+url.search),()=>emit('rt:refresh-failed',url.pathname+url.search))}else hideBadge();return response(cached,true)}
  return (await network()).clone();
 };
 // 原生 document.hidden 加上此頁是否藏在其他頁後面，既有計時器可沿用。
 function active(value){inactive=!value;document.dispatchEvent(new Event('visibilitychange'))}
 window.rtRuntime={versions,clear,active};
+// 寄信用的操作編號（UUID）。crypto.randomUUID 只有 https 或本機網址才有，區網 http 自己組。
+window.rtOpId=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=b[6]&15|64;b[8]=b[8]&63|128;return [...b].map((x,i)=>([4,6,8,10].includes(i)?'-':'')+x.toString(16).padStart(2,'0')).join('')};
 document.addEventListener('submit',e=>{if(/\/logout\/?$/.test(new URL(e.target.action||location.href,location.href).pathname)){clear();e.target.target='_top'}},true);
 // 不重建各頁的程式狀態：首次開該頁才載入，回來直接顯示原頁，草稿和捲動位置都保留。
 if(host===window){
@@ -86,7 +90,7 @@ if(host===window){
  const GAP={monitor:1500,usage:1500,memory:8000};
  function preList(){const v=(document.querySelector('meta[name="rt-preload"]')?.content||'').split(/[\s,]+/).filter(k=>GAP[k]);return v.length?v:['monitor','usage']}
  // 有還沒送出的字（留言、搜尋框、可編輯區）就不自動重載，免得草稿不見；改成在那一頁跳提示，讓使用者先複製再按重新載入。
- function draft(doc){try{return [...doc.querySelectorAll('textarea,input:not([type]),input[type=text],input[type=search],input[type=url],input[type=email],[contenteditable="true"],[contenteditable=""]')].some(el=>!el.disabled&&!el.readOnly&&(el.isContentEditable?el.textContent.trim()!=='':el.value.trim()!==''&&el.value!==el.defaultValue))}catch(e){return false}}
+ function draft(doc){try{return [...doc.querySelectorAll('textarea,input:not([type]),input[type=text],input[type=search],input[type=url],input[type=email],[contenteditable="true"],[contenteditable=""]')].some(el=>!el.disabled&&!el.readOnly&&(el.isContentEditable?el.textContent.trim()!=='':el.value.trim()!==''&&(el.tagName==='TEXTAREA'||el.value!==el.defaultValue)))||!!doc.defaultView?.rtHasDraft?.()}catch(e){return false}}
  function staleNote(doc,reload){if(!doc||!doc.body||doc.getElementById('rt-stale-note'))return;const n=doc.createElement('div');n.id='rt-stale-note';n.setAttribute('role','alert');n.style.cssText='position:fixed;bottom:8px;left:50%;transform:translateX(-50%);z-index:130;background:#5a3a12;color:#fff;padding:8px 12px;border-radius:8px;font:14px system-ui;max-width:92vw;display:flex;gap:10px;align-items:center';const t=doc.createElement('span');t.textContent='這頁有新版了。你還有沒送出的字，先複製起來，再按「重新載入」。';const b=doc.createElement('button');b.type='button';b.textContent='重新載入';b.style.cssText='font:inherit;padding:4px 10px;border-radius:6px;border:0;cursor:pointer';b.addEventListener('click',reload);n.append(t,b);doc.body.append(n)}
  // 外框一建好就依目前狀態藏起來：預載時使用者還停在外殼自己的頁，外框（fixed、不透明底）不能蓋住它。
  function ensureContainer(){if(container)return container;container=document.createElement('div');container.id='rt-page-host';container.style.cssText='position:fixed;inset:0;z-index:110;background:var(--bg,#1e2128)';container.hidden=selected===initial;document.body.append(container);const style=document.createElement('style');style.textContent='body.rt-soft-nav>:not(#rt-page-host){display:none!important}'+(PRE()?'#rt-page-host[hidden]{display:block!important;visibility:hidden!important;pointer-events:none}#rt-page-host iframe[hidden]{display:block!important;visibility:hidden!important;position:absolute;inset:0;pointer-events:none}':'#rt-page-host[hidden],#rt-page-host iframe[hidden]{display:none!important}');document.head.append(style);history.replaceState({...history.state,rtPage:initial},'',location.href);return container}

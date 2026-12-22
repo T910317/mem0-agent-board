@@ -532,7 +532,7 @@ class Relay:
                 self.cond.notify_all()
         for it in lost:
             log(f'{it["label"]}：收件串不在路由表或沒有收信資格，信 {it["id"][:8]} 從佇列拿掉，不再交')
-        if errors:
+        if details:  # 只有路由表讀不到（剛裝好還沒放）時不記：開頭那行說過了，/health 也看得到，不必每 30 秒空寫一行
             log("這輪有收件匣看不到：" + "；".join(details))
         return queued
 

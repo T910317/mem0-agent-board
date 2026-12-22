@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.34.0"><meta name="usage-revision" content="18"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.1"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="usage-version" content="2.34.1"><meta name="usage-revision" content="19"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* ── 超紅線門檻：要調就改這裡，改完重放預覽 ──
    圖上畫紅色虛線、超過的點標紅、卡片標題旁寫「超線幾次」、頁面最下面的異常紀錄都照這幾個數字算。
    程式和資料裡原本只有「主節點接住比例低於 99% 變橘色」這一條（今天的數字那張卡），接住比例沿用 99%；其他是先定的合理預設。 */
@@ -714,29 +714,31 @@ links.forEach(a=>a.addEventListener('click',()=>{const el=document.querySelector
 const theme=()=>{const d=document.documentElement.dataset.theme;return d==='dark'||d==='light'?d:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};
 const browser=()=>{const u=navigator.userAgent,m=/(Edg|OPR|Firefox|Chrome|Version)\/([\d.]+)/.exec(u),n={Edg:'Edge',OPR:'Opera',Firefox:'Firefox',Chrome:'Chrome',Version:'Safari'};return (m?n[m[1]]+' '+m[2].split('.')[0]:'不明')+(/Mobi|Android|iPhone/.test(u)?'（手機）':'')+'・'+(/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad|Mac OS/.test(u)?'Apple':/Linux/.test(u)?'Linux':'其他')};
 const setup=()=>{const dlg=document.getElementById('rptDlg'),side=document.querySelector('.side');if(!dlg||!side||side.querySelector('.rptBtn'))return;
-const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null;
+const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null,sending=false,last=null;
 const btn=document.createElement('button');btn.type='button';btn.className='rptBtn';btn.setAttribute('aria-haspopup','dialog');
 btn.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4h11l1 2h4v9h-7l-1-2H6"/></svg>回報問題';
 (side.querySelector('.toc')||side).append(btn);
 const say=(t,k)=>{msg.textContent=t;msg.className='rmsg'+(k?' '+k:'');msg.hidden=!t};
 const showPic=()=>{$('rptFname').textContent=pic?pic.name:'';$('rptClr').hidden=!pic};
-btn.addEventListener('click',()=>{say('');go.disabled=false;go.hidden=false;go.textContent='送出';dlg.showModal();tx.focus()});
+btn.addEventListener('click',()=>{if(!sending){say('');go.disabled=false;go.hidden=false;go.textContent='送出'}dlg.showModal();tx.focus()});
 dlg.querySelectorAll('[data-rpt-close]').forEach(b=>b.addEventListener('click',()=>dlg.close()));
 dlg.addEventListener('click',e=>{if(e.target!==dlg)return;const r=dlg.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dlg.close()});
 $('rptPick').addEventListener('click',()=>file.click());
 file.addEventListener('change',()=>{pic=file.files&&file.files[0]||null;if(pic&&pic.size>8*1048576){pic=null;say('截圖超過 8 MB，換一張小一點的','bad')}showPic()});
 $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
-go.addEventListener('click',async()=>{const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
-const done=busy(go,'送出中…');say('送出中…');
-try{let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
+go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
+sending=true;const done=busy(go,'送出中…');say('送出中…');
+// 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
+try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
+last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
-catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
+if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
+catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}finally{sending=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
@@ -816,17 +818,17 @@ try{const s=sessionStorage.getItem('boardNotice');if(s){sessionStorage.removeIte
 // 回滾到指定的一版、採用前的確認視窗：列出會跨過哪幾版；動到後端、資料庫、依賴、架構的版本要特別警告
 const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴套件',arch:'架構'},PAGES='公告欄、記憶、監控、額度 4 頁';
 async function releaseDoc(){const t=await get(versionsUrl);return t?new DOMParser().parseFromString(t,'text/html'):null}
-async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
+async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d(?: \d\d:\d\d)?/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):null}
 function askBox(o){return new Promise(res=>{const d=$('rlAsk'),y=$('rlAskYes'),c=$('rlAskC');$('rlAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rlAskB'),o.lines);fill($('rlAskW'),o.warn);fill($('rlAskF'),o.fast);$('rlAskL').hidden=!o.need;$('rlAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rlAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rlAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
+async function askRelease(kind,from,to){const got=await relList(),miss=!got||!got.length,all=got||[],find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
 const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||(kind==='rollback'?'上一版':'這一版');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?r.when.slice(5)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
-const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
+const fresh=span.filter(r=>r.when&&Date.now()-Date.parse((r.when.length>10?r.when.replace(' ','T'):r.when+'T00:00')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
  lines:[PAGES+'會一起換回 '+bv+'。','正式版會從 '+nm(a)+' 換回 '+nm(b)+'。',span.length?'會撤掉這 '+span.length+' 次修改：'+list+'。':'','現在這一版會先留備份，換錯了可以再從「版本紀錄」換回來。'].filter(Boolean),
- warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:[],
+ warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:miss?['⚠ 讀不到版本紀錄，看不出這次會不會動到後端或資料庫。建議先取消，等一下再試。']:[],
  fast:fresh.length>=2?['最近改得很快：要撤掉的版本裡有 '+fresh.length+' 版是兩天內才放的，前後可能互相依賴。建議一次只退一版，確認沒問題再退下一版。']:[],
- need:hit.length?'我知道後端、資料庫不會跟著退回':'',yes:hit.length?'我了解，仍要回滾':'確定回滾'});
+ need:hit.length||miss?'我知道後端、資料庫不會跟著退回':'',yes:hit.length||miss?'我了解，仍要回滾':'確定回滾'});
 return askBox({title:'採用 '+nm(b)+' 成正式版？',
  lines:[PAGES+'會一起換成 '+bv+'。','正式版會從 '+nm(a)+' 換成 '+nm(b)+'。',span.length>1?'這次一起帶上 '+span.length+' 次修改：'+list+'。':'','舊的正式版會先備份，有問題可以從「版本紀錄」回滾。'].filter(Boolean),
  warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','後端已經先上線，採用只換網頁。之後如果回滾，網頁退得回去，後端不會跟著退。']:[],
@@ -1005,7 +1007,7 @@ if(failed){const lu=$('lu');lu.className='lu bad';lu.innerHTML='更新失敗，<
 async function load(fresh=false){if(busy)return;busy=true;const btn=$('upBtn');btn.classList.add('busy');btn.setAttribute('aria-busy','true');
 try{const r=await fetch(API,{cache:'no-store',headers:{Accept:'application/json',...(fresh===true?{'X-RT-Fresh':'1'}:{})}});
 const j=await r.json().catch(()=>({error:'伺服器沒回應（代碼 '+r.status+'）'}));if(!r.ok)throw new Error(j.error||('伺服器沒回應（代碼 '+r.status+'）'));
-noFive(j);data=j;loadedAt=Date.now();failed=false;nextAt=loadedAt+EVERY;$('err').hidden=true;usFromData();doRender();paintManualReset();luOk();rqCheck()}
+noFive(j);pastReset(j);data=j;loadedAt=Date.now();failed=false;nextAt=loadedAt+EVERY;$('err').hidden=true;usFromData();doRender();paintManualReset();luOk();rqCheck()}
 catch(e){failed=true;nextAt=Date.now()+RETRY;if(!data){$('errTx').textContent='讀不到額度資料：'+e.message+'。'+RETRY/1000+' 秒後自己再試。';$('err').hidden=false;$('upd').innerHTML='<b>讀不到資料</b><br>'+esc(fmtTime(new Date()))+' 試過'}}
 finally{busy=false;btn.classList.remove('busy');btn.removeAttribute('aria-busy');tickUp()}}
 window.addEventListener('rt:data-updated',e=>{if(e.detail===API&&!window.rtPageHidden()&&!busy)load()});
@@ -1014,14 +1016,14 @@ function manualResetBox(){
  const section=$('s-next');if(!section||$('manualResetAt'))return;
  const box=document.createElement('div');box.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)';
  box.innerHTML='<label for="manualResetAt">Codex 下次重置（自己記下）</label><input id="manualResetAt" type="datetime-local" style="min-height:40px;max-width:100%;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px"><button type="button" id="manualResetSave" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">記下</button><button type="button" id="manualResetClear" style="min-height:40px;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px">清除</button><small id="manualResetMsg" role="status" style="flex-basis:100%">只是提醒，不影響上面的數字</small>';
- section.append(box);$('manualResetSave').onclick=()=>saveManualReset(false);$('manualResetClear').onclick=()=>saveManualReset(true);
+ section.append(box);$('manualResetAt').oninput=e=>{e.target.dataset.dirty='1'};$('manualResetSave').onclick=()=>saveManualReset(false);$('manualResetClear').onclick=()=>saveManualReset(true);
 }
-function paintManualReset(){manualResetBox();const value=data?.settings?.codex_manual_reset,input=$('manualResetAt');if(document.activeElement===input)return;
+function paintManualReset(){manualResetBox();const value=data?.settings?.codex_manual_reset,input=$('manualResetAt');if(document.activeElement===input||input.dataset.dirty)return;
  if(value){const t=new Date(value);input.value=new Date(+t-t.getTimezoneOffset()*60000).toISOString().slice(0,16);$('manualResetMsg').textContent=(+t<Date.now()?'你記下的時間已過：':'你記下的下次重置：')+t.toLocaleString('zh-TW',{hour12:false})}else{input.value='';$('manualResetMsg').textContent='只是提醒，不影響上面的數字'}}
 async function saveManualReset(clear){const input=$('manualResetAt'),msg=$('manualResetMsg'),save=$('manualResetSave'),remove=$('manualResetClear');
  const date=clear?null:new Date(input.value);if(!clear&&(!input.value||isNaN(date))){msg.textContent='請先選日期與時間';return}
  save.disabled=remove.disabled=true;msg.textContent='正在儲存…';
- try{const r=await fetch('/board/api/usage/settings',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({codex_manual_reset:clear?null:date.toISOString()})});const j=await r.json();if(!r.ok||j.ok!==true)throw new Error(j.error||'伺服器沒有確認儲存');data.settings=j.settings;input.blur();paintManualReset();msg.textContent=clear?'已清除手填提醒':'已記下：'+date.toLocaleString('zh-TW',{hour12:false})}catch(e){msg.textContent='沒有存好：'+e.message}finally{save.disabled=remove.disabled=false}}
+ try{const r=await fetch('/board/api/usage/settings',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({codex_manual_reset:clear?null:date.toISOString()})});const j=await r.json();if(!r.ok||j.ok!==true)throw new Error(j.error||'伺服器沒有確認儲存');data.settings=j.settings;input.blur();delete input.dataset.dirty;paintManualReset();msg.textContent=clear?'已清除手填提醒':'已記下：'+date.toLocaleString('zh-TW',{hour12:false})}catch(e){msg.textContent='沒有存好：'+e.message}finally{save.disabled=remove.disabled=false}}
 
 // ---- 2.17.1 按「更新」也請電腦立刻重收（POST /board/api/usage/refresh，部署步驟第 3 節）----
 // 成功：鈕下寫「已請電腦重收」＋依資料的 refresh 欄寫電腦收到沒有，每 10 秒重抓一次，電腦收完（done_at 變新）就再自動重抓一次、停；3 分鐘還沒收完也停
@@ -1085,17 +1087,20 @@ const usSnap=(k,v)=>{const c=US_K[k];v=Math.round((+v-c.min)/c.step)*c.step+c.mi
 let us={noClaude:false,rej:false,saved:{...US_DEF},cur:{...US_DEF},has:false,at:null,by:'',msg:null,note:null,typing:null,last:'',timer:0,saving:false,drag:false,needRender:false,retryAt:0};
 function usFromData(){const s=data&&data.settings;us.has=!!(s&&typeof s==='object');us.noClaude=us.has&&(us.rej||!(NUMV(s.claude_burn_hours)||NUMV(s.claude_burn_ceiling)));const o={};for(const k in US_DEF)o[k]=us.has&&NUMV(s[k])?usSnap(k,s[k]):US_DEF[k];
 if(us.has){us.at=T(s.updated_at)||null;us.by=s.updated_by?String(s.updated_by):''}
-if(!us.timer&&!us.saving&&!us.retryAt){us.saved=o;us.cur={...o}}usApply()}
+if(!us.timer&&!us.saving&&!us.retryAt&&!us.drag&&!us.typing){us.saved=o;us.cur={...o}}usApply()}
 function usApply(){RADAR.over=us.saved.radar_avg_threshold;RADAR.target=us.saved.radar_floor;RESERVE.codex=us.saved.normal_floor}
 const NUMV=v=>v!=null&&v!==''&&isFinite(+v);
 const isFive=w=>w.minutes>0&&w.minutes<=300;
 // 2.24.9 Claude 的 5 小時那格：超過 3 小時沒新數字、而 Claude 別的格 1 小時內還有更新＝官方沒給（不是收集壞了）→ 拿掉舊數字，改畫一行說明
 function noFive(j){for(const p of (j&&j.providers)||[]){if(p.id!=='claude')continue;const ws=p.windows||[],now=Date.now(),f=ws.find(w=>w.key==='five_hour'),ft=f&&+T(f.as_of);
 if(!f||!ft||now-ft<3*3600e3||!ws.some(w=>w!==f&&T(w.as_of)&&now-T(w.as_of)<3600e3))continue;p.windows=ws.filter(w=>w!==f);p.noFive=ft}}
+// 過了重置時間、最後一筆讀數還是重置前的：那個數字已經不算數，改成「等新讀數」，不能繼續喊已用光
+function pastReset(j){for(const p of (j&&j.providers)||[])for(const w of p.windows||[]){const rs=w.resets_at?+T(w.resets_at):0;if(rs&&rs<Date.now()&&!(+T(w.as_of)>rs)){w.expired=true;w.used=w.remaining=w.resets_at=null}}}
 const noFiveHtml=p=>p.noFive?'<div class="none" title="官方從 '+esc(fmtTime(p.noFive))+' 起沒給這一項">5 小時額度 <b class="wait">官方沒提供</b></div>':'';
 function pred(w){const now=Date.now(),ts=T(w.as_of)?+T(w.as_of):now,rs=w.resets_at?+T(w.resets_at):null,five=isFive(w),
 start=rs&&w.minutes?rs-w.minutes*60e3:null,el=start!=null?(ts-start)/3600e3:null,used=w.used||0;
 const o={used,ts,rs,five,el,speed:null,how:'',full:null,runsOut:null,left:null,early:false,idle:false};
+if(w.used==null){o.early=true;return o}// 沒有讀數就不預測，不能當成用了 0%
 if(used>=100){o.runsOut=true;o.full=ts;o.left=0;return o}
 const per=el!=null&&el>0?{per_hour:used/el,span_hours:Math.round(el*10)/10}:null;let r=null;
 if(five){if(el!=null&&el<0.5){o.early=true;return o}const nr=w.rate_6h||w.rate_24h;
@@ -1192,6 +1197,7 @@ function paceRatio(p,w,q){if(q.idle)return 0;const o=paceFor(p,w,q);return o&&o.
 // 2.20.0：這幾行的顏色和結論都跟同一個 r 走（審查 10/29：以前「重置時約剩 7%」照剩餘量變紅、下一行卻綠字「還能多用」）
 function winCard(w,p){const left=w.remaining,q=pred(w),o=paceFor(p,w,q),r=paceRatio(p,w,q),a=advice(p,w,q),fl=o?Math.round(o.floor||0):0,at=o?Math.round(Math.max(0,o.leftAt)):null;let ky;
 if(w.used>=100)ky='<div class="ky" style="color:'+SC.r+'">⚑ 已用光'+(w.resets_at?'・'+esc(HM(+T(w.resets_at)))+' 恢復':'')+'</div>';
+else if(w.used==null)ky='<div class="ky na">'+(w.expired?'已過重置時間，等新讀數':'還沒有讀數')+'</div>';
 else if(q.early)ky='<div class="ky na">剛重置，還不預測</div>';
 else if(o&&o.kind==='below')ky='<div class="ky" style="color:'+SC.r+'">⚑ 已低於保底 '+fl+'%</div>';
 else if(o&&o.kind==='over'&&o.runsOut)ky='<div class="ky" style="color:'+SC.r+'">⚑ 照速度 <span class="nb">'+esc(WHEN(new Date(q.full)))+'</span> 用完，比重置早</div>';
@@ -1322,7 +1328,7 @@ const REFS={codex:{lead:'Codex 偶爾會被官方提早重置，沒有規律。�
 claude:{lead:'重置與故障參考：',a:[['','https://claude-resets.com','claude-resets.com'],['','https://status.claude.com','官方狀態頁 status.claude.com']]}};
 // 2.18.0（U10）：同一張卡的家名只寫一次。參考站用簡稱，滑過看網址
 const RNICK={'codexresetwatch.com':'Reset Watch','codex-resets.com':'Resets','codex-reset.com':'Reset'};
-const RNM=(x,p)=>{const n=String(x.name||x.url||'');return RNICK[n]||(p&&p.name?n.replace(new RegExp('^'+p.name+'\\s*','i'),''):n)||n};
+const RNM=(x,p)=>{const n=String(x.name||x.url||'');return RNICK[n]||(p&&p.name&&n.toLowerCase().startsWith(p.name.toLowerCase())?n.slice(p.name.length).trim():n)||n};
 const API_URL='/board/api/usage';
 const SRC={codex:[['官方用量頁','https://chatgpt.com/codex/settings/usage'],['原始資料',API_URL]],claude:[['官方用量頁','https://claude.ai/settings/usage'],['原始資料',API_URL]],agy:[['本機查詢',null,'本機 /usage 指令'],['原始資料',API_URL]]};
 // 卡片最底下：來源連結（開新分頁）＋額度幾分鐘前更新（X03）
@@ -1342,7 +1348,7 @@ if(o||he)return '<div class="chip ex" title="'+esc(p.hook_name||'回報程式')+
 let s=m<=15?['ok','正常']:m<=60?['mid','有點久']:['bad','久未回報'],why='';
 if(m>15){const cs=p.id==='claude'&&data&&data.claude_status||null,up=T(p.updated),alive=up&&Date.now()-up<=15*60e3;
 if(cs&&cs.state==='normal'){s=['ok','沒有對話在跑，正常'];why=cs.detail||''}
-else if(cs&&cs.state&&cs.state!=='unknown'){s=['bad',cs.label||'久未回報'];why=cs.detail||''}
+else if(cs&&cs.state&&cs.state!=='unknown'){s=['bad',esc(cs.label||'久未回報')];why=cs.detail||''}
 else if(p.id!=='claude'&&alive)s=['mid','電腦在線，沒在跑']}
 return '<div class="chip'+(s[0]==='bad'?' old':'')+'" title="'+esc(p.hook_name||'回報程式')+'：'+WHEN(t)+' 回報；'+(why?esc(why):'最後一次回報的時間。沒在跑對話就不會回報。')+'"><b>'+esc(p.name)+'</b><span><i class="dot '+s[0]+'"></i>'+(m<1?'剛剛':AGO(t))+'回報・'+s[1]+'</span></div>'}
 // 有窗用到 100%：哪幾個窗、幾點恢復（全部用光的窗裡最晚重置的那個；只有 5 小時用光就是 5 小時那次重置）
@@ -1365,7 +1371,7 @@ $('s-fresh').innerHTML=ps.map(p=>{if((p.id==='claude'||p.id==='codex')&&T(p.hook
 +'</div>'}).join('')||'<div class="chip"><b>還沒有資料</b></div>'}
 
 // ---- 最上面：現在該用哪家（每家看它最緊的那一個額度） ----
-function renderPick(){const box=$('s-pick'),cs=(data.providers||[]).map((p,i)=>({p,i})).filter(x=>!LOCAL(x.p)&&(x.p.windows||[]).length).map(x=>{const ws=x.p.windows,mws=ws.filter(w=>!isSub(w,x.p));
+function renderPick(){const box=$('s-pick'),cs=(data.providers||[]).map((p,i)=>({p,i})).filter(x=>!LOCAL(x.p)&&(x.p.windows||[]).some(w=>w.remaining!=null&&!isSub(w,x.p))).map(x=>{const ws=x.p.windows.filter(w=>w.remaining!=null),mws=ws.filter(w=>!isSub(w,x.p));
 return Object.assign(x,{tight:mws.reduce((a,w)=>w.remaining<a.remaining?w:a),out:!!outOf(x.p),risk:ws.some(w=>w.used<100&&pred(w).runsOut===true),l:lastOf(x.p)})});
 if(!cs.length){box.querySelector('.rank').textContent='還沒有額度資料';return}
 cs.sort((a,b)=>(a.out-b.out)||(a.risk-b.risk)||(b.tight.remaining-a.tight.remaining));
@@ -1580,7 +1586,7 @@ function renderStatus(){const bad=[],warn=[];
 for(const p of data.providers||[]){const nm=SNM(p);
 if(LOCAL(p)){if(METER(p)&&p.power_state!=='off'){const pw=p.power||{},at=T(pw.at);if(!NUM(pw.watts_in)||!at||isNaN(at)||Date.now()-at>5*60e3)warn.push(nm+' 功率讀不到')}continue}
 // 2.20.0：紅燈、黃燈也照同一個 r（審查 10/29：以前紅燈看 pred 的 runsOut，跟卡上那句可能不一樣）
-let b=null,w=null;for(const x of p.windows||[]){const q=pred(x),o=paceFor(p,x,q),r=paceRatio(p,x,q);
+let b=null,w=null;for(const x of p.windows||[]){if(x.used==null)continue;const q=pred(x),o=paceFor(p,x,q),r=paceRatio(p,x,q);
 if(x.used>=100&&isSub(x,p)){warn.push(nm+' '+x.label+'已用光'+(x.resets_at?'，'+HM(+T(x.resets_at))+' 恢復':'')+'（其他額度還能用）');continue}
 if(x.used>=100)b=b||nm+' '+x.label+'已用光'+(x.resets_at?'，'+HM(+T(x.resets_at))+' 恢復':'');else if(o?o.kind==='over'&&o.runsOut:q.runsOut===true&&!q.early)b=b||nm+' '+x.label+'會比重置早用完';
 else if(o&&o.kind==='over')w=w||nm+' '+x.label+'會跌破保底 '+Math.round(o.floor)+'%';else if(o&&o.kind==='below')w=w||nm+' '+x.label+'已低於保底 '+Math.round(o.floor)+'%';
@@ -1600,7 +1606,7 @@ const d=(cur-avg)/avg*100;if(Math.abs(d)<5)return '<td><span class="vs eq">≈ �
 const a=Math.round(8+Math.min(1,Math.abs(d)/100)*8);/* 2.17.0：底色最多 16%，再深字就不夠清楚（原本最多 38%，量到 3.1～3.7:1） */return '<td title="現在是平均的 '+(Math.round(cur/avg*100)/100)+' 倍"><span class="vs '+(d>0?'up':'dn')+'" style="--a:'+a+'%">'+(d>0?'↑ 快 ':'↓ 慢 ')+(Math.abs(d)>=995?Math.round(cur/avg)+' 倍':Math.round(Math.abs(d))+'%')+'</span></td>'}
 function renderTables(){const ps=data.providers||[],rows=[];
 for(const p of ps)for(const w of p.windows||[]){const nr=w.rate_6h&&w.rate_6h.span_hours>=1?w.rate_6h:w.rate_24h,cur=nr?nr.per_hour:null,av=AVG(w);
-rows.push('<tr><td>'+esc(p.name)+'・'+esc(w.label)+'</td><td'+(w.remaining<=10?' class="w"':'')+'>'+P(w.remaining)+'</td>'
+rows.push('<tr><td>'+esc(p.name)+'・'+esc(w.label)+'</td><td'+(w.remaining!=null&&w.remaining<=10?' class="w"':'')+'>'+P(w.remaining)+'</td>'
 +'<td title="'+RATE_T(nr)+'">'+RATE(nr)+'</td><td>'+(av==null?'—':PH(av)+'／小時')+'</td>'+VS(cur,av)
 +FULLTD(w).replace(/<\/td>$/,(w.resets_at?'<br><small style="color:var(--mut)">'+WHEN(T(w.resets_at))+' 重置</small>':'')+'</td>')+'</tr>')}
 $('speedBody').innerHTML=rows.join('')||'<tr><td colspan="6">還沒有額度資料</td></tr>';
@@ -1634,7 +1640,7 @@ series:[{label:opt.xl,value:(u,v)=>v==null?'—':opt.xv(v)}].concat(ss.map(s=>Ob
 opt.dots?{paths:()=>null,points:{show:true,size:11,width:1.5,stroke:getComputedStyle(document.documentElement).getPropertyValue('--card').trim()||'#fff',fill:s.color}}:{})))};
 return charts[id]=new uPlot(o,[t].concat(ss.map(s=>s.data)),box)}
 // 每日圖的 x 軸：只在有資料的那幾天寫日期，縮到兩三天時才不會出現一排重複的日期；太擠就隔幾天寫一個
-const DX=(u,sp)=>sp.map(s=>{const d=new Date(s*1000);return (d.getMonth()+1)+'/'+d.getDate()}),DV=v=>{const d=new Date(v*1000);return (d.getMonth()+1)+'/'+d.getDate()};
+const DX=(u,sp)=>sp.map(DV),DV=v=>{const d=new Date(v*1000+window.RT_TZMS);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()};
 const DS=t=>(u,ai,mn,mx)=>{const v=t.filter(x=>x>=mn-1&&x<=mx+1),k=Math.max(1,Math.ceil(v.length/Math.max(2,Math.floor(u.bbox.width/devicePixelRatio/52))));return v.filter((x,i)=>(v.length-1-i)%k===0)};
 
 // ---- 時間縮放----
@@ -1661,7 +1667,7 @@ for(const [t,n] of q){const h=Math.floor(t/3600);(b[h]=b[h]||[]).push(n)}
 for(const h in b)if(b[h].length>=2)hm.set(+h*3600,Math.round(b[h].reduce((a,v)=>a+v,0)/b[h].length*60/m))}
 for(const [s,n] of p.hourly||[]){const t=Date.parse(s)/1000;if(!isNaN(t)&&n!=null&&!isNaN(+n)){const h=Math.floor(t/3600)*3600;hm.set(h,+n);real.add(h)}}
 // 6 小時（當地 0／6／12／18 點起）：只用實測小時加總，6 小時要齊全才算
-const h6=new Map(),cnt={};for(const h of real){const k=Math.floor((h+8*3600)/21600)*21600-8*3600;cnt[k]=(cnt[k]||0)+1;h6.set(k,(h6.get(k)||0)+hm.get(h))}
+const h6=new Map(),cnt={};for(const h of real){const k=Math.floor((h+window.RT_TZMS/1e3)/21600)*21600-window.RT_TZMS/1e3;cnt[k]=(cnt[k]||0)+1;h6.set(k,(h6.get(k)||0)+hm.get(h))}
 for(const k of [...h6.keys()])if(cnt[k]<6)h6.delete(k);
 return {m,q,hm,real,h6,f5}}
 // 某一細度下這家的點：Map(x 秒→值)。q 的 x＝讀數時間；hr 的 x＝那一小時正中間；h6 的 x＝那 6 小時正中間
@@ -1779,7 +1785,7 @@ queueMicrotask(()=>paintRange(id))}
 // 主要的每週窗：有 weekly 就用它；沒有就挑 7 天窗裡讀數變動最多的那個（Antigravity 有兩個池）
 function mainWeekly(p){const ws=(p.windows||[]).filter(w=>(w.points||[]).length),mv=w=>w.points.reduce((a,x,i,ar)=>i?a+Math.abs(x[1]-ar[i-1][1]):0,0);
 return ws.find(w=>w.key==='weekly')||ws.filter(w=>w.minutes>=10080).sort((x,y)=>mv(y)-mv(x)||y.used-x.used)[0]||null}
-const DAYOF=ms=>new Date(ms+8*3600e3).toISOString().slice(0,10);
+const DAYOF=ms=>new Date(ms+window.RT_TZMS).toISOString().slice(0,10);
 function pctDaily(p,w,days){
 // 伺服器只回這一期的讀數；上一期最後看到的那筆從重置紀錄補回來，重置那天才算得出來
 const rs=(data.resets||[]).filter(r=>r.provider===p.id&&r.key===w.key),m=new Map(),add=(s,u)=>{const t=Date.parse(s);if(!isNaN(t)&&u!=null)m.set(t,u)};
