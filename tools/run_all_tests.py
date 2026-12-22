@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """一個指令跑完全部測試：tests/ 和 server/tests/，每檔各開一個程序（有些測試會改伺服器的全域設定，不能混），幾檔同時跑。
 
-用法：python3 tools/run_all_tests.py [-j 4] [檔名片段 ...]      給片段就只跑檔名含它的
-需要：pip install -r server/requirements.txt pytest pgserver（pgserver 會起拋棄式的 Postgres；或設 RT_TEST_PG_DSN 指到現成的），以及 ssh-keygen。
+用法：python3 tools/run_all_tests.py [-j 4] [--strict] [檔名片段 ...]      給片段就只跑檔名含它的
+需要：pip install -r server/requirements.txt pytest pgserver（pgserver 會起拋棄式的 Postgres；或設 RT_TEST_PG_DSN 指到現成的，每次都要用全新的空庫），以及 ssh-keygen。
 七支「新舊版對照」要從 git 歷史拿 v1.0.0 的程式；拿不到（例如淺層複製）就略過並印出來。
+環境少東西時有些測試會自己略過，摘要會印出來；--strict（CI 用）把「整檔沒跑到」也算失敗，免得什麼都沒測還亮綠燈。
 結束碼：全過 0，有失敗 1。
 """
 import argparse
@@ -22,6 +23,7 @@ from run_all import TWO_DIR  # noqa: E402  要新舊兩份程式的那幾支，�
 
 SCRIPT = re.compile(r"^(sys\.exit|raise SystemExit)\(", re.M)
 LIMIT_S = 300
+NO_PG = re.compile(r"^注意：.*(整個略過|PostgreSQL 測試略過|冒煙測試略過|合約測試略過)", re.M)  # 測試檔起不了 Postgres 時自己印的
 
 
 def old_server(tmp: str) -> str:
@@ -39,6 +41,12 @@ def command(path: Path, old: str) -> list:
     if SCRIPT.search(path.read_text(encoding="utf-8")):  # 自己印結果、用結束碼回報的腳本，不是 pytest
         return [sys.executable, str(path)]
     return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(path)]
+
+
+def not_run(out: str) -> bool:
+    """測試檔回報成功，但其實整檔（或整段資料庫測試）沒跑到。"""
+    last = (out.strip().splitlines() or [""])[-1]
+    return bool(NO_PG.search(out) or ("skipped" in last and "passed" not in last))
 
 
 def run(path: Path, old: str) -> tuple:
@@ -59,6 +67,7 @@ def run(path: Path, old: str) -> tuple:
 def main() -> int:
     ap = argparse.ArgumentParser(description="跑全部測試")
     ap.add_argument("-j", type=int, default=min(4, os.cpu_count() or 1), help="同時跑幾檔")
+    ap.add_argument("--strict", action="store_true", help="整檔沒跑到也算失敗（CI 用）")
     ap.add_argument("only", nargs="*", help="只跑檔名含這些片段的")
     a = ap.parse_args()
     files = [p for d in ("tests", "server/tests") for p in (ROOT / d).glob("test_*.py")]
@@ -78,15 +87,17 @@ def main() -> int:
                 continue
             print(f"{'通過' if rc == 0 else '失敗'}  {name}  ({sec:.1f}s)", flush=True)
             for ln in out.splitlines():
-                if ln.startswith("注意："):
+                if ln.startswith("注意：") or re.match(r"\d+ .*skipped", ln):
                     print("      " + ln)
+            if not rc and not_run(out):
+                skipped.append(name)
             if rc:
                 bad.append(name)
                 print(out[-6000:], flush=True)
     for n in skipped:
-        print(f"略過  {n}（拿不到 v1.0.0 的程式）")
-    print(f"\n{len(files)} 檔：通過 {len(files) - len(bad) - len(skipped)}、失敗 {len(bad)}、略過 {len(skipped)}")
-    return 1 if bad else 0
+        print(f"沒跑到  {n}（少了 v1.0.0 的程式、Postgres 或 ssh-keygen）")
+    print(f"\n{len(files)} 檔：通過 {len(files) - len(bad) - len(skipped)}、失敗 {len(bad)}、沒跑到 {len(skipped)}")
+    return 1 if bad or (a.strict and skipped) else 0
 
 
 if __name__ == "__main__":

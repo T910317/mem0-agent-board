@@ -128,15 +128,15 @@ def test_persona_get_prefers_complete_version(persona):
 
 # ── 機密判斷 ──
 
-@pytest.mark.parametrize("text,hit", [
-    ("密碼是 Ab3", False), ("密碼：hunter2024x", True), ("密碼=「春天的花開了」", True), ("密碼：`Tr0ub4dor&3`", True),
-    ("密碼放在保管箱", False), ("password: ${DB_PASSWORD}", False), ("password=os.environ['X']", False),
-    ("api_key = 'sk_live_9f8e7d6c5b4a39281706'", True), ("password: 48213377", True)])
-def test_secret_rules_examples(text, hit):
-    if hit:
+@pytest.mark.parametrize("text,secret", [  # secret 空的＝不該擋
+    ("密碼是 Ab3", ""), ("密碼：hunter2024x", "hunter2024x"), ("密碼=「春天的花開了」", "春天的花開了"), ("密碼：`Tr0ub4dor&3`", "Tr0ub4dor&3"),
+    ("密碼放在保管箱", ""), ("password: ${DB_PASSWORD}", ""), ("password=os.environ['X']", ""),
+    ("api_key = 'sk_live_9f8e7d6c5b4a39281706'", "sk_live_9f8e7d6c5b4a39281706"), ("password: 48213377", "48213377")])
+def test_secret_rules_examples(text, secret):
+    if secret:
         with pytest.raises(ValueError) as e:
             secret_rules.check(text, "body")
-        assert text.split("：")[-1].strip("「」`") not in str(e.value), "錯誤訊息不能帶出原文"
+        assert secret not in str(e.value), "錯誤訊息不能帶出原文"
     else:
         secret_rules.check(text, "body")
 
@@ -241,8 +241,7 @@ def test_public_key_to_fingerprint():
     want = base64.b64encode(hashlib.sha256(base64.b64decode(line.split()[1])).digest()).decode().rstrip("=")
     assert ssh_keys.fp_from_public_key(line)[0] == "SHA256:" + want
     empty = "ssh-ed25519 " + base64.b64encode((11).to_bytes(4, "big") + b"ssh-ed25519").decode()
-    ssh_keys.fp_from_public_key(empty)
-    for bad in (pub(inner="ssh-rsa"), "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh").decode(), "ssh-ed25519 !!!", "hello world", ""):
+    for bad in (empty, pub(inner="ssh-rsa"), "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh").decode(), "ssh-ed25519 !!!", "hello world", ""):
         with pytest.raises(ssh_keys.SshKeyError):
             ssh_keys.fp_from_public_key(bad)
     assert ssh_keys.short("SHA256:" + want) == "SHA256:" + want[:ssh_keys.FP_SHOW]
@@ -377,9 +376,6 @@ def test_versions_page_missing_is_404(monkeypatch):
     monkeypatch.setattr(server, "_ui_html", lambda which, name: None)
     c = TestClient(server.app)
     r = c.get("/board/versions", auth=("tester", "test-board-password-123"), follow_redirects=False)
-    if r.status_code in (302, 303, 401):  # 沒登入就先登入
-        c.post("/board/login", data={"username": "tester", "password": "test-board-password-123"}, headers={"origin": "http://testserver"})
-        r = c.get("/board/versions", follow_redirects=False)
     assert r.status_code == 404 and "尚無版本更新紀錄" in r.text
 
 

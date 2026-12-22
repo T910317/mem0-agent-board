@@ -226,7 +226,7 @@ def fp_from_public_key(line: str) -> tuple:
     except (binascii.Error, ValueError):
         raise SshKeyError("public_key 的第二段不是合法的 base64，請整行原樣複製 .pub 檔")
     algo = parts[0].encode()
-    if len(blob) < 4 + len(algo) or int.from_bytes(blob[:4], "big") != len(algo) or blob[4:4 + len(algo)] != algo:
+    if len(blob) <= 4 + len(algo) or int.from_bytes(blob[:4], "big") != len(algo) or blob[4:4 + len(algo)] != algo:
         raise SshKeyError("public_key 內容跟開頭的演算法對不起來，請整行原樣複製 .pub 檔")
     fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
     return fp, ALGO_SHORT.get(parts[0], parts[0])
