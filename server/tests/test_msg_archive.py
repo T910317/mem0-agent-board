@@ -319,9 +319,7 @@ check("一般搜尋找得到筆記", NOTE in [x["id"] for x in r])
 r = S.memory_search("VM819", archived=True)
 check("archived=true 找得到，編號是原編號", [x["id"] for x in r][:1] == [OLD] and OLD2 in [x["id"] for x in r])
 check("archived=true 標出封存日", bool(r) and r[0].get("archived") == S._now_tw()[:10])
-# 伺服器用當地時區算日期；直接切 UTC 字串的話，UTC 16:00 以後（台北已是隔天）這條每天會紅 8 小時
-check("archived=true 的日期是原寄出日",
-      bool(r) and r[0]["date"] == S._ts(ago(30)).astimezone(S.LOCAL_TZ).strftime("%Y-%m-%d"))
+check("archived=true 的日期是原寄出日", bool(r) and r[0]["date"] == (NOW - dt.timedelta(days=30)).astimezone(S.LOCAL_TZ).strftime("%Y-%m-%d"))  # 伺服器給的是當地日期；拿 UTC 日期比，台北 00:00–08:00 會差一天
 rf = S.memory_search("VM819", archived=True, full=True)
 check("archived=true 帶 full 給全文和原時間", bool(rf) and rf[0]["created"] == ago(30) and rf[0]["text"].startswith("[訊息]"))
 
