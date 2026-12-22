@@ -220,7 +220,7 @@ REPORT_ALIASES = {
     "證據": "evidence", "evidence": "evidence", "阻礙": "blockers", "blockers": "blockers",
     "下一步": "next", "next": "next",
 }
-REPORT_LINE = re.compile(r"^[ \t]*(誰|who|任務|task|現況|status|做了什麼|done|產物／證據|產物/證據|證據|evidence|阻礙|blockers|下一步|next)[ \t]*[:：][ \t]*(.*?)[ \t]*$", re.I | re.ASCII)
+REPORT_LINE = re.compile(r"^[ \t]*(誰|who|任務|task|現況|status|做了什麼|done|產物／證據|產物/證據|證據|evidence|阻礙|blockers|下一步|next)[ \t]*[:：](.*)$", re.I | re.ASCII)  # 尾巴的空白由 strip 去掉：寫成「(.*?)[ \t]*$」碰到一長串空白會慢到卡住整站
 
 
 def _parse_report(body: str, sender: str, session: str) -> dict | None:
@@ -1449,6 +1449,8 @@ def _close(actor: str, message_id: str, reason: str, undo: bool = False, *, repl
             raise ValueError("只有寄件人（同身分的任何一串）或使用者能結案；收件人處理完請用 message_ack")
         if _recalled(m):  # 結案或取消結案都會蓋掉撤回紀錄
             raise ValueError("這則已撤回；要恢復請用 message_recall(undo=true)（公告欄按「取消撤回」）")
+        if actor != "user" and md.get("closed_by") == "user":
+            raise ValueError("使用者已經把這則結案了，只有使用者能取消或改寫")
         if undo:
             md.update(closed_by="", closed_at="", closed_reason="")
         else:
@@ -1482,14 +1484,29 @@ def _recall(actor: str, message_id: str, reason: str, undo: bool = False) -> dic
         if undo:
             if not _recalled(m):
                 raise ValueError("這則沒有撤回")
+            if actor != "user" and md.get("closed_by") == "user":
+                raise ValueError("這則是使用者撤回的，只有使用者能取消")
             # 公告欄按「取消撤回」時沒有送出原因。
             why = _clean(reason, "reason", 200) if (reason or "").strip() else ""
+            # 看過撤回通知（被叫停手）的人從已讀名單拿掉：信恢復了，收件匣要再列一次叫他接著做
+            seen = {_canon(x) for x in (md.get("recall_seen") or "").split(",") if x}
+            md["read_by"] = ",".join(r for r in _readers(m) if not any(
+                _canon(r) == s or _sub(_canon(r))[0] == s or _sub(s)[0] == _canon(r) for s in seen))
             md.update(closed_by="", closed_at="", closed_reason="", closed_kind="",
                       recall_notify="", recall_seen="", recall_replies="")
+            try:  # 撤回前已經結案的，恢復成原本的結案
+                prev = json.loads(md.get("recall_prev") or "{}")
+            except ValueError:
+                prev = {}
+            md.update({k: str(prev[k]) for k in ("closed_by", "closed_at", "closed_reason") if prev.get(k)}, recall_prev="")
             _append_recall(m, md, actor, "取消撤回", why)
         else:
             if _recalled(m):
                 raise ValueError("這則已經撤回了")
+            if actor != "user" and md.get("closed_by") == "user":
+                raise ValueError("使用者已經把這則結案了，只有使用者能撤回")
+            md["recall_prev"] = json.dumps({k: md[k] for k in ("closed_by", "closed_at", "closed_reason")},
+                                           ensure_ascii=False) if md.get("closed_by") else ""
             replies = sum(1 for x in items if (x.get("metadata") or {}).get("type") == "message"
                           and (x.get("metadata") or {}).get("reply_to") == m.get("id") and not _recalled(x))
             md.update(closed_by=actor, closed_reason=_clean(reason, "reason", 200), closed_kind="recall",
@@ -1625,7 +1642,10 @@ def _can_read_msg(m: dict, who: str) -> bool:
         return False
     if _canon(_sub(md.get("from") or m.get("agent_id") or "")[0]) == me:
         return True
-    return _for_me(md.get("to") or "", me)
+    if _for_me(md.get("to") or "", me):
+        return True
+    level = _level(md)  # 已經升級到的那幾層要能讀、能替收件人回原信
+    return bool(level) and any(_for_me(x, me) for x in _chain(md)[:level])
 
 
 def _msg_hidden(m: dict) -> bool:
@@ -1700,9 +1720,14 @@ def _opinions(m: dict, items: list, active: set | None = None) -> dict | None:
     if md.get("ask_opinion") != "yes":
         return None
     want = _expected(md.get("to") or "", md.get("from") or "")
+    sender, fs = _canon(md.get("from")), md.get("from_session") or ""
+    if not want and fs and sender in _members(md.get("to") or ""):
+        want = {sender}  # 某一串問自己身分的其他串：任何一串（不含發問那串）回了就算
     got = set()
     for x in items:
         xm = x.get("metadata") or {}
+        if fs and _canon(xm.get("from")) == sender and (xm.get("from_session") or "") == fs:
+            continue  # 發問那一串自己的追問不算回覆
         if xm.get("type") == "message" and xm.get("reply_to") == m.get("id") and not _recalled(x):  # 撤回的回覆不算回了
             got.add(_canon(xm.get("from")))
             if xm.get("from_session"):  # 某一串回覆，也算「claude-laptop:那一串」回覆了
@@ -1798,7 +1823,7 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
     try:
         b = _body(body, "body") if (body or "").strip() else ""
     except ValueError as exc:
-        if len((body or "").strip()) > 1000 and _parse_report(body, frm, fs) is not None:
+        if len((body or "").strip()) > 1000 and _parse_report(body.strip()[:1000], frm, fs) is not None:
             raise ValueError(str(exc) + "；請把全文放 ref") from None
         raise
     text = f"[訊息] {frm}{':' + fs if fs else ''}→{t}｜{subj}" + (f"｜{b}" if b else "")
@@ -1822,8 +1847,9 @@ def _prepare_message(frm: str, to: str, subject: str, body: str, needs_action: b
             parent = _find_message(reply_to)
         except ValueError:  # 回覆已封存的舊留言：原編號在封存區找得到就照樣接上
             rid = (reply_to or "").strip().lower()
-            if not (re.fullmatch(r"[0-9a-f-]{36}", rid) and _archived_copy(rid)):
-                raise
+            old = _archived_copy(rid) if re.fullmatch(r"[0-9a-f-]{36}", rid) else None
+            if not old or (_msg_acl_on() and not _can_read_msg(_unarchived(old), frm)):
+                raise  # 讀不到的跟不存在回一樣的錯
             parent = {"id": rid}
         md["reply_to"] = parent["id"]
     if ask_opinion:
@@ -1866,6 +1892,8 @@ def _auto_to(me: str, session: str, project: str, subject: str) -> tuple:
     """to="auto"：用 project＋subject 找最像的收件人；自己和寄不了的地址先排除，挑不到就退回預設收件人。回 (收件人, 說明)。"""
     fs = _label(session)
     mine = {_canon(me)} | ({f"{_canon(me)}:{fs}"} if fs else set())
+    if not fs:  # 整組只有自己的群組，寄過去等於寄給自己
+        mine |= {g for g in _groups() if _members(g) <= _names(me)}
     q = " ".join(x for x in ((project or "").strip(), (subject or "").strip()) if x)
     found = [m for m in _lookup_matches(q, exclude=mine)
              if not (_group(me) == "claude" and not fs and ":" in m["to"])]  # 同身分串間信要帶 session，沒帶就不挑 Claude 的串
@@ -1974,7 +2002,9 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
     auto = None
     if (to or "").strip().lower() == "auto":
         to, auto = _auto_to(me, session, project, subject)
-    old = [x.strip() for x in (closes or "").split(",") if x.strip()][:10]
+    old = [x.strip() for x in (closes or "").split(",") if x.strip()]
+    if len(old) > 10:
+        raise ValueError("closes 一次最多 10 則")
     if (reply_to or "").strip():
         _guard_msg(reply_to.strip())
     for mid in old:  # 先檢查再寄，避免寄出去了才發現不能結
@@ -1984,6 +2014,8 @@ def message_send(to: str, subject: str, body: str = "", needs_action: bool = Fal
             raise ValueError(f"closes 只能結你自己寄的留言，{mid} 不是")
         if _recalled(om):
             raise ValueError(f"{mid} 已撤回，不用再結案；請把它從 closes 拿掉")
+        if (_closed(om) or {}).get("by") == "user":
+            raise ValueError(f"{mid} 使用者已經結案，不用再結；請把它從 closes 拿掉")
     _nudge_gate_send(_proj(project) if (project or "").strip() else "", subject)
     try:
         no_due = float(due_hours or 0) == -1  # 只認 -1；其他負數照舊擋下（打錯字不要默默變成沒期限）
@@ -2157,8 +2189,17 @@ def _check_chain(raw: str, frm: str, known: set, from_session: str = "") -> list
     return chain
 
 
-def _repliers(m: dict, items: list) -> set:
-    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。"""
+def _level(md: dict) -> int:
+    """升級到第幾層；欄位壞掉的當成沒升級過，一封壞信不能讓整批讀不出來。"""
+    try:
+        return max(0, int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _repliers(m: dict, items: list, after=None) -> set:
+    """回過這封的人（身分、身分:串名 兩種寫法都記）。不算：原寄件人自己的追問、伺服器代寄的升級信、撤回的回覆。
+    給 after 就只算那個時間之後的回覆。"""
     md = m.get("metadata") or {}
     sender = _canon(_sub(md.get("from") or "")[0])
     mine = lambda xm: _canon(_sub(xm.get("from") or "")[0]) == sender and (xm.get("from_session") or "") == (md.get("from_session") or "")
@@ -2171,7 +2212,7 @@ def _repliers(m: dict, items: list) -> set:
         if xm.get("type") != "message" or xm.get("reply_to") not in heads or _recalled(x) or xm.get("escalation_of"):
             continue
         base = _canon(_sub(xm.get("from") or "")[0])
-        if mine(xm):
+        if mine(xm) or (after and (_created(x) or after) < after):
             continue  # 同一串自己追問不算對方回了
         got.add(base)
         if xm.get("from_session"):
@@ -2211,12 +2252,19 @@ def _answered_by(addr: str, got: set, sender: str = "") -> bool:
 def _chain_resolved(m: dict, items: list) -> bool:
     """已經升級過的層（例如代理、主控）代替原收件人回了原信，就算解決。"""
     md = m.get("metadata") or {}
-    level = int(md.get("escalate_level") or 0)
+    level = _level(md)
     if not level:
         return False
-    got = _repliers(m, items)
     sender = _canon(_sub(md.get("from") or "")[0])
-    return any(_answered_by(x, got, sender) for x in _chain(md)[:level])
+    for x in _chain(md)[:level]:
+        # 只算升級信寄到他手上之後的回覆：他本來就是收件人、早就回過的，不能算替沒回的人解決
+        sent = [c for c in (_created(e) for e in items if (e.get("metadata") or {}).get("escalation_of") == m.get("id")
+                            and _canon((e.get("metadata") or {}).get("to")) == _canon(x)) if c]
+        if not sent and _answered_by(x, {y for n in _members(md.get("to") or "") for y in (n, _sub(n)[0])}):
+            continue  # 找不到升級信（沒寄成或已封存），他又是原收件人：分不出來，不算
+        if _answered_by(x, _repliers(m, items, min(sent) if sent else None), sender):
+            return True
+    return False
 
 
 def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict | None:
@@ -2224,9 +2272,8 @@ def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict 
     due = md.get("due_at")
     if not due or md.get("type") != "message" or _closed(m):
         return None
-    try:
-        d = dt.datetime.fromisoformat(due)
-    except ValueError:
+    d = _ts(due)
+    if d is None:
         return None
     now = now or dt.datetime.now(dt.timezone.utc)
     if now < d:
@@ -2237,7 +2284,7 @@ def _overdue(m: dict, items: list, now=None, active: set | None = None) -> dict 
     out = {"due_at": due, "late_hours": round((now - d).total_seconds() / 3600, 1), "owed": owed}
     if md.get("escalated_at"):
         out["escalated"] = {"at": md.get("escalated_at"), "id": md.get("escalated_id") or "",
-                            "to": md.get("escalated_to") or "", "level": int(md.get("escalate_level") or 1)}
+                            "to": md.get("escalated_to") or "", "level": _level(md) or 1}
     return out
 
 
@@ -2254,7 +2301,7 @@ def message_overdue(session: str = "", everyone: bool = False) -> list:
     out = []
     for m in items:
         md = m.get("metadata") or {}
-        if not md.get("due_at") or md.get("type") != "message" or _is_test(m):
+        if not md.get("due_at") or md.get("type") != "message" or _is_test(m) or _msg_hidden(m):
             continue
         if not everyone:
             if _canon(_sub(md.get("from") or "")[0]) != me:
@@ -2291,7 +2338,7 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
     balls, by_holder = [], {}
     for m in items:
         md = m.get("metadata") or {}
-        if md.get("type") != "message" or _is_test(m) or _closed(m):
+        if md.get("type") != "message" or _is_test(m) or _closed(m) or _msg_hidden(m):
             continue
         if md.get("needs_action") != "yes" and md.get("ask_opinion") != "yes":
             continue
@@ -2306,20 +2353,20 @@ def ball_list(holder: str = "", project: str = "", overdue_only: bool = False, d
         if not owed or _chain_resolved(m, items):
             continue
         if want_h:
-            owed = [x for x in owed if _canon(x) == want_h or _canon(x).startswith(want_h)]
+            owed = [x for x in owed if _canon(x).startswith(want_h) or (x != "all" and _sub(want_h)[0] in _members(x))]
             if not owed:
                 continue
         od = _overdue(m, items, now, active) if md.get("due_at") else None
         if overdue_only and not od:
             continue
-        readers = {_canon(x) for x in _readers(m)}
+        readers = _readers(m)
         row = {"id": m.get("id"), "holder": owed,
                "from": str(md.get("from") or "") + (f":{md['from_session']}" if md.get("from_session") else ""),
                "subject": md.get("subject"), "project": md.get("project"),
                "kind": "徵求意見" if md.get("ask_opinion") == "yes" else "要動手",
                "age_hours": round((now - c).total_seconds() / 3600, 1),
                "due": _due_label(md["due_at"]) if md.get("due_at") else "none",
-               "read": sorted(x for x in owed if _canon(x) in readers)}
+               "read": sorted(x for x in owed if _handled(x, readers))}
         if md.get("due_default") == "yes":
             row["due_default"] = True
         if od:
@@ -2355,7 +2402,9 @@ def _project_chain(project: str) -> list:
 def _chain(md: dict) -> list:
     if md.get("escalate_to"):
         return _tos(md["escalate_to"])
-    return _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+    chain = _project_chain(md.get("project") or "") or ([x for x in _tos(ESCALATE_TO) if x][:ESCALATE_CHAIN_MAX] if ESCALATE_TO else [])
+    sender, fs = _canon(_sub(md.get("from") or "")[0]), md.get("from_session") or ""
+    return [x for x in chain if _canon(x) not in (sender, f"{sender}:{fs}")]  # 預設鏈剛好有寄件人自己：跳過，直接找下一位
 
 
 def _escalate_overdue(now=None) -> list:
@@ -2378,14 +2427,14 @@ def _escalate_overdue(now=None) -> list:
         chain = _chain(md)
         if md.get("due_default") == "yes" and not md.get("escalate_to"):
             chain = chain[:1]  # 球帳本自動給的期限：只往上通知第一層一次，不一路升到使用者（避免上線後升級信灌爆）
-        level = int(md.get("escalate_level") or (1 if md.get("escalated_at") else 0))
+        level = _level(md)
         if level >= len(chain):
             continue
         try:
-            step = dt.timedelta(hours=float(md.get("due_hours") or 0))
-        except ValueError:
+            step = dt.timedelta(hours=min(max(float(md.get("due_hours") or 0), 0), DUE_MAX_HOURS))
+        except (TypeError, ValueError):
             step = dt.timedelta(0)
-        if now < dt.datetime.fromisoformat(od["due_at"]) + step * level:
+        if now < _ts(od["due_at"]) + step * level:
             continue
         target = chain[level]
         ronly = _receipt_only(md)
@@ -2410,7 +2459,7 @@ def _escalate_overdue(now=None) -> list:
             except ValueError:
                 continue
             cmd = cur.get("metadata") or {}
-            if _closed(cur) or int(cmd.get("escalate_level") or (1 if cmd.get("escalated_at") else 0)) != level:
+            if _closed(cur) or _level(cmd) != level:
                 continue
         sent_id, err = "", ""
         try:
@@ -4865,7 +4914,8 @@ def message_readers(ids: str = "", mine: bool = False, session: str = "") -> lis
         md = m.get("metadata") or {}
         readers = [_canon(r) for r in _readers(m)]
         mine_view = _canon(_sub(md.get("from") or "")[0]) == _canon(current_agent.get())
-        rrows = _receipt_rows(m, items, times=mine_view)
+        # 封存的信，回覆多半也跟著封存了，要一起看
+        rrows = _receipt_rows(m, items + [_unarchived(a) for a in _list_uid(MSG_ARCHIVE_UID)] if archived else items, times=mine_view)
         recips, matched = [], set()
         for to, rr in zip(_tos(md.get("to")), rrows):
             # 要求查收的信才給查收格子；一般信只多 acked（誰幾點簽收），免得看起來像有要求查收

@@ -155,7 +155,7 @@ def rpc_all(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) ->
         "Accept": "application/json, text/event-stream", "X-RT-Digest": "0"})
     with urllib.request.build_opener(R._NoRedirect()).open(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8", errors="replace")
-    lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]
+    lines = R.sse_lines(raw)
     out = []
     for ln in lines:
         try:

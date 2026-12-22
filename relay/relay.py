@@ -67,6 +67,7 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -200,9 +201,14 @@ def rpc(url: str, tok: str, name: str, args: dict, timeout: float = 20.0) -> lis
     return parse_result(raw)
 
 
+def sse_lines(raw: str) -> list:
+    """無狀態模式可能回純 JSON，也可能回 SSE（data: {...}）。只認 SSE 規定的三種換行：splitlines() 還會在
+    U+2028、U+0085 這類字元斷行，信裡只要有一個，整個收件匣就讀不出來。"""
+    return [ln[5:].strip() for ln in re.split(r"\r\n|\r|\n", raw) if ln.startswith("data:")] or [raw]
+
+
 def parse_result(raw: str) -> list:
-    # 無狀態模式可能回純 JSON，也可能回 SSE（data: {...}）
-    lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")] or [raw]
+    lines = sse_lines(raw)
     out = []
     ok_seen = False
     for ln in lines:
@@ -239,6 +245,8 @@ def call_inbox(url: str, tok: str, session: str, projects: str) -> list:
 def load_routes(path: Path) -> dict:
     """路由表裡真正的串：鍵是對話串編號，值有 label；底線開頭的鍵（說明、測試）跳過。"""
     data = json.loads(path.read_text(encoding="utf-8-sig"))  # Windows 記事本存的檔開頭有 BOM
+    if not isinstance(data, dict):
+        raise ValueError("路由表最外層要是物件")
     out = {}
     for k, v in data.items():
         if k.startswith("_") or not isinstance(v, dict) or not v.get("label"):
@@ -281,9 +289,14 @@ def targets(cfg: Config, skip_routes: bool = False) -> list[dict]:
     out = []
     if cfg.token and not skip_routes:
         routes = load_routes(cfg.routes)  # 每輪重讀，路由表改了下一輪就生效
+        rows = {}
         for sid, ent in routes.items():
             if not eligible(ent):
                 continue  # 0.3.0：unnamed 沒專案、已封存的串不算收信資格
+            first = rows.setdefault(ent["label"], (sid, dict(ent, projects=[])))[1]
+            # 同一個串名登記了兩列：併成一個收件匣、專案合起來看，不然兩列會互刪對方排的信
+            first["projects"] += [p for p in ent["projects"] if p not in first["projects"]]
+        for sid, ent in rows.values():
             out.append({"label": ent["label"], "session": sid, "token": cfg.token,
                         "inbox_session": ent["label"], "projects": projects_of(routes, ent), "is_codex": False})
     for name, tok in sorted(cfg.extra.items()):
@@ -355,9 +368,23 @@ def addressed_thread(t: dict, m: dict) -> tuple[str, str]:
     return subs[0], ""
 
 
+def base_key(label: str, mid: str, recall: bool) -> str:
+    """叫醒紀錄用的鍵。撤回通知另外算一件：原信叫過了，撤回時還是要再叫一次請他停手。"""
+    return f"{label}:{mid}" + ("!recall" if recall else "")
+
+
+def key_of(label: str, m: dict) -> str:
+    closed = m.get("closed")
+    return base_key(label, m["id"], isinstance(closed, dict) and closed.get("kind") == "recall")
+
+
+def item_key(it: dict) -> str:
+    return base_key(it["label"], it["id"], bool(it.get("recall")))
+
+
 def make_item(t: dict, m: dict, reason: str, now: float, ping: int = 1, pings_max: int = 1) -> dict:
     closed = m.get("closed") or {}
-    base = f'{t["label"]}:{m["id"]}'
+    base = key_of(t["label"], m)
     session, bounce = addressed_thread(t, m)
     return {"key": base if ping <= 1 else f"{base}#{ping}", "label": t["label"], "session": session, "id": m["id"],
             "bounce": bounce,
@@ -409,18 +436,28 @@ class Relay:
             return default
 
     def load(self) -> None:
-        seen = self._read("seen.json", {})
-        self.seen = {k: float(v) for k, v in seen.items()} if isinstance(seen, dict) else {}
+        def num(v) -> bool:
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+        def nums(name: str) -> dict:  # 壞掉的那幾筆丟掉就好，不讓整個轉送站起不來
+            d = self._read(name, {})
+            return {k: v for k, v in d.items() if num(v)} if isinstance(d, dict) else {}
+
+        self.seen = {k: float(v) for k, v in nums("seen.json").items()}
         q = self._read("queue.json", [])
-        self.queue = [it for it in q if isinstance(it, dict) and it.get("key")] if isinstance(q, list) else []
+        self.queue = [dict(it, attempts=int(it["attempts"]) if num(it.get("attempts")) else 0,
+                           lease_until=float(it["lease_until"]) if num(it.get("lease_until")) else 0.0,
+                           queued_at=float(it["queued_at"]) if num(it.get("queued_at")) else 0.0)
+                      for it in q if isinstance(it, dict) and all(isinstance(it.get(k), str) and it[k] for k in ("key", "label", "id"))
+                      ] if isinstance(q, list) else []
         w = self._read("wakes.json", {})
-        self.wakes = {k: [float(x) for x in v] for k, v in w.items()} if isinstance(w, dict) else {}
-        pd = self._read("pending.json", {})
-        self.pending = {k: float(v) for k, v in pd.items()} if isinstance(pd, dict) else {}
-        pg = self._read("pings.json", {})
-        self.pings = {k: int(v) for k, v in pg.items()} if isinstance(pg, dict) else {}
+        self.wakes = ({k: [float(x) for x in v if num(x)] for k, v in w.items() if isinstance(v, list)}
+                      if isinstance(w, dict) else {})
+        self.pending = {k: float(v) for k, v in nums("pending.json").items()}
+        self.pings = {k: int(v) for k, v in nums("pings.json").items()}
         sd = self._read("stalled.json", {})
-        self.stalled = ({k: v for k, v in sd.items() if isinstance(v, dict) and v.get("label") and v.get("id")}
+        self.stalled = ({k: {**v, **{f: v[f] if num(v.get(f)) else 0.0 for f in ("stalled_at", "last_queued") if f in v}}
+                         for k, v in sd.items() if isinstance(v, dict) and v.get("label") and v.get("id")}
                         if isinstance(sd, dict) else {})
         wd = self._read("watchdog.json", {})
         wd = wd if isinstance(wd, dict) else {}
@@ -504,28 +541,31 @@ class Relay:
         pings_max = 1 if t["is_codex"] else self.cfg.max_pings  # Codex 的信只起一次線（再叫就是再花一次錢）；Claude 串最多叫 MAX_PINGS 次
         with self.lock:
             # 收件人自己已經讀掉或信被結案（不在收件匣了）：還沒交出去的不用叫醒
-            current = {m["id"] for m in msgs}
+            head = label + ":"
+            current = {key_of(label, m) for m in msgs}
             # 交過但沒收到送達回報、租約也過了的，也拿掉：不然信明明處理掉了，還會每個租約週期再叫一次
-            gone = [it for it in self.queue if it["label"] == label and it["id"] not in current
+            gone = [it for it in self.queue if it["label"] == label and item_key(it) not in current
                     and (not it["attempts"] or it.get("lease_until", 0) <= now)]
             for it in gone:
                 self.queue.remove(it)
             # 寬限期裡等著的，收件串自己處理掉了（不在收件匣了）：不排、忘掉
-            handled = [k for k in self.pending if k.startswith(label + ":") and k[len(label) + 1:] not in current]
+            handled = [k for k in self.pending if k.startswith(head) and k not in current]
             for k in handled:
                 del self.pending[k]
             # 叫過的信處理掉了：叫醒次數忘掉；歸在「暫時還沒解決」的也拿掉（有人接了）
-            for k in [k for k in self.pings if k.startswith(label + ":") and k[len(label) + 1:] not in current]:
-                del self.pings[k]
-            resolved = [k for k in self.stalled if k.startswith(label + ":") and k[len(label) + 1:] not in current]
+            # 「叫過了」也忘掉：同一封信之後又出現（取消撤回、逾期重列），是真的又有事，要再叫
+            for d in (self.pings, self.seen):
+                for k in [k for k in d if k.startswith(head) and k not in current]:
+                    del d[k]
+            resolved = [k for k in self.stalled if k.startswith(head) and k not in current]
             for k in resolved:
                 del self.stalled[k]
-            outstanding = {it["id"] for it in self.queue if it["label"] == label}  # 上一次叫醒還在交（最後一哩沒回報送達）
+            outstanding = {item_key(it) for it in self.queue if it["label"] == label}  # 上一次叫醒還在交（最後一哩沒回報送達）
             budget = self.cfg.max_per_hour - sum(1 for x in self.wakes.get(label, []) if now - x < 3600)
             n, again, held, entered, gave_up = 0, 0, 0, [], []
             bounced = []
             for m in msgs:
-                key = f'{label}:{m["id"]}'
+                key = key_of(label, m)
                 reason = reason_of(m)
                 if not reason or (t["is_codex"] and not reason_of(m, receipt=False)):
                     # 不記 seen：之後變成要動手（例如被撤回）還排得到。
@@ -540,7 +580,7 @@ class Relay:
                     continue  # 已經放棄的信：seen 過期被清掉也不要當新信重叫
                 if key in self.seen:
                     # 叫過了、信還在收件匣（收件人沒處理）：從回報送達起隔 REPING_SECONDS 再叫，最多 pings_max 次；叫滿就歸到「暫時還沒解決」
-                    if key in self.stalled or m["id"] in outstanding or now - self.seen[key] < self.cfg.reping:
+                    if key in self.stalled or key in outstanding or now - self.seen[key] < self.cfg.reping:
                         continue
                     done = self.pings.get(key, 1)
                     if done >= pings_max:
@@ -604,7 +644,7 @@ class Relay:
         self.wakes = {k: v for k, v in self.wakes.items() if v}
         self.pending = {k: v for k, v in self.pending.items() if now - v < SEEN_KEEP}
         self.pings = {k: v for k, v in self.pings.items() if k in self.seen}
-        self.stalled = {k: v for k, v in self.stalled.items() if now - float(v.get("stalled_at") or now) < SEEN_KEEP}
+        # stalled 不看年紀：信還在收件匣就留著（處理掉、收件串不見了才拿掉），不然滿 30 天又會當成新信重叫一輪
 
     # 交給最後一哩
     @staticmethod
@@ -641,7 +681,7 @@ class Relay:
                 # 0.3.0：交滿 MAX_ATTEMPTS 次還沒回報送達，不再交，歸到「暫時還沒解決」
                 items.remove(it)
                 self.queue.remove(it)
-                base = f'{it["label"]}:{it["id"]}'
+                base = item_key(it)
                 self.stalled[base] = {"label": it["label"], "id": it["id"], "subject": it.get("subject", ""),
                                       "from": it.get("from", ""), "pings": it.get("ping", 1),
                                       "attempts": it.get("attempts", 0), "last_queued": it.get("queued_at", now),
@@ -730,7 +770,7 @@ class Relay:
             self.queue = [it for it in self.queue if it["key"] not in keys]
             removed = before - len(self.queue)
             for it in done:
-                base = f'{it["label"]}:{it["id"]}'
+                base = item_key(it)
                 if base in self.seen:
                     self.seen[base] = now
             if removed:
@@ -957,6 +997,7 @@ class Relay:
 
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30  # 連上來卻不說話的連線，30 秒就斷（只管收送，不影響 /wait 的長輪詢）
     server_version = "roundtable-relay/" + VERSION
 
     def log_message(self, fmt, *args):  # 不印一般存取紀錄，只印錯誤
