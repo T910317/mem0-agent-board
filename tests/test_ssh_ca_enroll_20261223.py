@@ -282,6 +282,48 @@ def test_unbalanced_markers_refused(box, tmp_path, drop, cmd):
     assert cfg(box) == damaged                                          # 一個字都沒動（以前會把後面整份設定刪掉）
 
 
+@pytest.mark.parametrize("cmd", ["install", "rollback"])
+def test_markers_in_wrong_order_refused(box, tmp_path, cmd):
+    ca = _keygen(tmp_path / "ca")
+    run(box, "install", "--name", "w680", "--ca", str(ca))
+    lines = cfg(box).splitlines()
+    end = lines.pop(lines.index("# <<< roundtable-ssh-ca 全域 <<<"))
+    damaged = "\n".join([end] + lines + ["Port 2200", "AllowUsers admin"]) + "\n"   # 尾標記跑到頭標記前面
+    (box / "etc/ssh/sshd_config").write_text(damaged, encoding="utf-8")
+    r = run(box, *(["install", "--name", "w680", "--ca", str(ca)] if cmd == "install" else ["rollback"]))
+    assert r.returncode != 0 and cfg(box) == damaged
+
+
+def test_crlf_after_install_still_one_block(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    run(box, "install", "--name", "w680", "--ca", str(ca))
+    once = cfg(box)
+    (box / "etc/ssh/sshd_config").write_bytes(once.encode().replace(b"\n", b"\r\n"))    # 之後被人存成 Windows 換行
+    assert run(box, "install", "--name", "w680", "--ca", str(ca)).returncode == 0
+    assert cfg(box) == once and cfg(box).count("Match User claude-ro,claude-rw") == 1
+    assert run(box, "rollback").returncode == 0 and "roundtable-ssh-ca" not in cfg(box)
+
+
+@pytest.mark.parametrize("line", ["Match Address 192.0.2.0/24", "  match user bob", "Match=User bob", '"Match" User bob'])
+def test_included_file_with_match_refused(box, tmp_path, line):
+    d = box / "etc/ssh/sshd_config.d"
+    d.mkdir()
+    (d / "x.conf").write_text(f"{line}\n    AuthorizedKeysFile .ssh/authorized_keys\n")
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
+    assert r.returncode != 0 and "x.conf" in r.stderr and cfg(box) == ORIG
+    assert not (box / "etc/ssh/roundtable_ca.pub").exists()             # 什麼都還沒改
+    (d / "x.conf").write_text("PasswordAuthentication no\n# Match 只出現在註解裡不算\n")
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca2"))).returncode == 0
+
+
+@pytest.mark.parametrize("line", ["Match=User bob", '"Match" User bob', "\tMATCH user bob"])
+def test_block_goes_before_odd_match_spellings(box, tmp_path, line):
+    (box / "etc/ssh/sshd_config").write_text(f"PasswordAuthentication yes\n{line}\n    X11Forwarding yes\n")
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    lines = cfg(box).splitlines()
+    assert lines.index("Match User claude-ro,claude-rw") < lines.index(line)
+
+
 def test_deny_files_without_trailing_newline(box, tmp_path):
     (box / "etc/cron.deny").write_text("mallory")
     run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
@@ -325,5 +367,5 @@ def test_option_without_value_says_so(box, args):
 def test_cleanup_kills_orphans_without_session(box, tmp_path):
     run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
     clean = (box / "usr/local/sbin/roundtable-ssh-cleanup").read_text()
-    assert "/^sshd/" in clean and '"$live" -eq 0' in clean              # 沒有連線還有程序在跑＝清掉（擋一直換新程序躲年齡的）
+    assert '"root:sshd"' in clean and '"$live" -eq 0' in clean          # 沒有連線還有程序在跑＝清掉；連線只認上一層是 root 的 sshd
     assert subprocess.run(["sh", "-n", str(box / "usr/local/sbin/roundtable-ssh-cleanup")]).returncode == 0

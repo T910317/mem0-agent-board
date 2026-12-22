@@ -101,15 +101,31 @@ end_newline() { [[ ! -s $1 ]] || [[ -z $(tail -c1 "$1") ]] || echo >> "$1"; }
 
 # 我們管的兩段標記要嘛都沒有、要嘛頭尾各一個。少了一邊就停手：照樣往下做會把後面整份設定當成「我們那一段」刪掉。
 markers_ok() {
-  local b e pair
+  local b e pair bad="sshd 設定裡 roundtable-ssh-ca 的標記行不成對或順序不對（有人手動改過）。請先把那幾行標記和中間的內容手動整理好再跑，這支不敢猜"
   for pair in "$TOP_BEGIN|$TOP_END" "$MATCH_BEGIN|$MATCH_END"; do
-    b=$(grep -cxF -- "${pair%%|*}" "$SSHD_CONFIG" || true); e=$(grep -cxF -- "${pair##*|}" "$SSHD_CONFIG" || true)
-    [[ $b == "$e" && $b -le 1 ]] || die "sshd 設定裡 roundtable-ssh-ca 的標記行不成對（有人手動刪改過）。請先把那幾行標記和中間的內容手動整理好再跑，這支不敢猜"
+    b=$(tr -d '\r' < "$SSHD_CONFIG" | grep -nxF -- "${pair%%|*}" | cut -d: -f1 || true)
+    e=$(tr -d '\r' < "$SSHD_CONFIG" | grep -nxF -- "${pair##*|}" | cut -d: -f1 || true)
+    [[ -z $b && -z $e ]] && continue
+    [[ $b =~ ^[0-9]+$ && $e =~ ^[0-9]+$ && $b -lt $e ]] || die "$bad"   # 各要剛好一行，而且頭在尾前面
   done
 }
 
+# 主設定檔 Include 進來的檔案裡如果有 Match 區塊，它們會比我們的訪客區塊先被讀到（先讀到的算數），
+# 可能對某些來源位址放寬訪客帳號。sshd -T 一次只能問一個位址，問不完，所以看到就停手，請人先看過。
+included_match() {
+  local pat f
+  while read -r pat; do
+    [[ $pat == /* ]] || pat=/etc/ssh/$pat
+    for f in $ROOT$pat; do   # 這裡要展開萬用字元
+      [[ -f $f ]] || continue
+      if tr -d '\r' < "$f" | grep -qiE '^[[:space:]]*"?match"?[[:space:]=]'; then echo "$f"; return 0; fi
+    done
+  done < <(tr -d '\r' < "$SSHD_CONFIG" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++)print $i}')
+  return 1
+}
+
 # 把檔案裡我們管的那一段（含頭尾標記）拿掉，印出剩下的。
-strip_block() { awk -v b="$2" -v e="$3" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$1"; }
+strip_block() { awk -v b="$2" -v e="$3" '{ t = $0; sub(/\r$/, "", t) } t==b{skip=1;next} t==e{skip=0;next} !skip' "$1"; }
 
 # 寫回原檔（保留 inode、權限；有些系統的 sshd_config 是連結，不能用 mv 換掉）。
 write_in_place() { local dst=$1 tmp=$2; cat "$tmp" > "$dst"; rm -f "$tmp"; }
@@ -229,6 +245,10 @@ cmd_install() {
   fi
 
   markers_ok
+  local inc
+  if inc=$(included_match); then
+    die "這台的 sshd 另外有一份帶 Match 區塊的設定片段（$inc）。它會比訪客帳號的限制先被讀到，這支沒辦法保證限制不被它放寬。請先把那個 Match 搬進主設定檔（放在後面）或確認後移除，再跑一次。什麼都還沒改"
+  fi
   local bk; bk=$(backup)
   say "✓ 備份在 $bk"
 
@@ -285,7 +305,7 @@ cmd_install() {
     echo "AuthorizedPrincipalsFile $PRINC_DIR_REAL/%u"
     echo "$TOP_END"
     awk -v blk="$block" '
-      !done && tolower($0) ~ /^[ \t]*match[ \t]/ { while ((getline l < blk) > 0) print l; done = 1 }
+      !done && tolower($0) ~ /^[ \t]*"?match"?[ \t=]/ { while ((getline l < blk) > 0) print l; done = 1 }
       { print }
       END { if (!done) while ((getline l < blk) > 0) print l }' "$rest"
   } > "$tmp"
@@ -302,6 +322,7 @@ cmd_install() {
     for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
       eff=$(sshd -T -f "$SSHD_CONFIG" -C "user=$u,host=x,addr=127.0.0.1" 2>/dev/null | tr '[:upper:]' '[:lower:]')
       for want in "authorizedkeysfile none" "passwordauthentication no" "allowtcpforwarding no" "allowagentforwarding no" \
+                  "allowstreamlocalforwarding no" "x11forwarding no" "permittunnel no" \
                   "trustedusercakeys $CA_FILE_REAL" "authorizedprincipalsfile $PRINC_DIR_REAL/%u"; do
         if ! grep -qxF "$want" <<< "$eff"; then
           cat "$bk/sshd_config" > "$SSHD_CONFIG"
@@ -348,10 +369,14 @@ MAX=\$(( ${maxsess} * 60 ))
 for u in ${USER_OF[ro]} ${USER_OF[rw]}; do
   uid=\$(id -u "\$u" 2>/dev/null) || continue
   loginctl disable-linger "\$u" 2>/dev/null
-  procs=\$(ps -o etimes=,comm= -u "\$u" 2>/dev/null) || continue
+  procs=\$(ps -o etimes= -u "\$u" 2>/dev/null) || continue
   [ -n "\$procs" ] || continue
   old=\$(printf '%s\\n' "\$procs" | awk -v m="\$MAX" '\$1 > m {n++} END {print n + 0}')
-  live=\$(printf '%s\\n' "\$procs" | awk '\$2 ~ /^sshd/ {n++} END {print n + 0}')
+  # 「還有連線」只認：訪客名下、名字剛好是 sshd、而且上一層是 root 的 sshd（訪客自己把程式改名叫 sshd 騙不過）
+  live=0
+  for pp in \$(ps -o ppid=,comm= -u "\$u" 2>/dev/null | awk '\$2 == "sshd" {print \$1}'); do
+    [ "\$(ps -o user=,comm= -p "\$pp" 2>/dev/null | awk '{print \$1 ":" \$2}')" = "root:sshd" ] && live=\$((live + 1))
+  done
   [ "\$old" -gt 0 ] || [ "\$live" -eq 0 ] || continue
   systemctl kill -s KILL "user-\$uid.slice" 2>/dev/null
   pkill -KILL -u "\$u"
@@ -423,7 +448,6 @@ cmd_rollback() {
   fi
   rm -f "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}" "$CRON" "$CLEANUP" "$LOGIND" "$POLKIT_RULE" "$POLKIT_PKLA"
   rmdir "$PRINC_DIR" 2>/dev/null || true
-  reload_sshd
   if ! fake; then
     local u home
     for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
@@ -436,6 +460,7 @@ cmd_rollback() {
       pkill -KILL -u "$u" 2>/dev/null || true
     done
   fi
+  reload_sshd
   say "✓ 已退回：這台不再認圓桌的章。兩個訪客帳號留著但設成過期、沒有任何登入方式（要刪：userdel -r claude-ro claude-rw）。"
   say "  cron.deny／at.deny 裡的兩行留著，無害。原本的長期鑰匙從頭到尾沒動過。"
 }
