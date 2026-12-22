@@ -369,3 +369,52 @@ def test_cleanup_kills_orphans_without_session(box, tmp_path):
     clean = (box / "usr/local/sbin/roundtable-ssh-cleanup").read_text()
     assert '"root:sshd"' in clean and '"$live" -eq 0' in clean          # 沒有連線還有程序在跑＝清掉；連線只認上一層是 root 的 sshd
     assert subprocess.run(["sh", "-n", str(box / "usr/local/sbin/roundtable-ssh-cleanup")]).returncode == 0
+
+
+# ── 自動審查抓到的 ──
+
+def test_failed_reinstall_restores_ca_and_principals(box, tmp_path):
+    env = _sshd_env(tmp_path)
+    old, new = _keygen(tmp_path / "old"), _keygen(tmp_path / "new")
+    (box / "etc/ssh/sshd_config").write_text("PasswordAuthentication yes\n")
+    assert run(box, "install", "--name", "w680", "--ca", str(old), version="", env=env).returncode == 0
+    with open(box / "etc/ssh/sshd_config", "a") as f:
+        f.write("BogusDirective yes\n")                                  # 之後有人把設定改壞
+    snap = {p: (box / p).read_text() for p in ("etc/ssh/sshd_config", "etc/ssh/roundtable_ca.pub",
+                                               "etc/ssh/principals/claude-ro", "etc/ssh/principals/claude-rw")}
+    r = run(box, "install", "--name", "othername", "--ca", str(new), "--modes", "ro", version="", env=env)
+    assert r.returncode != 0 and "放回動手前" in r.stderr
+    for p, text in snap.items():                                         # 章沒多一顆、主體沒被改名、rw 的主體檔沒被刪
+        assert (box / p).read_text() == text, p
+
+
+def test_failed_first_install_leaves_nothing(box, tmp_path):
+    env = _sshd_env(tmp_path)
+    (box / "etc/ssh/sshd_config").write_text("BogusDirective yes\n")
+    assert run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), version="", env=env).returncode != 0
+    assert cfg(box) == "BogusDirective yes\n"
+    assert not (box / "etc/ssh/roundtable_ca.pub").exists() and not (box / "etc/ssh/principals/claude-ro").exists()
+
+
+def test_backups_never_collide(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    for _ in range(4):                                                   # 同一秒內連跑也各有各的資料夾
+        assert run(box, "install", "--name", "w680", "--ca", str(ca)).returncode == 0
+    dirs = list((box / "root").glob("backup-rt-ssh-ca-*"))
+    assert len(dirs) == 4 and sorted(d.name for d in dirs)[0] != sorted(d.name for d in dirs)[1]
+    assert min(dirs, key=lambda d: d.stat().st_mtime_ns).joinpath("sshd_config").read_text() == ORIG
+
+
+def test_systemd_timer_instead_of_cron(box, tmp_path):
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), env={"RT_ENROLL_SCHED": "systemd"})
+    assert r.returncode == 0
+    unit = box / "etc/systemd/system"
+    assert "OnUnitActiveSec=5min" in (unit / "roundtable-ssh-cleanup.timer").read_text()
+    assert "ExecStart=/usr/local/sbin/roundtable-ssh-cleanup" in (unit / "roundtable-ssh-cleanup.service").read_text()
+    assert not (box / "etc/cron.d/roundtable-ssh-cleanup").exists()
+    assert run(box, "rollback").returncode == 0 and not (unit / "roundtable-ssh-cleanup.timer").exists()
+
+
+def test_no_scheduler_refused(box, tmp_path):
+    r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), env={"RT_ENROLL_SCHED": "none"})
+    assert r.returncode != 0 and "cron" in r.stderr and cfg(box) == ORIG and not list((box / "root").glob("*"))

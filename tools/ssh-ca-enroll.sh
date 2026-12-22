@@ -19,6 +19,8 @@
 # - 改 sshd 設定前先備份到 /root/backup-rt-ssh-ca-<時間>/；改完先 sshd -t，檢查不過就自動還原、不載入。
 # - 可以重複執行：每次都把自己管的那兩段整段換掉，不會越疊越多。
 # - 這台已經在用別的 CA（TrustedUserCAKeys 設了別的檔）就停手，不去蓋別人的設定。
+# - install 中途任何一步失敗，sshd 設定、章、主體檔都放回動手前的樣子。
+# - 定期清場用 systemd 計時器（沒有 systemd 才用 cron）；兩個都沒有就不接入。
 # 不支援 macOS、Windows、群暉；那幾種照 docs/ssh-certs.md 手動做。
 set -euo pipefail
 
@@ -30,6 +32,8 @@ CA_FILE=$ROOT$CA_FILE_REAL
 PRINC_DIR=$ROOT$PRINC_DIR_REAL
 CLEANUP=$ROOT/usr/local/sbin/roundtable-ssh-cleanup
 CRON=$ROOT/etc/cron.d/roundtable-ssh-cleanup
+UNIT_DIR=$ROOT/etc/systemd/system
+TIMER=roundtable-ssh-cleanup.timer
 LOGIND=$ROOT/etc/systemd/logind.conf.d/50-roundtable-ssh.conf
 POLKIT_RULE=$ROOT/etc/polkit-1/rules.d/50-roundtable-no-linger.rules
 POLKIT_PKLA=$ROOT/etc/polkit-1/localauthority/50-local.d/50-roundtable-no-linger.pkla
@@ -136,16 +140,42 @@ effective() {  # 這個帳號實際生效的 sshd 設定
 }
 
 backup() {
-  local d
-  d=$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)
-  mkdir -p "$d"; chmod 700 "$d"
+  local d f
+  mkdir -p "$BACKUP_BASE"
+  d=$(mktemp -d "$BACKUP_BASE/backup-rt-ssh-ca-$(date +%Y%m%d-%H%M%S)-XXXXXX")   # 同一秒跑兩次也不會互相蓋掉
+  chmod 700 "$d"
   cp -L --preserve=mode,timestamps "$SSHD_CONFIG" "$d/sshd_config"   # -L：sshd_config 是連結時要抄內容，不是抄連結
   [[ ! -L $d/sshd_config ]] || die "備份失敗（抄到的是連結）"
-  if [[ -f $CA_FILE ]]; then cp -L --preserve=mode,timestamps "$CA_FILE" "$d/roundtable_ca.pub"; fi
+  # 章和兩個主體檔也抄：sshd 每次登入都重讀它們，改到一半失敗要能放回去
+  for f in "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}"; do
+    if [[ -f $f ]]; then cp -L --preserve=mode,timestamps "$f" "$d/$(basename "$f")"; fi
+  done
   echo "$d"
 }
 
-latest_backup() { find "$BACKUP_BASE" -maxdepth 1 -type d -name 'backup-rt-ssh-ca-*' 2>/dev/null | sort | tail -1; }
+# install 做到一半失敗（任何一步）：把 sshd 設定、章、主體檔放回動手前的樣子。接入前沒有的檔案就刪掉。
+UNDO=""
+undo_partial() {
+  local rc=$? f saved
+  [[ -n $UNDO && $rc -ne 0 ]] || return 0
+  cat "$UNDO/sshd_config" > "$SSHD_CONFIG"
+  for f in "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}"; do
+    saved=$UNDO/$(basename "$f")
+    if [[ -f $saved ]]; then cat "$saved" > "$f"; else rm -f "$f"; fi
+  done
+  echo "✗ 接入沒有完成：sshd 設定、章、主體檔都已放回動手前的樣子，sshd 沒有重新載入" >&2
+}
+trap undo_partial EXIT
+
+# 清場要靠排程器定時跑。有 systemd 就用它的計時器；沒有就要有正在跑的 cron；兩個都沒有就不接入。
+scheduler() {
+  if fake; then echo "${RT_ENROLL_SCHED:-cron}"; return 0; fi
+  if [[ -d /run/systemd/system ]]; then echo systemd; return 0; fi
+  if pgrep -x cron >/dev/null 2>&1 || pgrep -x crond >/dev/null 2>&1; then echo cron; return 0; fi
+  echo none
+}
+
+latest_backup() { find "$BACKUP_BASE" -maxdepth 1 -type d -name 'backup-rt-ssh-ca-*' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-; }
 
 sshd_test() { fake && [[ -z ${RT_ENROLL_SSHD_TEST:-} ]] && return 0; sshd -t -f "$SSHD_CONFIG" ${RT_ENROLL_SSHD_TEST:+-h "$RT_ENROLL_SSHD_TEST"}; }
 
@@ -249,8 +279,11 @@ cmd_install() {
   if inc=$(included_match); then
     die "這台的 sshd 另外有一份帶 Match 區塊的設定片段（$inc）。它會比訪客帳號的限制先被讀到，這支沒辦法保證限制不被它放寬。請先把那個 Match 搬進主設定檔（放在後面）或確認後移除，再跑一次。什麼都還沒改"
   fi
+  local sched; sched=$(scheduler)
+  [[ $sched != none ]] || die "這台沒有 systemd，也沒有正在跑的 cron：定期清場沒人執行，連線時間上限就是假的。先裝好並啟動 cron 再接入。什麼都還沒改"
   local bk; bk=$(backup)
   say "✓ 備份在 $bk"
+  UNDO=$bk   # 從這裡到最後一行，中途失敗都會自動放回去
 
   # 1. CA 公鑰（已經有別顆在裡面就保留：換章期間兩顆並存）
   mkdir -p "$(dirname "$CA_FILE")" "$PRINC_DIR"
@@ -313,8 +346,7 @@ cmd_install() {
   write_in_place "$SSHD_CONFIG" "$tmp"
 
   if ! sshd_test; then
-    cat "$bk/sshd_config" > "$SSHD_CONFIG"
-    die "sshd 設定檢查不過，已自動還原成原本的設定、沒有載入。這台的 sshd 沒有受影響"
+    die "sshd 設定檢查不過，自動還原成原本的設定、沒有載入。這台的 sshd 沒有受影響"
   fi
   # 載入之前先看「實際會生效的值」：別的片段（sshd_config.d、更前面的 Match）先設了同一項，我們這段就輸了
   if ! fake; then
@@ -325,8 +357,7 @@ cmd_install() {
                   "allowstreamlocalforwarding no" "x11forwarding no" "permittunnel no" \
                   "trustedusercakeys $CA_FILE_REAL" "authorizedprincipalsfile $PRINC_DIR_REAL/%u"; do
         if ! grep -qxF "$want" <<< "$eff"; then
-          cat "$bk/sshd_config" > "$SSHD_CONFIG"
-          die "帳號 $u 實際生效的設定不是「$want」（這台有別的 sshd 片段先設了同一項）。已自動還原、沒有載入；請先看 /etc/ssh/sshd_config.d/ 和主設定檔最前面"
+          die "帳號 $u 實際生效的設定不是「$want」（這台有別的 sshd 片段先設了同一項）。自動還原、沒有載入；請先看 /etc/ssh/sshd_config.d/ 和主設定檔最前面"
         fi
       done
     done
@@ -384,13 +415,26 @@ done
 exit 0
 EOF
   chmod 755 "$CLEANUP"
-  printf '# ssh-ca-enroll.sh 產生\n*/5 * * * * root /usr/local/sbin/roundtable-ssh-cleanup\n' > "$CRON"
-  chmod 644 "$CRON"
+  if [[ $sched == systemd ]]; then
+    mkdir -p "$UNIT_DIR"
+    printf '[Unit]\nDescription=roundtable ssh guest cleanup\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/roundtable-ssh-cleanup\n' > "$UNIT_DIR/${TIMER%.timer}.service"
+    printf '[Unit]\nDescription=roundtable ssh guest cleanup every 5 minutes\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nAccuracySec=30s\n\n[Install]\nWantedBy=timers.target\n' > "$UNIT_DIR/$TIMER"
+    rm -f "$CRON"
+    if ! fake; then
+      systemctl daemon-reload
+      systemctl enable --now "$TIMER" >/dev/null 2>&1
+      systemctl is-active --quiet "$TIMER" || die "清場的計時器沒有啟動成功（systemctl status $TIMER）"
+    fi
+  else
+    printf '# ssh-ca-enroll.sh 產生\n*/5 * * * * root /usr/local/sbin/roundtable-ssh-cleanup\n' > "$CRON"
+    chmod 644 "$CRON"
+  fi
 
   if (( reload )); then reload_sshd; else say "！--no-reload：設定已寫好、還沒載入"; fi
   if ! fake; then
     if [[ -d /run/systemd/system ]]; then say "！登出後清程序（KillUserProcesses）要下次開機才生效；在那之前靠每 5 分鐘的清場"; fi
   fi
+  UNDO=""   # 到這裡都成功了，不用放回去
   say "✓ 這台現在認的章：$(ca_fingerprints | paste -sd, -)"
   say "✓ 接入完成。接下來請使用者在圓桌主機的 acl.json 加上這台："
   say "    grants 裡給誰：\"$name\": [\"${modes//,/\", \"}\"]"
@@ -446,7 +490,10 @@ cmd_rollback() {
     cat "$bk/sshd_config.before-rollback" > "$SSHD_CONFIG"
     die "退回後的設定檢查不過，已放回剛才的設定、沒有載入"
   fi
-  rm -f "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}" "$CRON" "$CLEANUP" "$LOGIND" "$POLKIT_RULE" "$POLKIT_PKLA"
+  if ! fake && [[ -d /run/systemd/system ]]; then systemctl disable --now "$TIMER" >/dev/null 2>&1 || true; fi
+  rm -f "$CA_FILE" "$PRINC_DIR/${USER_OF[ro]}" "$PRINC_DIR/${USER_OF[rw]}" "$CRON" "$CLEANUP" "$LOGIND" "$POLKIT_RULE" "$POLKIT_PKLA" \
+        "$UNIT_DIR/$TIMER" "$UNIT_DIR/${TIMER%.timer}.service"
+  if ! fake && [[ -d /run/systemd/system ]]; then systemctl daemon-reload || true; fi
   rmdir "$PRINC_DIR" 2>/dev/null || true
   if ! fake; then
     local u home
