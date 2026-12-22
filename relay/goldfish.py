@@ -582,22 +582,32 @@ def main(argv: list[str]) -> int:
         log("注意：沒辦法把跑腿設成不可傾印（不是 Linux？），同一使用者身分的程式可能讀得到權杖")
     r = Runner(cfg)
 
-    def bye(*_):  # 主線多半卡在長輪詢（最久幾十秒），等它回來會先被硬停，所以另起一條線收尾
+    closing: list = []
+
+    def bye(*_):  # 主線可能卡在長輪詢（最久幾十秒），等它回來會先被硬停，所以另起一條線收尾
         def run():
             r.abandon()
             os._exit(0)
-        threading.Thread(target=run, daemon=True).start()
+        if not closing:
+            closing.append(threading.Thread(target=run, daemon=True))
+            closing[0].start()
+
+    def wait_closing():  # 主線先跑完也要等收尾線：它一結束，還在寄的信會跟著斷
+        if closing:
+            closing[0].join(10)
     signal.signal(signal.SIGTERM, bye)
     log(f"金魚審查員 {VERSION} 開始；管 {','.join(cfg.labels)}，最多同時 {cfg.max_parallel} 份")
     if "--once" in argv:
         n = r.once()
         r.drain()
+        wait_closing()
         log(f"這批 {n} 封")
         return 0
     try:
         r.loop()
     except KeyboardInterrupt:
         pass
+    wait_closing()
     return 0
 
 

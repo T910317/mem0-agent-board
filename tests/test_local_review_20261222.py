@@ -1,10 +1,13 @@
 """本地模型盲審後端抓到、查證後修掉的（2026-12-22）。"""
 import json
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -191,3 +194,53 @@ def test_status_count_not_reused_after_change(monkeypatch):
     monkeypatch.setattr(server, "STORE", type("S", (), {"history": lambda self, i: (_ for _ in ()).throw(OSError())})())
     assert server._status_hist_count({"id": "m1", "updated_at": "t1"}) == 5
     assert server._status_hist_count({"id": "m1", "updated_at": "t2"}) is None
+
+
+def test_goldfish_process_replies_before_exit_on_sigterm(tmp_path):
+    """真的起一支程序：收了信、轉送站接著壞掉（主線閒著）時收到 SIGTERM，要先回完信才走。"""
+    got, handed = [], []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _out(self, code, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            if handed:
+                return self._out(503, {})
+            handed.append(1)
+            self._out(200, {"items": [{"id": "a" * 36, "key": "k", "label": "codex", "from": "claude", "subject": "審"}]})
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            if "message_send" in body:
+                time.sleep(1)
+                got.append(body)
+            self._out(200, {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "{}"}]}})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    eng = tmp_path / "eng.sh"
+    eng.write_text("#!/bin/sh\nsleep 60\n")
+    eng.chmod(0o755)
+    env = {**os.environ, "RELAY_URL": url, "RELAY_TOKEN": "relay-token", "RT_URL": url, "GOLDFISH_TOKENS": "codex=tok-abcdef",
+           "ENGINE_CODEX": str(eng), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+    p = subprocess.Popen([sys.executable, str(ROOT / "relay" / "goldfish.py")], env=env)
+    try:
+        end = time.time() + 10
+        while not handed and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        p.wait(12)
+    finally:
+        p.kill()
+        srv.shutdown()
+    assert len(got) == 1 and "請再寄一次" in json.loads(got[0])["params"]["arguments"]["body"]
