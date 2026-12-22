@@ -95,3 +95,19 @@ def test_useless_sorting_is_not_counted(monkeypatch):
     reply["text"] = '{"id": "abcdef12", "kind": "%s", "why": "w"}' % next(k for k in server.local_llm.KINDS if k != "不確定")
     server.local_ask("分類", ids="abcdef12")
     assert usage.view(time.time())["local_saved"]["today"] == 1
+
+
+def test_snapshot_report_cannot_take_the_name():
+    day = [{"day": "2026-12-22", "requests": 999, "total": 1}]
+    usage.put({"source": "x", "providers": [{"id": i, "daily": day} for i in ("localask", "localask-mini")]}, "codex")
+    assert usage.localask_add({}, now=NOW)["ok"]
+    assert usage.view(NOW)["local_saved"]["total"] == 1
+
+
+def test_old_owner_cannot_delete_counter():
+    usage.localask_add({}, now=NOW)
+    c = usage._conn()
+    c.execute("UPDATE meta SET info = ? WHERE provider = 'localask'", ('{"created_by": "codex"}',))
+    c.commit()
+    assert usage.tokens_forget("localask", "codex").get("error")
+    assert usage.tokens_forget("localask", "user")["ok"]

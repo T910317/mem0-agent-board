@@ -493,7 +493,7 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
                 got["skipped"].append(pid or "?")
                 continue
             row = c.execute("SELECT info, ts, source FROM meta WHERE provider = ?", (pid,)).fetchone()
-            if row and row[2] == TOKENS_SOURCE:  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
+            if (row and row[2] == TOKENS_SOURCE) or _is_localask(pid, TOKENS_SOURCE):  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
                 got["skipped"].append(pid + "（累加用的名字，請改用 usage_tokens_add）")
                 continue
             info = json.loads(row[0]) if row else {}
@@ -1307,6 +1307,8 @@ def _tokens_forget(provider, agent: str = "") -> dict:
         if not row or row[1] != TOKENS_SOURCE:
             return {"error": "這不是 usage_tokens_add 開的名字（收集程式回報的不能刪）"}
         owner = (json.loads(row[0]) or {}).get("created_by") or ""
+        if pid == LOCALASK:
+            owner = LOCALASK_OWNER  # 就算以前有人先開過這個名字，計數也是圓桌的
         if agent not in ("user", owner):
             return {"error": f"只有開這個名字的身分（{owner or '不明'}）或使用者可以放掉"}
         for t in ("meta", "daily", "hourly"):
