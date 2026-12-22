@@ -101,6 +101,59 @@ def test_dead_mail_only_when_everyone_retired(db):
     assert b["gemini"]["unread"] == 1 and "dead" not in b["gemini"]
 
 
+def test_mail_from_retired_sender_is_dead_once_read(db):
+    """退役名字寄來的：回不了、他也不會來結案。讀過的算死信；還有人沒讀的留給他讀。"""
+    ask = mail(db, "old-pc", "gemini", 9, needs_action="yes", ask_opinion="yes", read_by="gemini:web")
+    new = mail(db, "old-pc", "gemini", 8, needs_action="yes")
+    half = mail(db, "old-pc", "gemini,codex", 7, read_by="gemini")  # 點名的還有一位沒讀
+    mail(db, "codex", "gemini", 6, needs_action="yes", read_by="gemini")  # 寄件人還在：照樣欠
+    mail(db, "old-pc", "user,gemini", 5, read_by="gemini")  # 也寫給使用者的：可能還在等他決定，不收
+    b = box()
+    assert b["old-pc"]["dead"] and b["old-pc"]["total"] == 1
+    assert (b["gemini"]["unread"], b["gemini"]["owe"]) == (1, 2) and b["codex"]["unread"] == 1
+
+    def inbox():
+        tok = server.current_agent.set("gemini")
+        try:
+            return {m["id"] for m in server.inbox()}
+        finally:
+            server.current_agent.reset(tok)
+
+    assert inbox() == {ask["id"], new["id"]}
+    assert server._mailbox_close_dead("old-pc") == {"done": 1, "failed": 0, "left": 0}
+    assert inbox() == {new["id"]} and not half["metadata"].get("closed_by")
+    server.TOKENS["t9"] = "old-pc"  # 名字復職：還原得回來，而且變回一般的欠回覆
+    assert server._mailbox_close_dead("old-pc", undo=True)["done"] == 1
+    assert ask["id"] in inbox() and "old-pc" not in box()
+
+
+def test_broadcast_from_retired_sender_ignores_offline_readers(db, monkeypatch):
+    monkeypatch.setattr(server, "_active", lambda items: {"gemini", "codex"})  # 兩個 claude 沒連線
+    m = mail(db, "old-pc", "all", 9, needs_action="yes", read_by="gemini")
+    assert "old-pc" not in box()  # 有連線的 codex 還沒讀
+    m["metadata"]["read_by"] = "gemini,codex"
+    assert box()["old-pc"]["total"] == 1
+    assert box()["claude-lab"]["unread"] == 1  # 沒連線的照樣算沒讀，跟他的 inbox 一致
+    named = mail(db, "old-pc", "claude-lab,gemini", 9, read_by="gemini")  # 點名寄給沒連線的：等他讀
+    assert box()["old-pc"]["total"] == 1 and box()["claude-lab"]["unread"] == 2
+    named["metadata"]["read_by"] = ""
+    m["metadata"]["read_by"] = ""
+    monkeypatch.setattr(server, "_active", lambda items: set())
+    assert "old-pc" not in box()  # 一個人都沒讀過的不算
+
+
+def test_retired_sender_edge_cases(db):
+    two = mail(db, "old-pc", "claude-lab:nav,claude-lab:web", 9, read_by="claude-lab:nav")  # 另一串還沒讀
+    mail(db, server.CLAIM_WATCHER, "gemini", 8, read_by="gemini")  # 系統寄的提醒：本來就沒有權杖
+    mail(db, "codex", "claude-old", 7, read_by="claude-old")  # 在職的人寄給退役名字、對方早讀過：不算
+    assert not [k for k, v in box().items() if v.get("dead")]
+    two["metadata"]["read_by"] = "claude-lab:nav,claude-lab:web"
+    old = mail(db, "claude", "gemini", 6, read_by="gemini")  # 舊名字跟群組同名，一樣沒有權杖
+    assert {k: v["total"] for k, v in box().items() if v.get("dead")} == {"old-pc": 1, "claude": 1}
+    server._mailbox_close_dead("claude")
+    assert old["metadata"]["closed_by"] == "user"
+
+
 def test_close_dead_in_batches_and_undo(db, monkeypatch):
     monkeypatch.setattr(server, "DEAD_BATCH", 2)
     ids = {mail(db, "codex", "claude-old")["id"] for _ in range(5)}
