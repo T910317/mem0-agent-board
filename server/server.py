@@ -6119,7 +6119,7 @@ def _mailbox_rows(items: list) -> dict:
         if md.get("type") != "message" or _closed(m) or _is_test(m) or md.get("mailbox_nudge"):
             return  # 催信本身不算進去，不然越催欠越多
         tos = _tos(md.get("to"))
-        live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b != "user"}
+        live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b not in ("", "user")}
         holders = live or ({_dead_name(m)} if all(_retired(x) for x in tos) else set())  # 一封只算在一個退役名字底下，總數才對得上
         if not holders:
             return

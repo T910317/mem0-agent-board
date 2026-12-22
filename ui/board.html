@@ -542,7 +542,7 @@ data.messages.forEach(m=>{names.add(baseOf(m.from));recipientsOf(m.to).forEach(a
 const senders=new Set(data.messages.map(m=>baseOf(m.from)));GROUPS=new Set([...names].filter(n=>n&&!n.includes('-')&&!senders.has(n)&&[...names].some(x=>x.startsWith(n+'-'))));
 GROUPS.forEach(n=>names.delete(n));
 // 綠點＝30 分鐘內自己寫過東西（伺服器代寄的催信不算），或本機電源說開著；其餘直接寫最後出現的時間。代號沒有權杖了＝退役，收到最下面
-const mbx=data.mailbox||{},seen=data.seen||{},retired=n=>Array.isArray(data.agents)&&!data.agents.includes(n)&&!/^monitor/.test(n);Object.keys(mbx).forEach(n=>names.add(n));
+const mbx=data.mailbox||{},seen=data.seen||{},retired=n=>Array.isArray(data.agents)&&!data.agents.includes(n)&&!/^monitor|^claim-watch$/.test(n);Object.keys(mbx).forEach(n=>names.add(n));
 const rows=[...names].filter(n=>n&&!n.includes(':')).sort().map(n=>{const pw=PWR[n]&&PWR[n].ps,t=Date.parse(seen[n])||0,x=mbx[n]||{},ret=retired(n);
 return {n,ret,on:!ret&&(pw==='on'||!!t&&Date.now()-t<30*6e4&&!pw),st:ret?'':pw==='off'?'關機':pw==='offline'?'連不到':t?fmtTime(t).replace(/^(\d+\/\d+) .*/,'$1'):'最近沒出現',last:t?fmtTime(t):'',owe:x.dead?0:x.owe||0,un:x.dead?0:x.unread||0,dead:x.dead?x.total:0,old:x.oldest?fmtTime(x.oldest):'',who:whoOf(n),key:!!keyOf(n)}}),sg=JSON.stringify(rows);
 if(sg!==sideSig){sideSig=sg;const wasOpen=!!box.querySelector('.ret[open]');box.textContent='';const live=rows.filter(r=>!r.ret),gone=rows.filter(r=>r.ret);live.forEach(r=>box.append(sideRow(r)));
@@ -608,7 +608,7 @@ function applyAliases(m,al){if(!m||!al||!Object.keys(al).length)return m;m.from=
 if(m.reply)m.reply.from=aliasAddr(m.reply.from,al);return m}
 function baseOf(a){return (a||'').split(':')[0]}
 // 白話名字和做什麼用。內建這幾個是範例；自己的名單放伺服器的 roster.json（docs/sessions.md），不用改程式。沒登記的照「廠牌-機器」自動唸成「機器 上的 廠牌」
-const WHO={'claude-laptop':['筆電上的 Claude','寫程式、管專案'],'codex-laptop':['筆電上的 Codex','寫程式'],'codex-desk':['桌機上的 Codex','寫程式'],'codex-max':['Mac Studio 上的 Codex','寫程式'],'codex-mini':['Mac mini 上的 Codex','寫程式'],'codex-pc':['PC 上的 Codex','寫程式'],'hermes-alpha':['Hermes 甲','聊天助理'],'hermes-beta':['Hermes 乙','聊天助理'],'hermes-gamma':['Hermes 丙','聊天助理'],gemini:['Gemini','上網查資料、審查'],'gemini-b':['Gemini B','上網查資料、審查'],user:['你',''],codex:['Codex',''],claude:['Claude',''],hermes:['Hermes',''],monitor:['監控程式','看機器健康，不是 AI'],'monitor-eval':['每晚考題','測搜尋準不準，不是 AI']};
+const WHO={'claude-laptop':['筆電上的 Claude','寫程式、管專案'],'codex-laptop':['筆電上的 Codex','寫程式'],'codex-desk':['桌機上的 Codex','寫程式'],'codex-max':['Mac Studio 上的 Codex','寫程式'],'codex-mini':['Mac mini 上的 Codex','寫程式'],'codex-pc':['PC 上的 Codex','寫程式'],'hermes-alpha':['Hermes 甲','聊天助理'],'hermes-beta':['Hermes 乙','聊天助理'],'hermes-gamma':['Hermes 丙','聊天助理'],gemini:['Gemini','上網查資料、審查'],'gemini-b':['Gemini B','上網查資料、審查'],user:['你',''],codex:['Codex',''],claude:['Claude',''],hermes:['Hermes',''],monitor:['監控程式','看機器健康，不是 AI'],'claim-watch':['門牌提醒','提醒牌子快過期，不是 AI'],'monitor-eval':['每晚考題','測搜尋準不準，不是 AI']};
 function whoOf(b){const r=data&&data.roster&&Object.hasOwn(data.roster,b)?data.roster[b]:null;if(r)return [r.name,r.role||''];if(Object.hasOwn(WHO,b))return WHO[b];
 const m=/^(claude|codex|gemini|hermes|grok)-([a-z0-9][a-z0-9-]*)$/.exec(b);return m?[(/^vm\d+$/.test(m[2])?m[2].toUpperCase():m[2])+' 上的 '+m[1].charAt(0).toUpperCase()+m[1].slice(1),'']:[b,'']}
 function plainName(a){a=String(a||'');const i=a.indexOf(':'),b=i<0?a:a.slice(0,i);return whoOf(b)[0]+(i<0?'':'・'+sessShort(a.slice(i+1)))}
