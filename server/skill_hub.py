@@ -159,7 +159,7 @@ def check_files(name: str, files) -> dict:
         total += len(text)
         out[p] = text.replace("\r\n", "\n")
     lower = [p.lower() for p in out]
-    if any(p.endswith("skill.md") and p != "skill.md" for p in lower):
+    if any(p.endswith("/skill.md") for p in lower):
         raise ValueError("只有最上層能有 SKILL.md（子資料夾裡的 SKILL.md 可能被當成另一個技能載入）")
     if len(set(lower)) != len(lower):
         raise ValueError("有只差大小寫的檔名（不分大小寫的電腦上會撞名）")
@@ -219,7 +219,7 @@ class SkillHub:
         try:
             with open(os.path.join(self.root, "manifest.json"), encoding="utf-8") as f:
                 return {r["name"]: r for r in json.load(f).get("skills", [])}
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 
     def _shelf_files(self, name: str) -> dict:
@@ -334,7 +334,7 @@ class SkillHub:
             if sum(1 for m in mine if m["submitted_at"][:10] == today) >= PER_DAY:
                 raise ValueError(f"今天交太多了（每個身分每天上限 {PER_DAY} 份）")
             if sum(1 for m in mine if m["state"] in OPEN_STATES) >= MAX_PENDING:
-                raise ValueError(f"你還有 {MAX_PENDING} 份在審，先等結果或用 skill_withdraw 撤回")
+                raise ValueError(f"你還有 {MAX_PENDING} 份還沒走完，先等結果，或用 skill_withdraw 撤回還在審的（已通過、等上架的不能撤）")
             for m in rows:
                 if m["name"] == name and m["state"] in OPEN_STATES:
                     raise ValueError(f"{name} 已有一份在審（{m['id']}，{STATES[m['state']]}），請等它結束或請投稿人撤回")
@@ -424,7 +424,7 @@ class SkillHub:
         return self._view(m)
 
     def approve(self, actor: str, sid: str, ok: bool, reason: str = "") -> dict:
-        """使用者（或 RT_SKILL_ADMINS）對 needs_user 的投稿按確認／退回。"""
+        """使用者對 needs_user 的投稿按確認／退回。"""
         if actor != "user":
             raise PermissionError("只有使用者能在公告欄確認或退回投稿")
         with inbox_lock(self.inbox):

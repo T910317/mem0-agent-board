@@ -347,6 +347,8 @@ class Runner:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.slots = threading.BoundedSemaphore(cfg.max_parallel)
+        self.inflight: dict = {}  # 已跟轉送站收下、還沒回信的
+        self.inflight_lock = threading.Lock()
         self.stop = threading.Event()
         self.last_peek = 0.0
 
@@ -456,10 +458,30 @@ class Runner:
         log(f"{label}：審查單 {t['_tid']} 判 {code}")
         return True
 
+    def _claim(self, it: dict) -> bool:
+        """這封由我回信；已經被 abandon() 接走就回 False（一封只回一次）。"""
+        with self.inflight_lock:
+            return self.inflight.pop(id(it), None) is not None
+
+    def abandon(self) -> None:
+        """要關了：手上還在審的都已經跟轉送站收下，不會再送來，所以先回信請對方重寄，不能默默不見。"""
+        self.stop.set()
+        with self.inflight_lock:
+            left = list(self.inflight.values())
+            self.inflight.clear()
+        ts = [threading.Thread(target=self.reply, args=(it, "（審查員重開，這份還沒審完，請再寄一次）", False), daemon=True)
+              for it in left]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(8)  # docker 預設 10 秒就硬停
+
     def handle(self, it: dict) -> None:
         tag = f"{it.get('label')}：信 {str(it.get('id', ''))[:8]}"
+        mine = False
         try:
             if it.get("recall"):
+                self._claim(it)
                 log(f"{tag} 已被撤回，不審")
                 tok = self.cfg.tokens.get(it.get("label") or "")
                 if tok:
@@ -472,6 +494,9 @@ class Runner:
             tickets: list = []
             prompt = packet(it, materials(self.cfg, tok, it.get("ref") or "", tickets))
             code, ans = self.run_goldfish(it.get("label") or "", prompt)
+            mine = self._claim(it)
+            if not mine:
+                return  # 關機流程已經回過信
             ok = code == 0 and bool(ans)
             if ok and tickets and self.verdict_ticket(it, tickets[0], ans):
                 return
@@ -479,7 +504,8 @@ class Runner:
             log(f"{tag} 審完，判定 {verdict_of(ans) if ok else '失敗'}")
         except Exception as e:  # noqa: BLE001 — 信已經跟轉送站收下了，出錯也要讓送審者知道
             log(f"{tag} 出錯：{str(e)[:200]}")
-            self.reply(it, f"（跑腿出錯，沒審完：{str(e)[:200]}）", False)
+            if mine or self._claim(it):
+                self.reply(it, f"（跑腿出錯，沒審完：{str(e)[:200]}）", False)
         finally:
             self.slots.release()
 
@@ -498,6 +524,8 @@ class Runner:
             res = self.http("GET", f"{self.wait_url()}&limit={free}", timeout=self.cfg.max_wait + 20)
             items = (res.get("items") or [])[:free]
             for it in items:
+                with self.inflight_lock:
+                    self.inflight[id(it)] = it
                 threading.Thread(target=self.handle, args=(it,), daemon=True).start()
                 taken.append(it["key"])
         finally:
@@ -538,7 +566,13 @@ def main(argv: list[str]) -> int:
     if not protect_process():
         log("注意：沒辦法把跑腿設成不可傾印（不是 Linux？），同一使用者身分的程式可能讀得到權杖")
     r = Runner(cfg)
-    signal.signal(signal.SIGTERM, lambda *_: r.stop.set())
+
+    def bye(*_):  # 主線多半卡在長輪詢（最久幾十秒），等它回來會先被硬停，所以另起一條線收尾
+        def run():
+            r.abandon()
+            os._exit(0)
+        threading.Thread(target=run, daemon=True).start()
+    signal.signal(signal.SIGTERM, bye)
     log(f"金魚審查員 {VERSION} 開始；管 {','.join(cfg.labels)}，最多同時 {cfg.max_parallel} 份")
     if "--once" in argv:
         n = r.once()
