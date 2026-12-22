@@ -32,6 +32,8 @@ HARD_MAX_MINUTES = 60
 REASON_MAX = 120
 RATE_PER_HOUR = 30
 _AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+GROUP_MARK = "@"  # 權限表裡 "@名字" 代表一組；身分名和主機名本來就不能有 @，不會撞名
 
 _recent: dict = {}
 _rate_lock = threading.Lock()  # 身分 → 最近一小時的簽發時間（記憶體裡，重開就清；只是防失控迴圈，不是安全邊界）
@@ -94,12 +96,51 @@ def _host_key(h) -> str:
         raise CertError("權限表裡有不合法的主機名，整份權限表先停用")
 
 
+def _agent_key(a) -> str:
+    a = str(a).strip()
+    if not a.isascii() or not _AGENT_RE.match(a.lower()):  # 先擋非 ASCII：有些怪字轉小寫後會變成普通英文字母，跟別人撞名
+        raise CertError("權限表裡有不合法的身分名，整份權限表先停用")
+    return a.lower()
+
+
+def _groups(raw, field: str, norm) -> dict:
+    """groups（身分組）或 host_groups（主機組）：{"組名": ["成員", …]}。組裡不能再放組、不能是空的、組名不能重複。"""
+    if not isinstance(raw, dict):
+        raise CertError(f"權限表的 {field} 要是 JSON 物件，例如 {{\"ops\": [\"codex-mini\"]}}")
+    out = {}
+    for name, members in raw.items():
+        n = str(name).strip().lower()
+        if not _GROUP_RE.match(n):
+            raise CertError(f"權限表 {field} 的組名只能用小寫英數、- 和 _（定義時不寫 @，引用時才寫 @組名），整份權限表先停用")
+        if n in out:
+            raise CertError(f"權限表 {field} 裡同一個組名出現兩次（大小寫不同也算），整份權限表先停用")
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+            raise CertError(f"權限表 {field}.<組名> 要是一串名字，而且不能是空的，整份權限表先停用")
+        ms = [norm(m) for m in members]  # 成員寫 @別組 會在這裡因為名字不合法被擋：組裡不能再放組
+        if len(set(ms)) != len(ms):
+            raise CertError(f"權限表 {field} 裡有一組把同一個成員寫了兩次，整份權限表先停用")
+        out[n] = ms
+    return out
+
+
+def _members(ref: str, groups: dict, field: str) -> list:
+    name = ref[len(GROUP_MARK):]
+    if name not in groups:
+        raise CertError(f"權限表用了 {field} 裡沒有定義的組（@ 後面的名字要跟定義的一模一樣），整份權限表先停用")
+    return groups[name]
+
+
 def load_acl(path: str) -> dict:
     """權限表（JSON）。每次簽發都重讀，使用者改完不用重開。格式：
     {"max_minutes": 15,
      "hosts": {"w680": {"from": "192.0.2.99/32"}},          # 選填：這台的憑證只准從哪些位址用
      "grants": {"claude-chat": {"w680": ["ro"]}, "codex-vm228": {"w680": ["ro", "rw"]}}}
-    任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過）整份報錯、一張都不簽：
+    分組（選填）：groups＝身分組、host_groups＝主機組，在 grants 和 hosts 裡用 "@組名" 引用，讀進來時就地展開成
+    「身分 → 主機 → 模式」，後面的查表完全不知道有組這回事：
+     "groups": {"ops": ["codex-mini", "claude-mini"]}, "host_groups": {"spark": ["gpu-a", "gpu-b"]},
+     "hosts": {"@spark": {"from": "192.0.2.99/32"}}, "grants": {"@ops": {"@spark": ["ro", "rw"]}}
+    同一個身分從好幾處拿到的權限合起來算（只會加、沒有「扣掉」的寫法）；同一台的 from 只能有一處寫。
+    任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過、用了沒定義的組）整份報錯、一張都不簽：
     寫錯時寧可全停，也不要悄悄放寬。
     """
     try:
@@ -107,52 +148,86 @@ def load_acl(path: str) -> dict:
             raw = json.load(f, object_pairs_hook=_no_dup, parse_constant=_no_const)
     except CertError:
         raise
-    except (OSError, ValueError):
-        raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL")
+    except (OSError, ValueError, RecursionError):  # 巢狀幾萬層的 JSON 會讓解析器爆掉：一樣當成讀不懂
+        raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL") from None
     if not isinstance(raw, dict):
         raise CertError("權限表最外層要是 JSON 物件")
-    if set(raw) - {"max_minutes", "hosts", "grants"}:
-        raise CertError("權限表最外層只能有 max_minutes、hosts、grants（有打錯字的欄位），整份權限表先停用")
+    if set(raw) - {"max_minutes", "hosts", "grants", "groups", "host_groups"}:
+        raise CertError("權限表最外層只能有 max_minutes、hosts、grants、groups、host_groups（有打錯字的欄位），整份權限表先停用")
     g_raw, h_raw = raw.get("grants", {}), raw.get("hosts", {})
     if not isinstance(g_raw, dict) or not isinstance(h_raw, dict):
         raise CertError("權限表的 grants、hosts 都要是 JSON 物件")
+    agent_groups = _groups(raw.get("groups", {}), "groups", _agent_key)
+    host_groups = _groups(raw.get("host_groups", {}), "host_groups", _host_key)
     grants = {}
+    seen_agents = set()
     for agent, hosts in g_raw.items():
         a = str(agent).strip().lower()
-        if not _AGENT_RE.match(a) or not isinstance(hosts, dict):
+        if a in seen_agents:
+            raise CertError("權限表 grants 裡同一個身分或同一組出現兩次（大小寫不同也算），整份權限表先停用")
+        seen_agents.add(a)
+        if not isinstance(hosts, dict):
             raise CertError("權限表 grants 裡有不合法的身分名或格式，整份權限表先停用")
-        if a in grants:
-            raise CertError("權限表 grants 裡同一個身分出現兩次（大小寫不同也算），整份權限表先停用")
+        members = _members(a, agent_groups, "groups") if a.startswith(GROUP_MARK) else [_agent_key(agent)]
+        if members[0] in agent_groups and not a.startswith(GROUP_MARK):
+            raise CertError("權限表 grants 裡有一個身分名跟 groups 的組名一樣（要引用那一組請寫 @組名），整份權限表先停用")
         g = {}
+        seen_hosts = set()
         for h, modes in hosts.items():
-            hn = _host_key(h)
-            if hn in g:
-                raise CertError("權限表 grants 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
+            hk = str(h).strip().lower()
+            targets = _members(hk, host_groups, "host_groups") if hk.startswith(GROUP_MARK) else [_host_key(h)]
+            key = hk if hk.startswith(GROUP_MARK) else targets[0]
+            if key in host_groups:
+                raise CertError("權限表 grants 裡有一台主機名跟 host_groups 的組名一樣（要引用那一組請寫 @組名），整份權限表先停用")
+            if key in seen_hosts:
+                raise CertError("權限表 grants 裡同一台主機或同一組主機出現兩次（大小寫不同也算），整份權限表先停用")
+            seen_hosts.add(key)
             ms = modes if isinstance(modes, list) else [modes]
             ms = [str(m).strip().lower() for m in ms]
             if not ms or any(m not in MODES for m in ms):
                 raise CertError("權限表的模式只能是 ro 或 rw，整份權限表先停用")
-            g[hn] = sorted(set(ms))
-        grants[a] = g
+            for hn in targets:  # 同一台從「單獨寫」和「主機組」各拿到一些：合起來算
+                g[hn] = sorted(set(g.get(hn, [])) | set(ms))
+        for m in members:  # 同一個身分從「單獨寫」和「所屬的組」各拿到一些：合起來算
+            mine = grants.setdefault(m, {})
+            for hn, ms in g.items():
+                mine[hn] = sorted(set(mine.get(hn, [])) | set(ms))
     hosts_cfg = {}
+    seen_cfg = set()
     for h, cfg in h_raw.items():
-        hn = _host_key(h)
-        if hn in hosts_cfg:
-            raise CertError("權限表 hosts 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
+        hk = str(h).strip().lower()
+        grouped = hk.startswith(GROUP_MARK)
+        targets = _members(hk, host_groups, "host_groups") if grouped else [_host_key(h)]
+        key = hk if grouped else targets[0]
+        if key in host_groups:
+            raise CertError("權限表 hosts 裡有一台主機名跟 host_groups 的組名一樣（要引用那一組請寫 @組名），整份權限表先停用")
+        if key in seen_cfg:
+            raise CertError("權限表 hosts 裡同一台主機或同一組主機出現兩次（大小寫不同也算），整份權限表先停用")
+        seen_cfg.add(key)
         if not isinstance(cfg, dict):
             raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.0.2.99/32\"}")
         if not cfg:
             raise CertError("權限表 hosts.<主機> 是空的；不限制來源就整台拿掉，不要留空物件")
         if set(cfg) - {"from", "snapshot"}:
             raise CertError("權限表 hosts.<主機> 只能有 from、snapshot 這兩個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
-        if not any(hn in g for g in grants.values()):
-            raise CertError("權限表 hosts 裡有一台主機在 grants 裡找不到（名字要寫得一模一樣），整份權限表先停用")
-        hosts_cfg[hn] = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
+        if grouped and "snapshot" in cfg:
+            raise CertError("權限表 hosts 裡的主機組只能設 from；snapshot 綁的是單一台 VM，要寫在那一台自己的名字下，整份權限表先停用")
+        one = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
         if "snapshot" in cfg:
             try:
-                hosts_cfg[hn]["snapshot"] = _snap.parse_cfg(cfg["snapshot"])
+                one["snapshot"] = _snap.parse_cfg(cfg["snapshot"])
             except _snap.SnapError as e:
                 raise CertError(f"{e}，整份權限表先停用") from None
+        for hn in targets:
+            if not any(hn in g for g in grants.values()):
+                raise CertError("權限表 hosts 裡有一台主機在 grants 裡找不到（名字要寫得一模一樣），整份權限表先停用")
+            have = hosts_cfg.setdefault(hn, {"from": ""})
+            if one["from"]:
+                if have["from"]:  # 兩邊都寫了來源限制：不猜哪個算數
+                    raise CertError("權限表 hosts 裡有一台主機的 from 寫了兩次（自己一次、所屬的主機組一次，或兩個主機組各一次），整份權限表先停用")
+                have["from"] = one["from"]
+            if "snapshot" in one:
+                have["snapshot"] = one["snapshot"]
     mx = raw.get("max_minutes", DEFAULT_MINUTES)
     if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
         raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
