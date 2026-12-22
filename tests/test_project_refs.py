@@ -263,7 +263,7 @@ def test_registered_mcp_tool_with_old_and_new_numbers(records):
     note()
     note()
     ids = "alpha~abcdef,abcdef23,錯字,alpha#000000"
-    parts = asyncio.run(rt.mcp.call_tool("memory_get", {"ids": ids}))
+    parts = asyncio.run(rt._mcp_call_tool_orig("memory_get", {"ids": ids})).content
     rows = [json.loads(part.text) for part in parts]
     assert [r["id"] for r in rows] == [ONE, TWO, "錯字", "alpha#000000"]
     assert rows[0]["ref"] == "alpha#abcdef" and rows[1]["ref"] == "alpha#abcdef2"

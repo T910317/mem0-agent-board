@@ -36,7 +36,7 @@ HOURLY_MAX_PUT = 60 * 24  # 單次報告每家最多收幾筆每小時資料（�
 STALE_HOURS = 3         # 額度多久沒更新就標「舊資料」
 RESETS_SHOWN = 40       # 頁面列幾筆重置紀錄（快照留 KEEP_DAYS 天，最多反推到那麼久以前）；每週和 5 小時各自最多這麼多筆
 RESET_SAME = 600        # 兩次推算出的重置時間差不到這麼多秒，算同一次重置
-PROBE_FRESH = 1800      # Codex：VM819 探針這麼多秒內回報成功過，就只信探針的額度 %，電腦端送的不收
+PROBE_FRESH = 1800      # Codex：伺服器端探針（source 結尾是 -probe）這麼多秒內回報成功過，就只信探針的額度 %，電腦端送的不收
 PSU_DETAIL = frozenset(("in", "out", "eff", "temp", "fan", "v12", "a12", "v5", "a5", "v33", "a33")
                         + tuple(f"{c}12_{n}" for c in "va" for n in range(1, 6)))  # 電源細節認得的欄位
 TOK15_KEEP = 24 * 3600  # 近 15 分 token 的歷史留多久（存在 meta.info 的 tok15_hist，不另開表）
@@ -464,7 +464,7 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
         raise ValueError("一次最多 12 家")
     now = time.time() if now is None else now
     source = _txt(report.get("source"), 24) or "?"
-    probe = source.startswith("vm819-probe")
+    probe = str(report.get("source") or "").strip().endswith("-probe")  # 看原文：source 只留 24 字
     got = {"providers": 0, "windows": 0, "days": 0, "skipped": []}
     mt = _model_totals(report["model_totals"]) if has_mt else None
     rr = _reset_radar(report["reset_radar"]) if has_rr else None

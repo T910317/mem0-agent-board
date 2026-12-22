@@ -11,7 +11,7 @@
 
     def _eval_search(query: str, user_id: str, limit: int) -> list:
         # 題庫全部在 roundtable 區，也就是 server.USER_ID；memory_search 預設就只搜這一區（不帶 messages、不帶篩選），
-        # 所以 user_id 只拿來核對，不用傳進去。memory_search 是 @mcp.tool() 包的，FastMCP 會把原函式原樣回傳，直接呼叫就是正式路徑：
+        # 所以 user_id 只拿來核對，不用傳進去。memory_search 是 @mcp.tool() 包的，登記時會把原函式原樣回傳，直接呼叫就是正式路徑：
         # STORE.search（向量）＋ _kw_scores（關鍵字）＋ TYPE_ADJ（類型微調），回傳每則精簡版 dict，裡面有 "id"。
         if user_id != USER_ID:
             raise ValueError(f"題庫的區 {user_id!r} 不是 {USER_ID!r}")

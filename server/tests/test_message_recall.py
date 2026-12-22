@@ -38,7 +38,10 @@ class FastMCP:
 for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "starlette.responses",
           "mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
-_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)  # 舊版 server.py（對照用）
+_stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+_stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
 _stubmod("experience_store", register=lambda *a, **k: None)
 
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
@@ -168,6 +171,9 @@ if "claims_hidden" in fn and "claims_hidden" not in fo:  # 12/14 起 feed 多帶
     check("feed claims_hidden is 0", fn.pop("claims_hidden", None) == 0)
 if "ssh_keys" in fn and "ssh_keys" not in fo:  # 12/14 起 feed 多帶 ssh_keys（SSH 鑰匙盤點）；這裡沒人報過
     check("feed ssh_keys is empty", fn.pop("ssh_keys", None) == {})
+for k in ("agents", "mailbox", "mailbox_undo", "seen", "roster"):  # 12/22 起 feed 多帶名單和各家信箱（#90）
+    if k not in fo:
+        fn.pop(k, None)
 # 3.0 起「已讀不是結案」：已讀但寄件人沒結案的交辦仍算待辦（_is_todo）。只有「已讀過的交辦」這一則的 todo 跟著變，
 # 待辦數和 codex 的待辦數各多 1；把這個預期差異還原後，其餘輸出要跟改版前一模一樣。
 chg = [(a.get("subject"), {k for k in set(a) | set(b) if a.get(k) != b.get(k)}) for a, b in zip(fo["messages"], fn["messages"]) if a != b]

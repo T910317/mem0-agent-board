@@ -38,7 +38,9 @@ class FastMCP:
 
 for n in ["mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
-_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+_stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
 ROOT = tempfile.mkdtemp(prefix="expboard-")

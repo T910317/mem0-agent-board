@@ -24,7 +24,9 @@ os.environ.update(RT_STORE="mem0", MEM0_API_KEY="fake", MEM0_URL="http://invalid
                   RT_MSG_ACL="on", RT_OP_WAIT_S="2")
 for name in ("mcp", "mcp.server", "mcp.server.transport_security"):
     _stubmod(name)
-_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+_stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
 _stubmod("experience_store", register=lambda *a, **k: None)
 import server as S
 

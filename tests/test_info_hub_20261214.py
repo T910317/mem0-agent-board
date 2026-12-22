@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import server
+from conftest import mcp_result
 import usage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,13 +151,14 @@ def _run(tool, who="claude", no_digest=False, orig=None):
     from mcp import types
 
     async def plain(name, args):
-        return [types.TextContent(type="text", text='[{"id": "m1"}]')]
+        return mcp_result([types.TextContent(type="text", text='[{"id": "m1"}]')])
 
     t1, t2 = server.current_agent.set(who), server.current_no_digest.set(no_digest)
     old = server._mcp_call_tool_orig
     server._mcp_call_tool_orig = orig or plain
     try:
-        return asyncio.run(server._call_tool_with_bulletin(tool, {}))
+        out = asyncio.run(server._call_tool_with_bulletin(tool, {}))
+        return (out.content, out.structured_content) if out.structured_content else out.content
     finally:
         server._mcp_call_tool_orig = old
         server.current_no_digest.reset(t2)
@@ -189,7 +191,7 @@ def test_digest_after_bulletin_and_structured(db, monkeypatch):
     monkeypatch.setattr(server, "_bulletin_rows_nowait", lambda: [])
 
     async def tup(name, args):
-        return ([types.TextContent(type="text", text='{"a": 1}')], {"result": [1]})
+        return mcp_result([types.TextContent(type="text", text='{"a": 1}')], {"result": [1]})
 
     u, st = _run("x", orig=tup)
     assert u[0].text.startswith("📊") and json.loads(u[1].text) == {"a": 1}

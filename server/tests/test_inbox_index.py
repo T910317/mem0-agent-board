@@ -45,7 +45,10 @@ class FastMCP:
 for n in ["httpx", "starlette", "starlette.concurrency", "starlette.requests", "starlette.responses",
           "mcp", "mcp.server", "mcp.server.transport_security"]:
     _stubmod(n)
-_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)
+_stubmod("mcp.server.fastmcp", FastMCP=FastMCP, Image=_Any)  # 舊版 server.py（對照用）
+_stubmod("mcp.server.mcpserver", MCPServer=FastMCP, Image=_Any)
+_stubmod("mcp.server.mcpserver.exceptions", ToolError=type("ToolError", (Exception,), {}))
+_stubmod("mcp.shared.exceptions", MCPError=type("MCPError", (Exception,), {}))
 _stubmod("experience_store", register=lambda *a, **k: None)
 for k in [k for k in os.environ if k.startswith("MCP_TOKEN_")]:
     del os.environ[k]
