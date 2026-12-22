@@ -157,7 +157,7 @@ BAD = [
     _with(hosts={"spark": {"from": "192.0.2.99/32"}}),
     {"groups": {"x": ["\u212a"]}, "grants": {"@x": {"w680": ["ro"]}}},            # 轉小寫後變成 k 的怪字
     {"grants": {"\u212a": {"w680": ["ro"]}}},
-    '{"grants":' + "[" * 100000 + "]" * 100000 + "}",                             # 巢狀太深
+    pytest.param('{"grants":' + "[" * 100000 + "]" * 100000 + "}", id="nested-too-deep"),  # 不給短名字的話，20 萬字會變成測試名塞進環境變數
     '{"groups": {"ops": ["a"], "ops": ["b"]}, "grants": {"@ops": {"w680": ["ro"]}}}',  # JSON 重複欄位
     '{"groups": {"ops": ["a"], "OPS": ["b"]}, "grants": {"@ops": {"w680": ["ro"]}}}',  # 大小寫不同的同名組
     '{"groups": {"ops": ["a"]}, "grants": {"@ops": {"w680": ["ro"]}, "@OPS": {"w680": ["rw"]}}}',
