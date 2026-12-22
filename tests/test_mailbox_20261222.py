@@ -137,6 +137,18 @@ def test_undo_still_works_after_name_comes_back(db):
     assert server._feed(10)["mailbox_undo"] == {}
 
 
+def test_mail_to_two_retired_names_counts_once_and_old_batches_stay_closed(db):
+    mail(db, "codex", "claude-old,codex-old")
+    old = mail(db, "codex", "claude-old", closed_by="user", closed_reason=server.DEAD_REASON, closed_at="2020-01-01 00:00")
+    mail(db, "codex", "")  # 沒有收件人的壞信：不列成沒名字的信箱
+    b = box()
+    assert sum(x["total"] for x in b.values()) == 1 and "" not in b
+    server._mailbox_close_dead("claude-old")
+    assert server._feed(10)["mailbox_undo"] == {"claude-old": 1}
+    server._mailbox_close_dead("claude-old", undo=True)
+    assert old["metadata"]["closed_by"] == "user"
+
+
 def test_closed_dead_mail_not_archived_until_undo_expires(db):
     m = mail(db, "codex", "claude-old", 24 * 40, needs_action="yes")
     server._mailbox_close_dead("claude-old")

@@ -5417,12 +5417,11 @@ def _archive_due_one(m: dict, now, items: list | None = None) -> bool:
     if (m.get("metadata") or {}).get("ask_opinion") == "yes" and not _closed(m):  # 徵求意見還沒結案
         return False
     md = m.get("metadata") or {}
-    if md.get("closed_reason") == DEAD_REASON:  # 整批收掉的死信留桌上幾天，使用者按「還原」才找得到
-        try:
-            if now - dt.datetime.strptime(md.get("closed_at") or "", "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ) < dt.timedelta(days=DEAD_UNDO_DAYS):
-                return False
-        except (ValueError, TypeError):
-            pass
+    try:
+        if _dead_undoable(m, now):  # 整批收掉的死信留桌上幾天，使用者按「還原」才找得到
+            return False
+    except (ValueError, TypeError):
+        pass
     # 純查收通知不必設期限。沿用逾期判斷的簽收與回覆規則，已查收的通知可照常封存。
     track = md.get("due_at") or (_receipt_only(md) and not _is_test(m)
                                  and now - d < dt.timedelta(days=RECEIPT_HOLD_DAYS))
@@ -5829,6 +5828,19 @@ def _retired(name: str) -> bool:
     return bool(base) and base not in (set(TOKENS.values()) | {"all", "user"} if label else _recipients())
 
 
+def _dead_name(m: dict) -> str:
+    return _canon(_sub(_tos((m.get("metadata") or {}).get("to"))[0])[0])
+
+
+def _dead_undoable(m: dict, now=None) -> bool:
+    """這封是整批收掉的死信，而且還在可以還原的期限內。"""
+    c = _closed(m) or {}
+    if c.get("by") != "user" or c.get("reason") != DEAD_REASON:
+        return False
+    at = dt.datetime.strptime(c["at"], "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
+    return (now or dt.datetime.now(dt.timezone.utc)) - at < dt.timedelta(days=DEAD_UNDO_DAYS)
+
+
 def _each(items: list, fn) -> None:
     """逐封叫 fn；欄位壞掉的舊信（搬家、匯入來的）跳過，不能讓整頁公告欄讀不出來。"""
     for m in items:
@@ -5849,9 +5861,8 @@ def _mailbox_rows(items: list) -> dict:
         if md.get("type") != "message" or _closed(m) or _is_test(m) or md.get("mailbox_nudge"):
             return  # 催信本身不算進去，不然越催欠越多
         tos = _tos(md.get("to"))
-        dead = {_canon(_sub(x)[0]) for x in tos if _retired(x)}
         live = {b for x in tos if not _retired(x) for b in (_canon(_sub(n)[0]) for n in _members(x)) if b != "user"}
-        holders = live or (dead if all(_retired(x) for x in tos) else set())
+        holders = live or ({_dead_name(m)} if all(_retired(x) for x in tos) else set())  # 一封只算在一個退役名字底下，總數才對得上
         if not holders:
             return
         sender = _canon(_sub(md.get("from") or "")[0])
@@ -5907,10 +5918,8 @@ def _dead_closed(items: list) -> dict:
     out = {}
 
     def one(m):
-        c = _closed(m) or {}
-        if c.get("by") == "user" and c.get("reason") == DEAD_REASON:
-            for who in {_canon(_sub(x)[0]) for x in _tos((m.get("metadata") or {}).get("to"))}:
-                out.setdefault(who, []).append(m["id"])
+        if _dead_undoable(m):
+            out.setdefault(_dead_name(m), []).append(m["id"])
 
     _each(items, one)
     return out
