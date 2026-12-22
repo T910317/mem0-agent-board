@@ -3,6 +3,8 @@ import json
 import os
 import sqlite3
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -73,6 +75,40 @@ def test_goldfish_shutdown_replies_to_inflight(monkeypatch):
     assert sent == [("1", False)]  # 只回一次，而且說的是沒審完
 
 
+def test_goldfish_shutdown_waits_for_reply_and_takes_no_more(monkeypatch):
+    r = goldfish.Runner(goldfish.Config({"RELAY_URL": "http://r", "RELAY_TOKEN": "t", "RT_URL": "http://f",
+                                         "GOLDFISH_TOKENS": "codex=tok-abcdef"}))
+    sent, started, calls = [], threading.Event(), []
+
+    def slow(it, a, ok):
+        started.set()
+        time.sleep(0.4)
+        sent.append((it["id"], ok))
+    monkeypatch.setattr(r, "reply", slow)
+    monkeypatch.setattr(goldfish, "materials", lambda *a: [])
+    monkeypatch.setattr(r, "run_goldfish", lambda *a: (0, "判定：PASS"))
+    it = {"id": "1", "label": "codex", "key": "k"}
+    r.inflight[id(it)] = it
+    r.slots.acquire()
+    threading.Thread(target=r.handle, args=(it,), daemon=True).start()
+    started.wait(3)
+    r.abandon()
+    assert sent == [("1", True)]  # 正在寄的等它寄完，不另外回「沒審完」
+    monkeypatch.setattr(r, "http", lambda m, u, *a, **k: calls.append(u) or {"items": [{"id": "2", "label": "codex", "key": "k2"}]})
+    r.once()
+    assert not r.inflight and not any(u.endswith("/ack") for u in calls)  # 關機中領到的不收
+
+
+def test_recall_after_done_still_runs(tmp_path, monkeypatch):
+    d, ran = _dispatcher(tmp_path, monkeypatch, [True])
+    d._once()
+    old = d.http
+    d.http = lambda m, u, *a, **k: ({"items": [{"key": "k!recall", "id": "a" * 36, "label": "codex", "subject": "s"}]}
+                                    if "/wait" in u else old(m, u, *a, **k))
+    d._once()
+    assert ran == ["x", "x"]
+
+
 def test_aggregate_retries_after_failure(tmp_path):
     now = [1_800_000_000.0]
     col = monitor.Collector(db_path=str(tmp_path / "m.db"), now=lambda: now[0])
@@ -96,7 +132,10 @@ def test_aggregate_retries_after_failure(tmp_path):
 
 
 def test_price_date_before_mode():
-    assert "foo" in [c for c, _ in usage._price_candidates("foo-2026-12-01-high")]
+    names = [c for c, _ in usage._price_candidates("foo-2026-12-01-high")]
+    assert names.index("foo-2026-12-01") < names.index("foo")  # 中間的名字也要試，而且先試
+    assert "deepseek-v3" in [c for c, _ in usage._price_candidates("deepseek-v3-thinking")]
+    assert "glm-5-latest" in [c for c, _ in usage._price_candidates("glm-5-latest-high")]
 
 
 def test_window_points_keep_latest():

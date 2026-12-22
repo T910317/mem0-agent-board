@@ -348,6 +348,7 @@ class Runner:
         self.cfg = cfg
         self.slots = threading.BoundedSemaphore(cfg.max_parallel)
         self.inflight: dict = {}  # 已跟轉送站收下、還沒回信的
+        self.sending: set = set()  # 審完、正在回信的（關機要等它們送完）
         self.inflight_lock = threading.Lock()
         self.stop = threading.Event()
         self.last_peek = 0.0
@@ -461,12 +462,16 @@ class Runner:
     def _claim(self, it: dict) -> bool:
         """這封由我回信；已經被 abandon() 接走就回 False（一封只回一次）。"""
         with self.inflight_lock:
-            return self.inflight.pop(id(it), None) is not None
+            if self.inflight.pop(id(it), None) is None:
+                return False
+            self.sending.add(id(it))
+            return True
 
     def abandon(self) -> None:
         """要關了：手上還在審的都已經跟轉送站收下，不會再送來，所以先回信請對方重寄，不能默默不見。"""
-        self.stop.set()
-        with self.inflight_lock:
+        end = time.time() + 8  # docker 預設 10 秒就硬停
+        with self.inflight_lock:  # 跟 once() 收信同一把鎖：設了 stop 之後就不會再收新的
+            self.stop.set()
             left = list(self.inflight.values())
             self.inflight.clear()
         ts = [threading.Thread(target=self.reply, args=(it, "（審查員重開，這份還沒審完，請再寄一次）", False), daemon=True)
@@ -474,7 +479,12 @@ class Runner:
         for t in ts:
             t.start()
         for t in ts:
-            t.join(8)  # docker 預設 10 秒就硬停
+            t.join(max(0.0, end - time.time()))
+        while time.time() < end:  # 已經審完、正在寄判定的，等它寄完
+            with self.inflight_lock:
+                if not self.sending:
+                    return
+            time.sleep(0.05)
 
     def handle(self, it: dict) -> None:
         tag = f"{it.get('label')}：信 {str(it.get('id', ''))[:8]}"
@@ -507,6 +517,9 @@ class Runner:
             if mine or self._claim(it):
                 self.reply(it, f"（跑腿出錯，沒審完：{str(e)[:200]}）", False)
         finally:
+            with self.inflight_lock:
+                self.inflight.pop(id(it), None)
+                self.sending.discard(id(it))
             self.slots.release()
 
     def once(self) -> int:
@@ -525,6 +538,8 @@ class Runner:
             items = (res.get("items") or [])[:free]
             for it in items:
                 with self.inflight_lock:
+                    if self.stop.is_set():  # 要關了：不收也不回報，租約到期轉送站會再交
+                        break
                     self.inflight[id(it)] = it
                 threading.Thread(target=self.handle, args=(it,), daemon=True).start()
                 taken.append(it["key"])

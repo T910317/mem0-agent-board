@@ -370,7 +370,7 @@ class Dispatcher:
                "label": it.get("label", ""), "subject": str(it.get("subject", ""))[:60], "tries": [], "result": "沒人接"}
         tries = st.setdefault("tries", {})
         mid = f'{it.get("label", "")}:{it.get("id", "")}'  # 同一封信可能寄給好幾串，各算各的
-        if mid in st.setdefault("done", {}):
+        if it.get("key") and it["key"] in st.setdefault("done", {}):  # 用 key 認：之後被撤回、或重新叫的，key 不同，要照做
             rec["result"] = "上次已經做完、只是沒回報成功，這次只補回報，不再起 AI"
             rec["ok"] = True
             log(f"{it.get('label')}：信 {rec['id']} {rec['result']}")
@@ -459,12 +459,11 @@ class Dispatcher:
                 rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "id": str(it.get("id", ""))[:8], "label": it.get("label", ""),
                        "subject": str(it.get("subject", ""))[:60], "tries": [], "result": f"出錯：{type(e).__name__}"}
             st.setdefault("history", []).append(rec)
-            mid = f'{it.get("label", "")}:{it.get("id", "")}'
             try:  # 先回報再存檔：存檔失敗也不能讓做完的信再做一次
                 if rec.get("ok"):
-                    st.setdefault("done", {})[mid] = time.time()  # 回報失敗時留著，轉送站再交來就只補回報
+                    st.setdefault("done", {})[it["key"]] = time.time()  # 回報失敗時留著，轉送站再交來就只補回報
                     self.http("POST", f"{self.cfg.relay_url}/ack", {"keys": [it["key"]]})
-                    st["done"].pop(mid, None)
+                    st["done"].pop(it["key"], None)
                 else:
                     self.extend([it["key"]], self.cfg.retry)
             except (urllib.error.URLError, OSError, ValueError) as e:  # 回報不了：租約到期轉送站自己會再交

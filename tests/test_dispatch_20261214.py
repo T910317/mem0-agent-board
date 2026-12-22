@@ -397,7 +397,7 @@ stb = D.load_state(bad)
 check("狀態檔欄位壞掉：重設、照常可用", stb["history"] == [] and "codex" not in stb["cooldown"]
       and D.ready_engines(D.Config({"DISPATCH_ENGINES": "claude,codex"}), stb, 0) == ["claude", "codex"])
 bad.write_text("[1,2]", encoding="utf-8")
-check("狀態檔整個壞掉：重設", D.load_state(bad) == {"cooldown": {}, "history": [], "tries": {}})
+check("狀態檔整個壞掉：重設", D.load_state(bad) == {"cooldown": {}, "history": [], "tries": {}, "done": {}})
 bad.write_text('{"tries": {"a": "abc", "b": 2, "c": true}}', encoding="utf-8")
 check("tries 怪值丟掉", D.load_state(bad)["tries"] == {"b": 2})
 bad.write_text('{"history": [{"tries": "x", "at": 1}], "cooldown": {"claude": {"until": 9e12, "why": 5}}}', encoding="utf-8")

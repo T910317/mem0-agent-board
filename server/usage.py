@@ -1419,8 +1419,11 @@ def _price_candidates(model: str):
     # 只拿掉「模式」尾巴（思考強度、預覽版…），不碰 mini／pro／版本號這種會換價錢的段（金魚 12/14：截斷會套到別的模型的價）
     # 日期也可能藏在模式前面（foo-2026-12-01-high），所以拿掉模式後再看一次日期
     for _ in range(4):
-        m2 = _DATE_TAIL.sub("", _MODE_TAIL.sub("", m))
-        m2 = m2[:-7] if m2.endswith("-latest") else m2
+        m2 = _MODE_TAIL.sub("", m)
+        if m2 == m:  # 一次只拿掉一段，中間的名字也要能對價
+            m2 = _DATE_TAIL.sub("", m)
+        if m2 == m and m.endswith("-latest"):
+            m2 = m[:-7]
         if m2 == m:
             break
         m = m2
