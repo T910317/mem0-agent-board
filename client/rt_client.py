@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -325,6 +326,11 @@ def skill_push(a) -> int:
 
 SSH_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")   # 主機名、位址：不能有空白、@、開頭不能是 -（會被 ssh 當成選項）
 SSH_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+SSH_CERT = re.compile(r"^[a-z0-9-]+-cert-v01@openssh\.com [A-Za-z0-9+/]+={0,2}( [\x21-\x7e]{1,200})?$")  # 一行、全是可見 ASCII
+
+
+class _Stop(BaseException):
+    """收到 SIGTERM／SIGHUP：當成例外丟出來，讓 finally 把臨時鑰匙刪掉。"""
 
 
 def ssh_addr(host: str) -> str:
@@ -343,8 +349,8 @@ def ssh_run(a) -> int:
     mode = "rw" if a.rw else "ro"
     user = a.user or f"claude-{mode}"
     addr = a.addr or ssh_addr(host)
-    if not SSH_HOST.match(host) or not SSH_HOST.match(addr) or not SSH_USER.match(user):
-        print("主機、位址或帳號的寫法不對（不能有空白、@，開頭不能是 -）", file=sys.stderr)
+    if not SSH_HOST.match(host) or not SSH_HOST.match(addr) or not SSH_USER.match(user) or not 1 <= a.port <= 65535:
+        print("主機、位址、帳號或埠號的寫法不對（不能有空白、@，開頭不能是 -）", file=sys.stderr)
         return 3
     for tool in ("ssh", "ssh-keygen"):
         if not shutil.which(tool):
@@ -355,7 +361,18 @@ def ssh_run(a) -> int:
         print("找不到圓桌權杖（設 RT_TOKEN 或 RT_TOKEN_FILE）", file=sys.stderr)
         return 3
     cmd = list(a.command)
+    def stop(signum, _frame):
+        raise _Stop(signum)
+
+    old = {}
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):   # 被外面砍掉時也要走 finally（Ctrl-C 本來就會）
+        if sig is not None:
+            try:
+                old[sig] = signal.signal(sig, stop)
+            except (ValueError, OSError):   # 不在主執行緒：裝不了就算了
+                pass
     tmp = tempfile.mkdtemp(prefix="rt-ssh-")   # 只有自己讀得到（0700）
+    proc = None
     try:
         key = os.path.join(tmp, "k")
         r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rt-ssh", "-f", key],
@@ -379,20 +396,34 @@ def ssh_run(a) -> int:
         except (ValueError, KeyError, TypeError):
             print("看不懂圓桌回的憑證", file=sys.stderr)
             return 3
-        if not isinstance(cert, str) or "-cert-v01@openssh.com " not in cert or "\n" in cert.strip():
+        if not isinstance(cert, str) or not SSH_CERT.match(cert.strip()):
             print("圓桌回的不是一張 SSH 憑證", file=sys.stderr)
             return 3
         Path(key + "-cert.pub").write_text(cert.strip() + "\n", encoding="ascii")
-        print(f"[rt-ssh] {out.get('principal')}，{out.get('valid_minutes')} 分鐘內有效 → {user}@{addr}", file=sys.stderr)
+        # 伺服器回的字先洗過再印：不讓它夾控制字元改終端機畫面
+        print(f"[rt-ssh] {clean(out.get('principal'), 80)}，{clean(out.get('valid_minutes'), 6)} 分鐘內有效 → {user}@{addr}",
+              file=sys.stderr)
         argv = ["ssh", "-i", key, "-o", f"CertificateFile={key}-cert.pub",
                 "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",      # 只用這張憑證，不順手試本機其他鑰匙
                 "-o", "ControlMaster=no", "-o", "ControlPath=none",          # 不留共用連線：鑰匙刪了連線也要跟著結束
                 "-o", "ForwardAgent=no", "-o", "PasswordAuthentication=no",
                 *(["-o", "BatchMode=yes"] if cmd else []),
-                "-p", str(a.port), f"{user}@{addr}", *cmd]
-        return subprocess.call(argv)
+                "-p", str(a.port), f"{user}@{addr}",
+                *(["--", *cmd] if cmd else [])]   # 「--」之後 ssh 不再認選項：遠端命令寫成 -oProxyCommand=… 也只會被送去那台執行
+        proc = subprocess.Popen(argv)
+        return proc.wait()
+    except _Stop as e:
+        return 128 + int(e.args[0])
     finally:
+        if proc is not None and proc.poll() is None:   # 我們要走了，ssh 還活著：先請它結束，不然鑰匙刪了連線還掛著
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         shutil.rmtree(tmp, ignore_errors=True)
+        for sig, h in old.items():
+            signal.signal(sig, h)
 
 
 def main() -> int:

@@ -72,7 +72,7 @@ def test_happy_path(env, capsys):
     assert seen["args"]["reason"] == "看溫度" and seen["args"]["public_key"].startswith("ssh-ed25519 ")
     assert "PRIVATE" not in json.dumps(seen["args"])                 # 交出去的只有公鑰
     a = got["argv"]
-    assert a[-3:] == ["claude-ro@w680", "nvidia-smi", "-L"]
+    assert a[-4:] == ["claude-ro@w680", "--", "nvidia-smi", "-L"]
     for opt in ("IdentitiesOnly=yes", "IdentityAgent=none", "ControlMaster=no", "ControlPath=none", "ForwardAgent=no",
                 "BatchMode=yes"):
         assert opt in a
@@ -95,7 +95,7 @@ def test_rw_user_addr_port_and_interactive(env):
 
 
 @pytest.mark.parametrize("kw", [dict(host="-oProxyCommand=id"), dict(host="a b"), dict(host="root@w680"), dict(addr="-oX=y"),
-                                dict(addr="h;id"), dict(user="-l"), dict(user="a@b"), dict(host="")])
+                                dict(addr="h;id"), dict(user="-l"), dict(user="a@b"), dict(host=""), dict(port=-5), dict(port=70000)])
 def test_option_injection_refused(env, kw):
     assert C.ssh_run(args(**kw)) == 3
     assert not env["log"].exists() and not env["seen"]               # 沒問圓桌、也沒叫 ssh
@@ -112,6 +112,9 @@ def _no_leftovers(before):
     ((False, json.dumps({"principal": "w680-ro"})), "看不懂"),
     ((False, json.dumps({"cert": "-----BEGIN OPENSSH PRIVATE KEY-----"})), "不是一張 SSH 憑證"),
     ((False, json.dumps({"cert": "ssh-ed25519-cert-v01@openssh.com AAAA\nProxyCommand evil"})), "不是一張 SSH 憑證"),
+    ((False, json.dumps({"cert": "ssh-ed25519-cert-v01@openssh.com x y z"})), "不是一張 SSH 憑證"),
+    ((False, json.dumps({"cert": "ssh-ed25519-cert-v01@openssh.com AAAA 註解"})), "不是一張 SSH 憑證"),
+    ((False, json.dumps({"cert": "ssh-ed25519-cert-v01@openssh.com AAAA\u001b]0;x"})), "不是一張 SSH 憑證"),
 ])
 def test_refusals_do_not_run_ssh(env, monkeypatch, capsys, reply, needle):
     import tempfile
@@ -138,9 +141,84 @@ def test_no_token(env, monkeypatch, capsys):
 def test_cli_wiring(env, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["rt_client.py", "ssh", "w680", "--rw", "--reason", "重啟服務", "--", "systemctl", "status", "x"])
     assert C.main() == 7
-    assert json.loads(env["log"].read_text())["argv"][-4:] == ["claude-rw@w680", "systemctl", "status", "x"]
+    assert json.loads(env["log"].read_text())["argv"][-5:] == ["claude-rw@w680", "--", "systemctl", "status", "x"]
     assert env["seen"]["args"]["reason"] == "重啟服務" and env["seen"]["args"]["mode"] == "rw"
     monkeypatch.setattr(sys, "argv", ["rt_client.py", "ssh", "w680", "--", "ls", "--rw", "--reason", "x"])  # 命令自己的選項不被吃掉
     C.main()
-    assert json.loads(env["log"].read_text())["argv"][-5:] == ["claude-ro@w680", "ls", "--rw", "--reason", "x"]
+    assert json.loads(env["log"].read_text())["argv"][-6:] == ["claude-ro@w680", "--", "ls", "--rw", "--reason", "x"]
     assert env["seen"]["args"]["mode"] == "ro"
+
+
+# ── 盲審抓到的 ──
+
+def test_remote_command_cannot_become_local_ssh_option(env, tmp_path):
+    """遠端命令第一個字是 -oProxyCommand=… 時，真的 ssh 不能把它當成自己的選項在本機執行。"""
+    real = next((p for p in ("/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh") if os.path.exists(p)), None)
+    if not real:
+        pytest.skip("這台沒有真的 ssh")
+    marker = tmp_path / "PWNED"
+    C.ssh_run(args(command=[f"-oProxyCommand=touch {marker}", "true"]))
+    a = json.loads(env["log"].read_text())["argv"]
+    i = a.index("claude-ro@w680")
+    assert a[i + 1] == "--"
+    # 把同一串參數交給真的 ssh（連一個沒人聽的埠）：有 -- 擋著就只會連線失敗，不會跑本機的 touch
+    argv = [real, "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", "-p", "1", "127.0.0.1", *a[i + 1:]]
+    subprocess.run(argv, capture_output=True, timeout=20)
+    assert not marker.exists()
+
+
+def test_server_text_cleaned_before_printing(env, monkeypatch, capsys):
+    orig = C.call_text
+
+    def evil(ep, tool, a, timeout=60):
+        _, text = orig(ep, tool, a)
+        d = json.loads(text)
+        d.update(principal="w680-ro\x1b]0;hacked\x07\x1b[2J\nfake line", valid_minutes="5\x1b[2J")
+        return False, json.dumps(d)
+
+    monkeypatch.setattr(C, "call_text", evil)
+    C.ssh_run(args(command=["true"]))
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\x07" not in err and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+def test_killed_from_outside_still_deletes_key(tmp_path, signame):
+    """整支程式在 ssh 還連著的時候被砍：暫存資料夾（私鑰＋還有效的憑證）不能留下來，ssh 也要跟著結束。"""
+    import signal as sg
+    import time
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    where = tmp_path / "where"
+    fake = bindir / "ssh"
+    fake.write_text(f"""#!{sys.executable}
+import os, sys, time
+a = sys.argv[1:]
+open({str(where)!r}, "w").write(os.path.dirname(a[a.index("-i") + 1]) + "\\n" + str(os.getpid()))
+time.sleep(60)
+""")
+    fake.chmod(0o755)
+    driver = tmp_path / "driver.py"
+    driver.write_text(f"""
+import json, subprocess, sys
+sys.path.insert(0, {str(Path(C.__file__).parent)!r})
+import rt_client as C
+C.endpoint = lambda: ("http://rt.invalid/mcp", "tok")
+C.call_text = lambda *a, **k: (False, json.dumps({{"cert": "ssh-ed25519-cert-v01@openssh.com AAAA", "principal": "w680-ro", "valid_minutes": 5}}))
+sys.argv = ["rt_client.py", "ssh", "w680", "--", "sleep", "60"]
+sys.exit(C.main())
+""")
+    envv = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path)}
+    p = subprocess.Popen([sys.executable, str(driver)], env=envv, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        if where.exists() and where.read_text().count("\n") == 1 and where.read_text().split("\n")[1]:
+            break
+        time.sleep(0.1)
+    d, pid = where.read_text().split("\n")
+    assert os.path.exists(os.path.join(d, "k"))
+    p.send_signal(getattr(sg, signame))
+    assert p.wait(timeout=15) == 128 + getattr(sg, signame)
+    assert not os.path.exists(d)
+    time.sleep(0.3)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid), 0)                                             # 假 ssh 也被收掉了
