@@ -937,6 +937,7 @@ def _machines_out(ms):
 
 
 LOCALASK = "localask"  # 雜事改交給本地模型的次數：圓桌的 local_ask 記在 localask，各機自己的腳本用 localask-<機器> 累加
+LOCALASK_OWNER = "圓桌"  # localask 記在圓桌名下：別的身分不能加、不能刪（使用者可以刪）
 
 
 def _is_localask(pid: str, source) -> bool:
@@ -1287,6 +1288,12 @@ def tokens_add(*a, **k) -> dict:
     return _guarded(_tokens_add, *a, **k)
 
 
+def localask_add(out: dict, now: float = None) -> dict:
+    """local_ask 成功一次就記一次；模型回的 token 數是怪值就當 0，次數照記。"""
+    inp, tok = (_tok_int(out.get(k), TOKENS_MAX) or 0 for k in ("input_tokens", "output_tokens"))
+    return tokens_add(LOCALASK, inp, tok, 0, 1, "圓桌代打本地模型", out.get("model") or "", LOCALASK_OWNER, now)
+
+
 def tokens_forget(*a, **k) -> dict:
     return _guarded(_tokens_forget, *a, **k)
 
@@ -1315,6 +1322,8 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
     pid = _txt(provider, 24).lower()
     if not _ID.match(pid) or pid in (MT_ROW, RR_ROW):
         return {"error": "provider 格式不對（小寫英數、_、-，最多 24 字，例如 lmstudio-mini、mlx-max）"}
+    if pid == LOCALASK and agent != LOCALASK_OWNER:
+        return {"error": "localask 由圓桌自己記；各機的腳本請用 localask-<機器>，例如 localask-mini"}
     vals = [_tok_int(input_tokens, TOKENS_MAX), _tok_int(output_tokens, TOKENS_MAX), _tok_int(cache_read, TOKENS_MAX),
             _tok_int(requests, TOKENS_REQ_MAX)]
     if any(v is None for v in vals):
@@ -1330,7 +1339,7 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
         row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
         if not row and pid in set(ORDER) | set(MT_PROVS):
             return {"error": f"{pid} 是保留給收集程式的名字；請換一個（例如 {pid[:18]}-exp）"}
-        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
+        if not row and pid != LOCALASK and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
                                  (TOKENS_SOURCE, now - TOKENS_ACTIVE_DAYS * 86400)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
             return {"error": f"近 {TOKENS_ACTIVE_DAYS} 天在用的累加名字已經有 {TOKENS_PROVIDERS_MAX} 個了，"
                              "請沿用既有的名字，或用 usage_tokens_forget 放掉不用的"}
