@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay as R  # noqa: E402  只借 rpc（呼叫圓桌 MCP）
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 BODY_MAX = 1000  # 圓桌 message_send 本文上限
 SUBJECT_MAX = 80
 DEFAULT_ENGINES = {

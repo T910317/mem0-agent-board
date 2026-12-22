@@ -1,7 +1,7 @@
 # 金魚審查員（轉送站最後一哩，只管無頭身分 codex-*／gemini-*）。docker compose --profile goldfish up -d --build 會建這個映像。
 # 映像裡沒有任何權杖：圓桌權杖由環境變數給跑腿；Codex 登入資料放掛進來的 /codex-home。說明見 README.md「金魚審查員」。
 # Gemini（agy）在 Linux 無頭機器的安裝方式以 Google 官方文件為準，裝好後用 ENGINE_GEMINI 指過去（見 README）。
-FROM node:22-slim
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 ARG CODEX_VERSION=0.177.1
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
  && rm -rf /var/lib/apt/lists/* \

@@ -177,6 +177,7 @@ docker compose exec -T postgres psql -U roundtable -d roundtable -Atc "select co
 
 （`-U`、`-d` 照 `.env` 的 `PG_USER`、`PG_DB`；還在用 Mem0 後端的數 Mem0 的表：`select count(*) from memories`。）
 
+圓桌起來後會自己記一筆「版本更新」，所以還原後多 1 筆是正常的。
 附件（`data/uploads`）、公告欄網頁（`data/ui`）可以用 `ls | wc -l` 比對檔案數。
 
 這個流程在 Ubuntu 24.04 測試機上演練過一次：線上備份、在新資料夾還原後，自我檢查全過，抽查一則還原前寫的記憶搜得到。那次沒有逐筆比對資料，所以只能說基本服務和抽查的資料有恢復。
@@ -185,10 +186,11 @@ docker compose exec -T postgres psql -U roundtable -d roundtable -Atc "select co
 
 ```bash
 git pull
-docker compose up -d --build
+RT_COMMIT=$(git rev-parse --short=12 HEAD) docker compose up -d --build   # 前面那段讓 /health 和版本紀錄寫得出是哪個提交；不帶會記成 unknown
 ./install.sh check
 ```
 
+- 跨大版（例如 2.2.0 → 3.0.0）先看 [README](../README.md#220--300-改了什麼) 的不相容清單。
 - `.env` 和 `data/` 不會被動到。升級前建議先備份。
 - **公告欄網頁不會自動換新**：`data/ui` 裡是你正在用的版本（你可能改過）。要換成新版附的網頁，跑發布工具（預設直接換上正式版；只想先放預覽看加 `--preview-only`）：
 

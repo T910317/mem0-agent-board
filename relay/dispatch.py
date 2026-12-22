@@ -58,7 +58,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import goldfish as G  # noqa: E402  只借遮罩（redact、add_secrets）
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DEFAULT_ENGINES = {
     "claude": "claude -p",
     "codex": "codex exec --skip-git-repo-check -",
