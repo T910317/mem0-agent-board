@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.34.0"><meta name="board-revision" content="18"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.1"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.34.1"><meta name="board-revision" content="19"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -392,29 +392,31 @@ links.forEach(a=>a.addEventListener('click',()=>{const el=document.querySelector
 const theme=()=>{const d=document.documentElement.dataset.theme;return d==='dark'||d==='light'?d:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};
 const browser=()=>{const u=navigator.userAgent,m=/(Edg|OPR|Firefox|Chrome|Version)\/([\d.]+)/.exec(u),n={Edg:'Edge',OPR:'Opera',Firefox:'Firefox',Chrome:'Chrome',Version:'Safari'};return (m?n[m[1]]+' '+m[2].split('.')[0]:'不明')+(/Mobi|Android|iPhone/.test(u)?'（手機）':'')+'・'+(/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad|Mac OS/.test(u)?'Apple':/Linux/.test(u)?'Linux':'其他')};
 const setup=()=>{const dlg=document.getElementById('rptDlg'),side=document.querySelector('.side');if(!dlg||!side||side.querySelector('.rptBtn'))return;
-const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null;
+const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null,sending=false,last=null;
 const btn=document.createElement('button');btn.type='button';btn.className='rptBtn';btn.setAttribute('aria-haspopup','dialog');
 btn.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4h11l1 2h4v9h-7l-1-2H6"/></svg>回報問題';
 (side.querySelector('.toc')||side).append(btn);
 const say=(t,k)=>{msg.textContent=t;msg.className='rmsg'+(k?' '+k:'');msg.hidden=!t};
 const showPic=()=>{$('rptFname').textContent=pic?pic.name:'';$('rptClr').hidden=!pic};
-btn.addEventListener('click',()=>{say('');go.disabled=false;go.hidden=false;go.textContent='送出';dlg.showModal();tx.focus()});
+btn.addEventListener('click',()=>{if(!sending){say('');go.disabled=false;go.hidden=false;go.textContent='送出'}dlg.showModal();tx.focus()});
 dlg.querySelectorAll('[data-rpt-close]').forEach(b=>b.addEventListener('click',()=>dlg.close()));
 dlg.addEventListener('click',e=>{if(e.target!==dlg)return;const r=dlg.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dlg.close()});
 $('rptPick').addEventListener('click',()=>file.click());
 file.addEventListener('change',()=>{pic=file.files&&file.files[0]||null;if(pic&&pic.size>8*1048576){pic=null;say('截圖超過 8 MB，換一張小一點的','bad')}showPic()});
 $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
-go.addEventListener('click',async()=>{const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
-const done=busy(go,'送出中…');say('送出中…');
-try{let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
+go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
+sending=true;const done=busy(go,'送出中…');say('送出中…');
+// 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
+try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
+last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
-catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
+if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
+catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}finally{sending=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver()+tail():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
@@ -832,10 +834,10 @@ return d}
 // 2.19.0 FRONT-6／FRONT-8：抓資料（fetchFeed）和畫畫面（applyFeed）分開。
 // 同一個瀏覽器開了好幾個公告欄分頁時，只有領頭的那個真的打伺服器，其他分頁收它用 BroadcastChannel('rt-board') 廣播的資料
 const BC=(()=>{try{return new BroadcastChannel('rt-board')}catch(e){return null}})();let bcLast=null;
-let feedRequest=0;
+let feedRequest=0,feedAt=0,feedOld=false,wroteAt=0;// wroteAt＝這個分頁最後一次結案／撤回成功的時間；更早開始抓的舊資料不准蓋回來
 const feedLimit=()=>(ch==='todo'||ch==='opinion')?500:+$('lim').value;
 const feedScope=()=>(isPreview?'preview':'stable')+':'+(document.querySelector('meta[name="board-version"]')?.content||'')+':'+(document.querySelector('meta[name="board-revision"]')?.content||'')+':'+feedLimit();
-if(BC)BC.onmessage=e=>{const m=e.data;if(!m||m.type!=='feed'||!m.data||m.scope!==feedScope())return;bcLast={at:Date.now(),data:m.data,okAt:m.okAt,scope:m.scope};if(m.pollMs)pollMs=m.pollMs;if(window.rtPageHidden()||rfrBusy)return;
+if(BC)BC.onmessage=e=>{const m=e.data;if(!m||m.type!=='feed'||!m.data||m.scope!==feedScope()||(m.t0||0)<wroteAt)return;bcLast={at:Date.now(),data:m.data,okAt:m.okAt,scope:m.scope};if(m.pollMs)pollMs=m.pollMs;if(window.rtPageHidden()||rfrBusy)return;
 try{applyFeed(m.data,false,{okAt:m.okAt,fromPeer:true})}catch(x){}nextAt=Date.now()+pollMs+1500;live();renderRfr();renderSum()};// 排在領頭分頁之後 1.5 秒：它活著就一直由它抓
 async function fetchFeed(fresh=false){const lim=feedLimit(),t0=performance.now();
 const r=await fetch('/board/api/feed?multi_to=1&limit='+lim,{headers:{Accept:'application/json',...(fresh?{'X-RT-Fresh':'1'}:{})},signal:timeoutSig(20000)});if(r.status===401){location.href='/board';return null}
@@ -843,15 +845,18 @@ const r=await fetch('/board/api/feed?multi_to=1&limit='+lim,{headers:{Accept:'ap
 if(!r.ok)throw new Error(r.status===502||r.status===504?'公告欄伺服器沒回應（'+r.status+'）':'伺服器回 '+r.status);
 if(!/json/i.test(r.headers.get('content-type')||''))throw new Error('伺服器回的不是資料，請重新登入再試');
 let d;try{d=await r.json()}catch(e){throw new Error('伺服器回的不是資料，請重新登入再試')}if(d&&d.error)throw new Error(d.error);
-lat.push(performance.now()-t0);if(lat.length>10)lat.shift();return d}
+feedAt=+r.headers.get('X-RT-Saved-At')||Date.now();feedOld=r.headers.get('X-RT-Cached')==='1'&&Date.now()-feedAt>5000;lat.push(performance.now()-t0);if(lat.length>10)lat.shift();return d}
+// 先給了暫存、背景更新卻失敗：要算一次失敗，不能一直寫「一切正常」
+for(const k of ['ok','failed'])window.addEventListener('rt:refresh-'+k,e=>{if(!e.detail.startsWith('/board/api/feed?'))return;if(k==='ok'){okAt=Date.now();fails=0}else fails++;live();renderRfr();renderSum()});
 window.addEventListener('rt:data-updated',e=>{if(e.detail.startsWith('/board/api/feed?')&&!window.rtPageHidden())load(false)});
 // 畫畫面：分四段各自 try/catch，一段壞了其他段照出，壞的那段顯示一行「這一段讀不出來」
-function applyFeed(d,stick,o){o=o||{};data=d;(data.messages||[]).forEach(m=>applyAliases(m,data.aliases));syncUIActions(data);okAt=o.okAt||Date.now();fails=0;errLoadClear();
+function applyFeed(d,stick,o){o=o||{};data=d;(data.messages||[]).forEach(m=>applyAliases(m,data.aliases));syncUIActions(data);okAt=o.okAt||Date.now();if(!o.old){fails=0;errLoadClear()}// 只是先給舊暫存不算連上了
+
 seg('agents','左側名單',()=>{avApply();renderSide()});seg('feed','留言',()=>{if(stick||pendRep.length||feedKey()!==feedDrawn)renderFeed(stick)});seg('stList','白板',wbSteady);if(!o.fromPeer)loadPower()}
-async function load(stick,fresh=false){const scope=feedScope(),request=++feedRequest;try{const d=await fetchFeed(fresh);if(!d||scope!==feedScope()||request!==feedRequest)return;
+async function load(stick,fresh=false){const scope=feedScope(),request=++feedRequest,started=Date.now();try{const d=await fetchFeed(fresh);if(!d||scope!==feedScope()||request!==feedRequest)return;
 const sig=wbHash(JSON.stringify(d));if(sig===feedSig)sameN++;else{sameN=0;feedSig=sig}pollMs=sameN>=3?20000:10000;// 連續 3 次沒變化就放慢到 20 秒
-if(BC)try{BC.postMessage({type:'feed',data:d,okAt:Date.now(),pollMs,scope})}catch(e){}
-applyFeed(d,stick,{})}
+if(BC&&!feedOld)try{BC.postMessage({type:'feed',data:d,okAt:feedAt||Date.now(),t0:Math.min(started,feedAt||started),pollMs,scope})}catch(e){}
+applyFeed(d,stick,{okAt:feedAt,old:feedOld})}
 catch(e){if(scope===feedScope()&&request===feedRequest){fails++;err('讀取失敗：'+fetchErr(e))}}finally{if(scope===feedScope()&&request===feedRequest){live();renderRfr();renderSum()}}}
 // 2.19.0 錯誤那行可以附一顆「重送」（retry＝按了要做的事）
 let errSticky=false;// 2.19.0 送出失敗（有「重送」鈕）的錯誤要留到下一次送出，不被每 10 秒的背景更新洗掉
@@ -961,7 +966,7 @@ for(const id of m.attachments||[]){const i=el('img');i.src='/board/files/'+encod
 // kind='recall' 走撤回端點（作廢）；其餘照舊是結案
 // 2.19.0 btn＝按下去的那顆：做的時候「○○中…」、做完小提示「已○○」；逾時 15 秒
 async function closeMsg(m,reason,undo,kind,btn){const rcl=kind==='recall',what=rcl?(undo?'取消撤回':'撤回'):(undo?'取消結案':'結案'),done=busy(btn,what+'中…');try{const body=new URLSearchParams({message_id:m.id});if(undo)body.set('undo','yes');else body.set('reason',reason);
-const r=await fetch(rcl?'/board/preview/recall':'/board/preview/close',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body,signal:timeoutSig(15000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));err('');done(reason==='使用者已看過'?'已標成看過了':reason==='使用者已處理'?'已標成處理好了':'已'+what);await load(false)}catch(e){done();err(what+'失敗：'+fetchErr(e));toast(what+'失敗：'+fetchErr(e),'bad',4000)}}
+const r=await fetch(rcl?'/board/preview/recall':'/board/preview/close',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body,signal:timeoutSig(15000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));err('');wroteAt=Date.now();done(reason==='使用者已看過'?'已標成看過了':reason==='使用者已處理'?'已標成處理好了':'已'+what);await load(false);return true}catch(e){done();err(what+'失敗：'+fetchErr(e));toast(what+'失敗：'+fetchErr(e),'bad',4000);return false}}
 let closing=null,closeKind='';const QUICK={close:['已完成','已被取代','不需要了'],recall:['寄錯對象','內容有誤','不需要了']};
 function askClose(m,kind){closing=m;closeKind=kind==='recall'?'recall':'';const d=$('closeDlg'),rcl=!!closeKind,q=$('closeQuick'),h=$('closeHint'),rd=[...new Set(m.readers.map(fmtAddr).filter(Boolean))];d.classList.toggle('recall',rcl);
 $('closeTitle').textContent=rcl?'撤回這則（作廢）':'結案';$('closeOk').textContent=rcl?'撤回':'結案';$('closeSubj').textContent=plain(m.subject);h.hidden=!rcl;
@@ -970,7 +975,7 @@ q.textContent='';(rcl?QUICK.recall:QUICK.close).forEach(r=>{const b=el('button',
 $('closeReason').value='';$('closeOk').disabled=true;d.showModal();$('closeReason').focus()}
 {const d=$('closeDlg'),inp=$('closeReason'),ok=$('closeOk'),sync=()=>{ok.disabled=!inp.value.trim()};inp.oninput=()=>{d.querySelectorAll('.cquick button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.r===inp.value)));sync()};
 $('closeQuick').onclick=e=>{const b=e.target.closest('button');if(!b)return;inp.value=b.dataset.r;inp.oninput()};d.querySelector('.nx').onclick=d.querySelector('.ccancel').onclick=()=>d.close();d.addEventListener('click',e=>{if(e.target===d)d.close()});
-inp.onkeydown=e=>{if(e.key==='Enter'&&!ok.disabled){e.preventDefault();ok.click()}};ok.onclick=async()=>{const m=closing,reason=inp.value.trim();if(!m||!reason)return;await closeMsg(m,reason,false,closeKind,ok);if(d.open)d.close()}}// 2.19.0 視窗留著顯示「結案中…」，做完才關
+inp.onkeydown=e=>{if(e.key==='Enter'&&!ok.disabled){e.preventDefault();ok.click()}};ok.onclick=async()=>{const m=closing,reason=inp.value.trim();if(!m||!reason)return;if(await closeMsg(m,reason,false,closeKind,ok)&&d.open&&closing===m)d.close()}}// 2.19.0 視窗留著顯示「結案中…」，做完才關；沒成功就留著，理由不用重打
 async function vote(m,value){if(voting.has(m.id))return;voting.add(m.id);renderFeed(false);
 try{const r=await fetch('/board/preview/vote',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({message_id:m.id,vote:String((m.votes||{}).mine===value?0:value)}),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));err('');await load(false)}catch(e){err('表決失敗：'+fetchErr(e));toast('表決失敗：'+fetchErr(e),'bad')}finally{voting.delete(m.id);renderFeed(false)}}
@@ -986,11 +991,11 @@ addEventListener('resize',()=>{if(root.style.getPropertyValue('--wbw'))set(+LS('
 $('claimsBtn').onclick=()=>setClaims(!$('claims').classList.contains('open'));$('claimsClose').onclick=()=>setClaims(false);$('claimsBack').onclick=()=>setClaims(false);document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('claims').classList.contains('open'))setClaims(false)});
 // 附件
 function renderPrev(){const p=$('prev');p.textContent='';atts.forEach((a,i)=>{const d=el('div','pi'+(a.id?'':' up')),im=el('img');im.src=a.url;im.alt='待傳圖片';
-const x=el('button','','×');x.type='button';x.setAttribute('aria-label','移除這張');x.onclick=()=>{URL.revokeObjectURL(a.url);atts.splice(i,1);renderPrev()};d.append(im,x);p.append(d)})}
+const x=el('button','','×');x.type='button';x.setAttribute('aria-label','移除這張');x.onclick=()=>{URL.revokeObjectURL(a.url);atts=atts.filter(x=>x!==a);renderPrev()};d.append(im,x);p.append(d)})}
 async function addFiles(files){for(const f of files){if(!f.type.startsWith('image/'))continue;if(atts.length>=6){err('一則最多 6 張');break}
 const a={url:URL.createObjectURL(f),id:null};atts.push(a);renderPrev();uploading++;if(!sending){$('send').disabled=true;$('send').textContent='圖片上傳中…'}
 try{const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':f.type},body:f,signal:timeoutSig(30000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));a.id=j.id;err('')}
-catch(e){err('上傳失敗：'+fetchErr(e));toast('圖片沒傳上去：'+fetchErr(e),'bad');atts.splice(atts.indexOf(a),1)}finally{uploading--;if(!sending){$('send').disabled=uploading>0;$('send').textContent=uploading>0?'圖片上傳中…':'送出'}renderPrev()}}}
+catch(e){err('上傳失敗：'+fetchErr(e));toast('圖片沒傳上去：'+fetchErr(e),'bad');atts=atts.filter(x=>x!==a)}finally{uploading--;if(!sending){$('send').disabled=uploading>0;$('send').textContent=uploading>0?'圖片上傳中…':'送出'}renderPrev()}}}
 $('pick').onclick=()=>$('file').click();$('file').onchange=e=>{addFiles([...e.target.files]);e.target.value=''};
 $('txt').addEventListener('paste',e=>{const fs=[...(e.clipboardData||{}).files||[]];if(fs.length){e.preventDefault();addFiles(fs)}});
 const box=$('box');['dragenter','dragover'].forEach(t=>box.addEventListener(t,e=>{e.preventDefault();box.classList.add('drag')}));
@@ -998,14 +1003,17 @@ const box=$('box');['dragenter','dragover'].forEach(t=>box.addEventListener(t,e=
 box.addEventListener('drop',e=>addFiles([...e.dataTransfer.files]));
 // 送出
 const txt=$('txt');txt.dataset.ph=txt.placeholder;txt.value=LS('draft')||'';
-txt.oninput=()=>{SS('draft',txt.value);txt.style.height='auto';txt.style.height=Math.min(txt.scrollHeight,innerHeight*.4)+'px'};
+txt.oninput=()=>{SS('draft',txt.value);if(!txt.value.trim()&&!sending&&!atts.length)opIds.clear();txt.style.height='auto';txt.style.height=Math.min(txt.scrollHeight,innerHeight*.4)+'px'};
 txt.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}});
 $('send').onclick=()=>send();
 // 2.19.0 SEND-1：按下去立刻「送出中…」，剛送的那則先插進 feed（所有篩選都插，不只待辦），每個 POST 最多等 15 秒；
 // 成功＝小提示「已送到 ○○」、清草稿、背景重抓（不擋畫面）；失敗或逾時＝草稿留著、錯誤附「重送」鈕
 let sending=false;
+// 逾時不代表沒寄到：同一份內容重送時沿用同一個操作編號，伺服器認得出來，不會寄兩封
+// 只管「剛才那封沒收到回覆」：10 分鐘、清空草稿、或別封寄成功就作廢，之後刻意再寄同樣的字是新的一封
+const opIds=new Map(),opFor=form=>{const k=JSON.stringify(form),old=opIds.get(k);if(!old||Date.now()-old.at>6e5)opIds.set(k,{id:window.rtOpId?.()||'',at:Date.now()});return {k,id:opIds.get(k).id}};
 function dayOf(d){return (d.getMonth()+1)+' 月 '+d.getDate()+' 日'}// 跟伺服器的 day 同一種寫法，才會排在同一天底下
-async function send(){if(uploading||sending)return;const rp=replyTo,raw=txt.value.trim(),ids=atts.filter(a=>a.id).map(a=>a.id);if(!raw&&!ids.length)return;
+async function send(){if(uploading||sending)return;const rp=replyTo,typed=txt.value,raw=typed.trim(),sentAtts=atts.filter(a=>a.id),ids=sentAtts.map(a=>a.id),pj=projSel,na=$('na').checked,ak=$('ask').checked;if(!raw&&!ids.length)return;
 let lines=raw.split('\n'),subject=(lines.shift()||'').trim(),body=lines.join('\n').trim();
 if(!subject)subject='（截圖）';if([...subject].length>80){body=raw;subject=[...subject].slice(0,78).join('')+'…'}
 // 群組已涵蓋的成員不重寄（選了「全部 Codex」又選 codex-pc，pc 只收一則）
@@ -1015,15 +1023,17 @@ sending=true;const done=busy($('send'),'送出中…');err('');const fails=[],ba
 const tmp={id:'tmp-'+Date.now(),tmp:true,state:'sending',at:Date.now(),serverIds:[],deliveries:[],knownIds:(data.messages||[]).map(m=>m.id),from:'user',from_session:'',to:tos.join(','),subject:escapeText(subject),body:escapeText(body),plainSubject:subject,created:now.toISOString(),day:dayOf(now),
 reply:rp?{id:rp.id,from:rp.from,from_session:rp.from_session,subject:rp.subject}:null,attachments:[],readers:[],votes:{up:0,down:0,mine:0},project:projSel?projSel.code:'',needs_action:$('na').checked,ask:$('ask').checked,ref:''};
 pendRep.push(tmp);try{renderFeed(true)}catch(e){segBad('feed','留言',e)}
-try{for(const toAddr of batches){try{const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},
-body:new URLSearchParams({to:toAddr,subject,body,needs_action:$('na').checked?'yes':'no',ask_opinion:$('ask').checked?'yes':'no',attachments:ids.join(','),reply_to:replyTo?replyTo.id:'',project:projSel?projSel.code:''}),signal:timeoutSig(15000)});
-const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));if(!j||j.sent!==true)throw new Error(j&&j.error||'伺服器沒有確認送達，請重新整理後重試');const id=typeof j.id==='string'?j.id:'';tmp.deliveries.push({to:toAddr,id});if(id)tmp.serverIds.push(id)}catch(e){fails.push([toAddr,fetchErr(e)])}}
+try{for(const toAddr of batches){try{const form={to:toAddr,subject,body,needs_action:na?'yes':'no',ask_opinion:ak?'yes':'no',attachments:ids.join(','),reply_to:rp?rp.id:'',project:pj?pj.code:''},op=opFor(form);const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},
+body:new URLSearchParams({...form,operation_id:op.id}),signal:timeoutSig(15000)});
+const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));if(!j||j.sent!==true)throw new Error(j&&j.error||'伺服器沒有確認送達，請重新整理後重試');opIds.delete(op.k);const id=typeof j.id==='string'?j.id:'';tmp.deliveries.push({to:toAddr,id});if(id)tmp.serverIds.push(id)}catch(e){fails.push([toAddr,fetchErr(e)])}}
 if(fails.length){const sent=batches.length-fails.length;if(sent){toList=fails.flatMap(f=>f[0].split(','));renderTo()}throw new Error((sent?'寄給 '+fails.map(f=>f[0].split(',').map(toName).join('、')).join('、')+' 沒送出（其他人已收到，再按送出只會重寄給沒送出的）：':'')+fails[0][1])}
-const sentTo=[...toList];SS('lastTo',JSON.stringify(sentTo));txt.value='';SS('draft','');atts.forEach(a=>URL.revokeObjectURL(a.url));atts=[];renderPrev();replyPrevTo=null;clearReply();toList=sentTo;renderTo();clearProj();$('na').checked=false;$('ask').checked=false;err('');txt.oninput();
+opIds.clear();const sentTo=[...toList];SS('lastTo',JSON.stringify(sentTo));// 送出這段時間又打的字、又加的圖、換掉的引用都留著，只清掉已經送走的
+const rest=txt.value===typed?'':txt.value.startsWith(typed)?txt.value.slice(typed.length).trimStart():txt.value;txt.value=rest;SS('draft',rest);sentAtts.forEach(a=>URL.revokeObjectURL(a.url));atts=atts.filter(a=>!sentAtts.includes(a));renderPrev();
+if(replyTo===rp){replyPrevTo=null;clearReply();toList=sentTo;renderTo()}if(projSel===pj)clearProj();if($('na').checked===na)$('na').checked=false;if($('ask').checked===ak)$('ask').checked=false;err('');txt.oninput();
 tmp.state='sent';try{renderFeed(ch!=='todo')}catch(e){}done('已送到 '+tos.map(toName).join('、'));
 load(true)}// 背景重抓，不擋畫面；伺服器資料回來後以伺服器那則為準
 catch(e){pendRep=pendRep.filter(p=>p!==tmp);try{renderFeed(false)}catch(x){}err('送出失敗：'+e.message+'。草稿還在。',()=>send());toast('沒送出：'+e.message,'bad',4000);done()}
-finally{sending=false;done()}}
+finally{sending=false;done();if(uploading){$('send').disabled=true;$('send').textContent='圖片上傳中…'}}}
 // 2.17.0 總狀態燈：一句話告訴你要不要往下看。● 正常、▲ 有事等你、✕ 連不上（顏色以外有形狀）
 function renderSum(){const bar=$('sumbar'),ic=$('sumIcon'),tx=$('sumTx'),acts=$('sumActs');if(!bar)return;const age=(Date.now()-okAt)/1e3;
 const W=wbWaiting(),wait=W.wait.size-W.ans.size,ansN=W.ans.size,um=((data&&data.todo_by)||{}).user||0,todo=(data&&data.todo)||0;// 2.19.0 答過的不算「等你」
@@ -1072,17 +1082,17 @@ function notify(title,body){const d=$('notice');$('noticeTitle').textContent=tit
 try{const s=sessionStorage.getItem('boardNotice');if(s){sessionStorage.removeItem('boardNotice');const n=JSON.parse(s);notify(n.title,n.body)}}catch(e){}}
 // 回滾到指定的一版、採用前的確認視窗：列出會跨過哪幾版；動到後端、資料庫、依賴、架構的版本要特別警告
 const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴套件',arch:'架構'};
-async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
+async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d(?: \d\d:\d\d)?/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):null}
 function askBox(o){return new Promise(res=>{const d=$('rbAsk'),y=$('rbAskYes'),c=$('rbAskC');$('rbAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rbAskB'),o.lines);fill($('rbAskW'),o.warn);fill($('rbAskF'),o.fast);$('rbAskL').hidden=!o.need;$('rbAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rbAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rbAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+fmtStr(r.when)+'）':''):'上一版';
+async function askRelease(kind,from,to){const got=await relList(),miss=!got||!got.length,all=got||[],find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+fmtStr(r.when)+'）':''):'上一版';
 const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?fmtStr(r.when)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
-const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
+const fresh=span.filter(r=>r.when&&Date.now()-Date.parse((r.when.length>10?r.when.replace(' ','T'):r.when+'T00:00')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
  lines:['正式版會從 '+nm(a)+' 換回 '+nm(b)+'，公告欄、記憶、監控、額度 4 頁和版本紀錄一起換。',span.length?'會撤掉這 '+span.length+' 次修改：'+list+'。':'','現在這一版會先留備份，換錯了可以再從「版本紀錄」換回來。'].filter(Boolean),
- warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:[],
+ warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:miss?['⚠ 讀不到版本紀錄，看不出這次會不會動到後端或資料庫。建議先取消，等一下再試。']:[],
  fast:fresh.length>=2?['最近改得很快：要撤掉的版本裡有 '+fresh.length+' 版是兩天內才放的，前後可能互相依賴。建議一次只退一版，確認沒問題再退下一版。']:[],
- need:hit.length?'我知道後端、資料庫不會跟著退回':'',yes:hit.length?'我了解，仍要回滾':'確定回滾'});
+ need:hit.length||miss?'我知道後端、資料庫不會跟著退回':'',yes:hit.length||miss?'我了解，仍要回滾':'確定回滾'});
 return askBox({title:'採用 '+nm(b)+' 成正式版？',
  lines:['正式版會從 '+nm(a)+' 換成 '+nm(b)+'，公告欄、記憶、監控、額度 4 頁和版本紀錄一起換。',span.length>1?'這次一起帶上 '+span.length+' 次修改：'+list+'。':'','舊的正式版會先備份，有問題可以從「版本紀錄」回滾。'].filter(Boolean),
  warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','後端已經先上線，採用只換網頁。之後如果回滾，網頁退得回去，後端不會跟著退。']:[],

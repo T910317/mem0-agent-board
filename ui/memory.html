@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.22.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.34.0"><meta name="memory-revision" content="18"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.1"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="memory-version" content="2.34.1"><meta name="memory-revision" content="19"><meta name="memory-footnotes" content="1"><meta name="viewport" content="width=device-width,initial-scale=1">
 <script>/* X02 預設深色：rt.theme 是四頁共用的深色／淺色；記憶頁選「跟著系統」另記 rt.theme.mem=system；都沒選過就是深色 */try{var t=localStorage.getItem("rt.theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;else if(localStorage.getItem("rt.theme.mem")!=="system")document.documentElement.dataset.theme="dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <title>圓桌記憶｜預覽</title><style>
 :root{color-scheme:light dark;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#5b6577;--bd:#d4d8df;--ac:#2456d6;--hover:rgba(0,0,0,.04);--ok:#0f7a4b;--pv:#7a3fc4;--warn:#c2410c}
@@ -315,29 +315,31 @@ links.forEach(a=>a.addEventListener('click',()=>{const el=document.querySelector
 const theme=()=>{const d=document.documentElement.dataset.theme;return d==='dark'||d==='light'?d:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')};
 const browser=()=>{const u=navigator.userAgent,m=/(Edg|OPR|Firefox|Chrome|Version)\/([\d.]+)/.exec(u),n={Edg:'Edge',OPR:'Opera',Firefox:'Firefox',Chrome:'Chrome',Version:'Safari'};return (m?n[m[1]]+' '+m[2].split('.')[0]:'不明')+(/Mobi|Android|iPhone/.test(u)?'（手機）':'')+'・'+(/Windows/.test(u)?'Windows':/Android/.test(u)?'Android':/iPhone|iPad|Mac OS/.test(u)?'Apple':/Linux/.test(u)?'Linux':'其他')};
 const setup=()=>{const dlg=document.getElementById('rptDlg'),side=document.querySelector('.side');if(!dlg||!side||side.querySelector('.rptBtn'))return;
-const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null;
+const $=id=>document.getElementById(id),tx=$('rptTx'),file=$('rptFile'),msg=$('rptMsg'),go=$('rptGo');let pic=null,sending=false,last=null;
 const btn=document.createElement('button');btn.type='button';btn.className='rptBtn';btn.setAttribute('aria-haspopup','dialog');
 btn.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4h11l1 2h4v9h-7l-1-2H6"/></svg>回報問題';
 (side.querySelector('.toc')||side).append(btn);
 const say=(t,k)=>{msg.textContent=t;msg.className='rmsg'+(k?' '+k:'');msg.hidden=!t};
 const showPic=()=>{$('rptFname').textContent=pic?pic.name:'';$('rptClr').hidden=!pic};
-btn.addEventListener('click',()=>{say('');go.disabled=false;go.hidden=false;go.textContent='送出';dlg.showModal();tx.focus()});
+btn.addEventListener('click',()=>{if(!sending){say('');go.disabled=false;go.hidden=false;go.textContent='送出'}dlg.showModal();tx.focus()});
 dlg.querySelectorAll('[data-rpt-close]').forEach(b=>b.addEventListener('click',()=>dlg.close()));
 dlg.addEventListener('click',e=>{if(e.target!==dlg)return;const r=dlg.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dlg.close()});
 $('rptPick').addEventListener('click',()=>file.click());
 file.addEventListener('change',()=>{pic=file.files&&file.files[0]||null;if(pic&&pic.size>8*1048576){pic=null;say('截圖超過 8 MB，換一張小一點的','bad')}showPic()});
 $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
-go.addEventListener('click',async()=>{const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
-const done=busy(go,'送出中…');say('送出中…');
-try{let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
+go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
+sending=true;const done=busy(go,'送出中…');say('送出中…');
+// 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
+try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||''}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att}),signal:timeoutSig(15000)});
+last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
-tx.value='';pic=null;file.value='';showPic();done();say('');go.textContent='已送出';go.disabled=true}
-catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}})};
+if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
+catch(e){done();say('沒送出：'+fetchErr(e)+'。描述還在，按「重送」再試一次。','bad');go.textContent='重送';go.disabled=false}finally{sending=false}})};
 /* 2.16.5 版號收進版本紀錄：完整版號放在「版本紀錄」鈕的提示和版本紀錄視窗開頭 */
 const verText=()=>{const el=document.querySelector('.releasebar [data-ui-version]');const s=el?el.textContent.trim():'';return /^v\d/.test(s)?s:(ver()?'v'+ver():'')};
 const verTip=()=>{const bar=document.querySelector('.releasebar');if(!bar)return;const which=bar.querySelector('[data-release-which]')||bar.querySelector('[data-release-state]');if(which&&!bar.querySelector('[data-release-which]'))which.classList.add('rbwhich');
@@ -401,17 +403,17 @@ try{const s=sessionStorage.getItem('boardNotice');if(s){sessionStorage.removeIte
 // 回滾到指定的一版、採用前的確認視窗：列出會跨過哪幾版；動到後端、資料庫、依賴、架構的版本要特別警告
 const IMPACT={backend:'後端程式',db:'資料庫或資料格式',deps:'依賴套件',arch:'架構'},PAGES='公告欄、記憶、監控、額度 4 頁';
 async function releaseDoc(){const t=await get(versionsUrl);return t?new DOMParser().parseFromString(t,'text/html'):null}
-async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d \d\d:\d\d/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):[]}
+async function relList(){const doc=await releaseDoc();return doc?[...doc.querySelectorAll('section.rel[data-rev]')].map(s=>{const h=s.querySelector('h3'),p=s.querySelector('p');return{rev:+s.dataset.rev,v:h&&h.childNodes[0]?h.childNodes[0].textContent.trim():'',when:((p&&p.textContent||'').match(/\d{4}-\d\d-\d\d(?: \d\d:\d\d)?/)||[''])[0],impact:(s.dataset.impact||'').split(',').filter(k=>IMPACT[k])}}):null}
 function askBox(o){return new Promise(res=>{const d=$('rlAsk'),y=$('rlAskYes'),c=$('rlAskC');$('rlAskT').textContent=o.title;const fill=(box,lines)=>{box.textContent='';lines.forEach(t=>box.append(el('p','',t)));box.hidden=!lines.length};fill($('rlAskB'),o.lines);fill($('rlAskW'),o.warn);fill($('rlAskF'),o.fast);$('rlAskL').hidden=!o.need;$('rlAskLt').textContent=o.need;c.checked=false;y.textContent=o.yes;y.className=o.warn.length?'danger':'go';y.disabled=Boolean(o.need);c.onchange=()=>{y.disabled=Boolean(o.need)&&!c.checked};let done=false;const end=v=>{if(done)return;done=true;if(d.open)d.close();res(v)};y.onclick=()=>end(true);$('rlAskNo').onclick=()=>end(false);d.onclose=()=>end(false);d.showModal();$('rlAskNo').focus()})}
-async function askRelease(kind,from,to){const all=await relList(),find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
+async function askRelease(kind,from,to){const got=await relList(),miss=!got||!got.length,all=got||[],find=r=>all.find(x=>x.rev===r),nm=r=>r?r.v+(r.when?'（'+r.when.slice(5)+'）':''):'上一版';
 const span=all.filter(r=>kind==='rollback'?r.rev>to&&r.rev<=from:r.rev>from&&r.rev<=to),a=find(from),b=find(to),list=span.map(nm).join('、'),bv=b&&b.v||(kind==='rollback'?'上一版':'這一版');
 const hit=span.filter(r=>r.impact.length),what=[...new Set(hit.flatMap(r=>r.impact))].map(k=>IMPACT[k]).join('、'),hitTx=hit.map(r=>r.v+'（'+(r.when?r.when.slice(5)+'，':'')+r.impact.map(k=>IMPACT[k]).join('、')+'）').join('、');
-const fresh=span.filter(r=>r.when&&Date.now()-Date.parse(r.when.replace(' ','T')+':00'+window.RT_TZS)<48*3600e3);
+const fresh=span.filter(r=>r.when&&Date.now()-Date.parse((r.when.length>10?r.when.replace(' ','T'):r.when+'T00:00')+':00'+window.RT_TZS)<48*3600e3);
 if(kind==='rollback')return askBox({title:'回滾到 '+nm(b)+'？',
  lines:[PAGES+'會一起換回 '+bv+'。','正式版會從 '+nm(a)+' 換回 '+nm(b)+'。',span.length?'會撤掉這 '+span.length+' 次修改：'+list+'。':'','現在這一版會先留備份，換錯了可以再從「版本紀錄」換回來。'].filter(Boolean),
- warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:[],
+ warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','這個按鈕只換回網頁，伺服器程式、資料庫、套件都不會跟著退回。舊網頁配上新的後端，可能有按鈕沒反應、欄位顯示不出來，或資料看起來對不上。','後端要一起退，得另外請 AI 處理，不能只靠這裡。']:miss?['⚠ 讀不到版本紀錄，看不出這次會不會動到後端或資料庫。建議先取消，等一下再試。']:[],
  fast:fresh.length>=2?['最近改得很快：要撤掉的版本裡有 '+fresh.length+' 版是兩天內才放的，前後可能互相依賴。建議一次只退一版，確認沒問題再退下一版。']:[],
- need:hit.length?'我知道後端、資料庫不會跟著退回':'',yes:hit.length?'我了解，仍要回滾':'確定回滾'});
+ need:hit.length||miss?'我知道後端、資料庫不會跟著退回':'',yes:hit.length||miss?'我了解，仍要回滾':'確定回滾'});
 return askBox({title:'採用 '+nm(b)+' 成正式版？',
  lines:[PAGES+'會一起換成 '+bv+'。','正式版會從 '+nm(a)+' 換成 '+nm(b)+'。',span.length>1?'這次一起帶上 '+span.length+' 次修改：'+list+'。':'','舊的正式版會先備份，有問題可以從「版本紀錄」回滾。'].filter(Boolean),
  warn:hit.length?['⚠ 特別注意：'+hitTx+' 有動到'+what+'。','後端已經先上線，採用只換網頁。之後如果回滾，網頁退得回去，後端不會跟著退。']:[],
@@ -972,7 +974,13 @@ return rest.length?groupHtml(tab,g,i,rest):''}).join('');
 h+=body||((waitCards.length||doneRows.length)?'<p class="empty">這一頁的都處理好了。</p>':'<p class="empty">這裡沒有東西。</p>');
 if(waitCards.length)h+='<section class="group" id="rvWait"><details class="gwrap" open><summary><h3>等別人回覆</h3><span class="tag amber">⚑ '+waitCards.length+' 項</span><span class="sub">對方回了會顯示在卡片上</span></summary>'+waitCards.join('')+'</details></section>';
 if(doneRows.length)h+='<section class="group" id="rvDone"><details class="gwrap"><summary><h3>已完成</h3><span class="sub">'+doneRows.length+' 項，點開看結果</span></summary>'+doneRows.join('')+'</details></section>';
-Q('#rvPanel').innerHTML=h;syncReviewControls()}
+// 看原文裡補充寫到一半的框：重畫後放回原位，字才不會不見
+const keep=[...document.querySelectorAll('#rvPanel .fbox')].map(x=>{const o=x.closest('[data-fid]'),c=x.closest('.card');return{x,card:c&&c.id,fid:o&&o.dataset.fid}});
+Q('#rvPanel').innerHTML=h;
+for(const k of keep){const c=k.card&&document.getElementById(k.card),o=c&&k.fid&&[...c.querySelectorAll('[data-fid]')].find(y=>y.dataset.fid===k.fid),add=o&&o.querySelector('.fadd');if(!add)continue;// 認記憶編號，不認第幾筆：換了清單也不會寫進別筆
+add.after(k.x);add.hidden=true;for(let p=o.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true}
+syncReviewControls()}
+window.rtHasDraft=()=>Object.values(drafts).some(x=>String(x||'').trim());// 切到別的分類時草稿不在畫面上，換版自動重載前也要算
 function renderHead(){Q('#rvTitle').textContent=review.title||'記憶審核';
 const sel=Q('#rvPick');sel.hidden=list.length<2;sel.innerHTML=list.map(r=>'<option value="'+esc(r.id)+'"'+(r.id===rid?' selected':'')+'>'+esc(r.title)+(r.open?'（'+r.open+' 項沒選）':'')+'</option>').join('');
 let h='';if(dry)h+='<div class="banner test">這是測試清單：按了會照常打勾、沉下去，但不會改記憶，也不會發留言。</div>';
@@ -1050,9 +1058,10 @@ function actionError(e,prefix){
   else showErr(prefix+e.message);
 }
 const toExp=choice=>curTab==='chatgpt'&&choice!=='skip';// 寫進經歷區：刪不掉，送出前先給幾秒取消
-function pend(text,go){let left=UNDO_SEC;const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;b.hidden=false;b.textContent='取消（'+left+'）';
-b.onclick=()=>{clearInterval(toastTimer);t.hidden=true;setBusy(false);toast('取消了，沒有寫進去',null)};
-toastTimer=setInterval(()=>{left--;if(left<=0){clearInterval(toastTimer);t.hidden=true;go()}else b.textContent='取消（'+left+'）'},1000)}
+let pending=false;// 倒數中：別的提示不准搶走這一格，不然倒數會被取消、按鈕鎖死
+function pend(text,go){let left=UNDO_SEC;const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);pending=true;Q('#rvToastText').textContent=text;t.hidden=false;b.hidden=false;b.textContent='取消（'+left+'）';
+b.onclick=()=>{pending=false;clearInterval(toastTimer);t.hidden=true;setBusy(false);toast('取消了，沒有寫進去',null)};
+toastTimer=setInterval(()=>{left--;if(left<=0){pending=false;clearInterval(toastTimer);t.hidden=true;go()}else b.textContent='取消（'+left+'）'},1000)}
 function act(id,choice,text){submitChoices([id],choice,text,false)}
 function bulk(gi,choice){
   const group=review.tabs.find(t=>t.key===curTab).groups[gi];
@@ -1099,8 +1108,8 @@ async function undo(ctx,tokens){
     actionError(e,'復原沒有全部成功：');
   }finally{setBusy(false)}
 }
-function hideToast(){clearInterval(toastTimer);Q('#rvToast').hidden=true}
-function toast(text,onUndo){const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
+function hideToast(){if(pending)return;clearInterval(toastTimer);Q('#rvToast').hidden=true}
+function toast(text,onUndo){if(pending)return;const t=Q('#rvToast'),b=Q('#rvUndo');clearInterval(toastTimer);Q('#rvToastText').textContent=text;t.hidden=false;
 if(!onUndo){b.hidden=true;toastTimer=setInterval(hideToast,2500);return}
 let left=UNDO_SEC;b.hidden=false;b.textContent='復原（'+left+'）';b.onclick=onUndo;
 toastTimer=setInterval(()=>{left--;if(left<=0)hideToast();else b.textContent='復原（'+left+'）'},1000)}
