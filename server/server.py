@@ -2320,11 +2320,19 @@ def _repliers(m: dict, items: list, after=None) -> set:
     return got
 
 
+def _sender_gone(m: dict) -> bool:
+    """寄件人已退役（權杖拿掉了）：回信寄不出去，他也不會來結案，再催收件人只會永遠掛著。
+    信照樣列到讀過為止；權杖加回來就恢復成欠回覆。"""
+    return _retired((m.get("metadata") or {}).get("from") or "")
+
+
 def _owed(m: dict, items: list, active: set | None = None) -> list:
     """還欠回覆的收件人：徵求意見＝還沒回的（含沒連線的，逾期就是要讓人看到誰失聯）；一般要動手的信＝收件人裡
     還沒有 reply_to 回覆的那幾位（ACK 只是讀了，不算回）。寄給某一串（身分:串名）的要那一串回才算；寄給身分或群組的，
-    成員任何一串回都算（寄件人自己不算）。使用者不在這裡催。"""
+    成員任何一串回都算（寄件人自己不算）。使用者不在這裡催。寄件人已退役的信沒有人欠。"""
     md = m.get("metadata") or {}
+    if _sender_gone(m):
+        return []
     op = _opinions(m, items, active)
     if op is not None:  # 沒連線的只在「點名寄給他」時算欠（像失聯的對帳對象）；群組／all 裡沒連線的不擋
         named = {_canon(x) for x in _tos(md.get("to")) if x not in _groups() and x != "all"}
@@ -2736,7 +2744,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
         thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
         op = _opinions(m, thread, active)
         closed = _closed(m)
-        owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
+        owe = bool(op) and not closed and not _sender_gone(m) and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出（寄件人退役了就不用）
         notice = _recall_notice(m, me, tag)  # 讀過才被撤回：再列一次叫他停手
         od = _overdue(m, thread, None, active) if md.get("due_at") else None
         late = bool(od) and any(_for_me(x, me) and (not label or _sub(x)[1] in ("", label)) for x in od["owed"])

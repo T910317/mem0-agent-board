@@ -93,6 +93,27 @@ def test_late_only_when_overdue(db):
     assert (box()["gemini"]["owe"], box()["gemini"]["late"]) == (2, 1)
 
 
+def test_mail_from_retired_sender_owes_nothing(db, monkeypatch):
+    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat()
+    ask = mail(db, "old-pc", "gemini", 100, needs_action="yes", ask_opinion="yes", read_by="gemini")
+    due = mail(db, "old-pc", "gemini", 100, needs_action="yes", due_at=past, read_by="gemini")
+    new = mail(db, "old-pc", "gemini", 1, needs_action="yes", ask_opinion="yes")
+    live = mail(db, "codex", "gemini", 100, needs_action="yes", due_at=past, read_by="gemini")
+
+    def inbox():
+        tok = server.current_agent.set("gemini")
+        try:
+            return {m["id"] for m in server.inbox()}
+        finally:
+            server.current_agent.reset(tok)
+
+    assert inbox() == {new["id"], live["id"]}  # 沒讀過的照樣看得到；還活著的寄件人照樣欠
+    assert box()["gemini"]["owe"] == 1
+    assert [x for x in db if server._overdue(x, db)] == [live]  # 不再往上催
+    monkeypatch.setitem(server.TOKENS, "t9", "old-pc")  # 權杖加回來就恢復
+    assert inbox() == {ask["id"], due["id"], new["id"], live["id"]}
+
+
 def test_dead_mail_only_when_everyone_retired(db):
     mail(db, "codex", "claude-old:nav")
     mail(db, "codex", "claude-old,gemini")  # 還有活人收：算 gemini 的，不算死信
