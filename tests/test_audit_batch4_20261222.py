@@ -270,12 +270,10 @@ def test_locked_database_loses_nothing_and_exam_still_runs(tmp_path):
 
 # ── 額度 ──
 @pytest.fixture
-def quota(tmp_path):
-    old = usage._db if hasattr(usage, "_db") else None
+def quota(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "_db", None)  # 測完還原，不讓別的測試看到這裡的額度
     usage._conn(str(tmp_path / "u.db"))
-    yield 1_798_000_000.0
-    if old is not None:
-        usage._db = old
+    return 1_798_000_000.0
 
 
 def test_reset_window_no_longer_warns(quota):
