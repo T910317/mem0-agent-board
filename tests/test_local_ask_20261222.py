@@ -162,3 +162,14 @@ def test_busy_never_falls_through_to_send(monkeypatch):
     monkeypatch.setattr(local_llm, "busy", lambda: True)
     monkeypatch.setattr(local_llm, "ask", lambda *a: sent.append(a) or {})
     assert server.local_ask("摘要", text="x").get("busy") and not sent
+
+
+@pytest.mark.parametrize("sep", [" ", "\n", "\t"])  # 換行也要抓得到：不能掃 JSON 編碼過的字
+def test_secret_in_closing_reason_is_not_sent(env, monkeypatch, sep):
+    """結案理由也會一起送給模型，裡面有憑證一樣不能送。"""
+    i = str(uuid.uuid4())
+    monkeypatch.setattr(server._MemoryBatch, "read",
+                        lambda self, k: {"id": k, "text": "請幫忙", "closed": {"reason": "權杖" + sep + "ghp_" + "a1B2" * 9}})
+    calls = env("x")
+    r = server.local_ask("分類", ids=i)
+    assert i in r["skipped"] and not calls

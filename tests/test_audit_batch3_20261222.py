@@ -275,6 +275,20 @@ def test_redact_more_key_names(s, leak):
     assert leak not in G.redact(s)
 
 
+@pytest.mark.parametrize("s", ["password:" + " " * 300 + "hunter2x", "password" + " " * 5000 + "= hunter2x",
+                               "password" + "\n" * 300 + ": hunter2x"])
+def test_redact_long_whitespace_still_masked(s):
+    """鍵名和值中間隔很多空白，也要遮。"""
+    assert "hunter2x" not in G.redact(s)
+
+
+def test_redact_long_whitespace_is_fast():
+    t = time.time()
+    for s in ("password" + " " * 200000, "password:" + " " * 200000 + ",", ("a_token" + " " * 300) * 700):
+        G.redact(s)
+    assert time.time() - t < 5
+
+
 def test_redact_long_text_is_fast():
     t = time.time()
     for s in ("a_" * 40000, "a.b-" * 20000, "token" * 16000, " " * 80000):
