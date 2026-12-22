@@ -69,16 +69,16 @@ MIN_PREFIX = {4: 16, 6: 48}  # from 最寬只到 /16（IPv4）、/48（IPv6）�
 def _cidrs(v) -> str:
     """from 欄：逗號隔開的 IP 或 CIDR。任何一段不合法就整份權限表報錯（寧可拒簽，也不要悄悄變成不限來源）。"""
     if not isinstance(v, str):
-        raise CertError("權限表 hosts.<主機>.from 要是一段文字（例如 192.168.100.99/32）")
+        raise CertError("權限表 hosts.<主機>.from 要是一段文字（例如 192.0.2.99/32）")
     out = []
     for part in v.split(","):
         part = part.strip()
         if not part:
             continue
         try:
-            net = ipaddress.ip_network(part, strict=True)  # 192.168.100.99/2 這種主機位元不為零的打錯寫法直接拒
+            net = ipaddress.ip_network(part, strict=True)  # 192.0.2.99/2 這種主機位元不為零的打錯寫法直接拒
         except ValueError:
-            raise CertError("權限表 hosts.<主機>.from 有一段不是合法的 IP／CIDR（例如 192.168.100.99/32），整份權限表先停用")
+            raise CertError("權限表 hosts.<主機>.from 有一段不是合法的 IP／CIDR（例如 192.0.2.99/32），整份權限表先停用")
         if net.prefixlen < MIN_PREFIX[net.version]:
             raise CertError("權限表 hosts.<主機>.from 的網段太寬（IPv4 最寬 /16、IPv6 最寬 /48），整份權限表先停用")
         out.append(str(net))
@@ -97,7 +97,7 @@ def _host_key(h) -> str:
 def load_acl(path: str) -> dict:
     """權限表（JSON）。每次簽發都重讀，使用者改完不用重開。格式：
     {"max_minutes": 15,
-     "hosts": {"w680": {"from": "192.168.100.99/32"}},          # 選填：這台的憑證只准從哪些位址用
+     "hosts": {"w680": {"from": "192.0.2.99/32"}},          # 選填：這台的憑證只准從哪些位址用
      "grants": {"claude-chat": {"w680": ["ro"]}, "codex-vm228": {"w680": ["ro", "rw"]}}}
     任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過）整份報錯、一張都不簽：
     寫錯時寧可全停，也不要悄悄放寬。
@@ -140,7 +140,7 @@ def load_acl(path: str) -> dict:
         if hn in hosts_cfg:
             raise CertError("權限表 hosts 裡同一台主機出現兩次（大小寫不同也算），整份權限表先停用")
         if not isinstance(cfg, dict):
-            raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.168.100.99/32\"}")
+            raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.0.2.99/32\"}")
         if not cfg:
             raise CertError("權限表 hosts.<主機> 是空的；不限制來源就整台拿掉，不要留空物件")
         if set(cfg) - {"from", "snapshot"}:
