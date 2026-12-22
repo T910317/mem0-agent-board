@@ -107,7 +107,7 @@ st = rp.stalled.get("board-ui:12345678-0000") or {}
 check("叫滿歸到暫時還沒解決時記下原寄件人、還沒通知", st.get("from_raw") == "codex-pc" and st.get("notified") is False)
 sent.clear()
 check("然後寄給原寄件人", rp.dropped_check(now=1100.0) == 1 and sent[0][1]["to"] == "codex-pc")
-check("版號 1.3.0", R.VERSION == "1.3.0")
+check("叫醒員要的轉送站版本（1.3.0 起）", tuple(map(int, R.VERSION.split("."))) >= (1, 3, 0))
 
 # 交滿 MAX_ATTEMPTS 那條路也記原寄件人（佇列項目本來就帶 from_raw）
 rp = relay_for("d5", MAX_ATTEMPTS="1", LEASE_SECONDS="1")
