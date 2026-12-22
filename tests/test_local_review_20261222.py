@@ -244,3 +244,20 @@ def test_goldfish_process_replies_before_exit_on_sigterm(tmp_path):
         p.kill()
         srv.shutdown()
     assert len(got) == 1 and "請再寄一次" in json.loads(got[0])["params"]["arguments"]["body"]
+
+
+def test_probe_host_ipv6(tmp_path):
+    fn = [x for x in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if x.startswith("probe_host()")][0]
+    for bind, want in (("::1", "[::1]"), ("[::1]", "[::1]"), ("::", "127.0.0.1"), ("192.0.2.5", "192.0.2.5"), ("", "127.0.0.1")):
+        out = subprocess.run(["bash", "-c", f'envget() {{ printf %s "{bind}"; }}\n{fn}\nprobe_host'], capture_output=True, text=True).stdout
+        assert out == want, bind
+
+
+def test_door_rule_covers_moving_folders():
+    assert "搬移" in server.DOOR_RULE and "機器:資料夾" in server.DOOR_RULE
+
+
+def test_adopt_warns_without_release_notes():
+    for n in ("board", "memory", "monitor", "usage"):
+        t = (ROOT / "ui" / f"{n}.html").read_text(encoding="utf-8")
+        assert "看不出這次改了什麼" in t.split("title:'採用 '", 1)[1][:900], n

@@ -137,8 +137,8 @@ def _agent_for(authorization: str):
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 
-DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"
-             "（一項一張，寫「機器:服務」，不要整台），做完 claim_release；只查記憶不算查過。"
+DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、搬移、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"
+             "（一項一張，寫「機器:服務」或「機器:資料夾」，不要整台），做完 claim_release；只查記憶不算查過。"
              "開工先看 inbox，讀完就 message_ack，做完用 reply_to 回；收工更新進度卡。")
 
 mcp = FastMCP(
