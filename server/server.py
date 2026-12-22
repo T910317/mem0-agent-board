@@ -32,6 +32,7 @@ import urllib.parse
 
 import anyio
 import httpx
+import local_llm
 import secret_rules
 import diagnostics as _diag
 import project_refs
@@ -136,9 +137,9 @@ def _agent_for(authorization: str):
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("agent", default="")
 current_no_digest: contextvars.ContextVar[bool] = contextvars.ContextVar("no_digest", default=False)  # 請求帶 X-RT-Digest: 0（腳本用戶端）就不夾發布站摘要
 
-DOOR_RULE = ("動手改共用的機器、服務、資料夾或檔案（含刪除、搬移、安裝、重啟）之前：先 claim_check，"
-             "再 claim_create 掛牌（一項一張，target 寫「機器:服務」或「機器:資料夾」，不要整台），做完 claim_release。"
-             "開工先看 inbox；只查記憶不算查過門牌。")
+DOOR_RULE = ("動共用的機器、服務、資料夾或檔案（含刪除、安裝、重啟）前：先 claim_check 再 claim_create 掛牌"
+             "（一項一張，寫「機器:服務」，不要整台），做完 claim_release；只查記憶不算查過。"
+             "開工先看 inbox，讀完就 message_ack，做完用 reply_to 回；收工更新進度卡。")
 
 mcp = FastMCP(
     "roundtable-memory",
@@ -2664,6 +2665,13 @@ def _thread_rows(mid, replies: dict) -> list:
     return out
 
 
+def _ticket_rows(md: dict, by_id: dict) -> list:
+    """審查信對應的審查單：判定記在單子上，_owed 要看得到它，不然判過的人還是會被算成欠。"""
+    ref = str(md.get("ref") or "")
+    t = by_id.get(ref[7:]) if ref.startswith("ticket:") else None
+    return [t] if t else []
+
+
 def _session_sub_ids() -> set:
     return {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
 
@@ -2725,7 +2733,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
                 continue
             # 舊行為：整個身分共用，任何一串 ACK 過就算讀過
             read = me in readers or any(r.startswith(me + ":") for r in readers)
-        thread = _thread_rows(m.get("id"), replies)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
+        thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)  # 只拿這封的回覆（和寄件人追問的回覆），不再每封都翻全部
         op = _opinions(m, thread, active)
         closed = _closed(m)
         owe = bool(op) and not closed and (me in op["pending"] or (bool(tag) and tag in op["pending"]))  # 徵求意見還沒回：就算 ACK 過也繼續列出
@@ -6139,7 +6147,7 @@ def _each(items: list, fn) -> None:
 
 def _mailbox_rows(items: list) -> dict:
     """{身分: [(留言, 沒讀, 欠, 逾期)]}，舊到新。全部收件人都退役的信才放進退役名字底下；還有活人收的由活人處理。"""
-    _, replies, active = _msg_index(items)
+    by_id, replies, active = _msg_index(items)
     now = dt.datetime.now(dt.timezone.utc)
     out = {}
 
@@ -6156,7 +6164,7 @@ def _mailbox_rows(items: list) -> dict:
         read = {_sub(_canon(r))[0] for r in _readers(m)}
         owed, late = set(), False
         if (md.get("needs_action") == "yes" or md.get("ask_opinion") == "yes") and not md.get("escalation_of"):
-            thread = _thread_rows(m.get("id"), replies)
+            thread = _thread_rows(m.get("id"), replies) + _ticket_rows(md, by_id)
             if not _chain_resolved(m, thread):
                 for x in _owed(m, thread, active):
                     who = {_canon(_sub(n)[0]) for n in _members(x)}
@@ -8550,6 +8558,11 @@ def _curate_stats(weeks=12) -> dict:
     data = _cur.stats(items, _archive_list(), weeks=weeks, tz=LOCAL_TZ, archive_cap=cap)
     data.setdefault("archive", {})["keep_days"] = dict(ARCHIVE_KEEP_DAYS)  # 0＝永久保留；網頁照實際設定寫，不寫死
     data["ops"] = _cur.ops_stats(items)
+    if _monitor is not None:  # 監控讀不到不影響報表
+        try:
+            data["ops"]["tools"] = _monitor.tool_coverage()
+        except Exception as e:
+            data["ops"]["tools"] = {"error": f"{type(e).__name__}"}
     data["quiz"] = _quiz_summary()
     data.update({"enabled": True, "mode": _curate_mode(), "last_run": _curate_last()})
     return data
@@ -8559,7 +8572,8 @@ def _curate_stats(weeks=12) -> dict:
 def memory_stats(weeks: int = 12) -> dict:
     """記憶成長報表：最近幾週（預設 12、最多 52）每週新增／刪除、誰在寫（單週暴增會標 spike）、前 10 大專案與冷專案比例、
     重複率、可信度分布（鎖定／自稱定案／流水帳／隨手記）、封存區離上限多遠、自動整理成績單（自動丟了幾筆、使用者救回幾筆）；
-    ops＝交流層健康度：各類佔比、訊息種類與誰在寫、告示牌（claim）新舊與堆積、最近有動靜卻沒有新進度卡的專案。
+    ops＝交流層健康度：各類佔比、訊息種類與誰在寫、告示牌（claim）新舊與堆積、最近有動靜卻沒有新進度卡的專案；
+    ops.tools＝工具涵蓋率：每個身分近 7 天用過幾種開工該用的工具、缺哪些（伺服器記錄，不是自報）。
     red 有字代表要人注意。只讀，不改任何記憶。"""
     return _curate_stats(weeks)
 
@@ -10189,6 +10203,57 @@ def laya_classify(text: str) -> dict:
     if r.status_code != 200:
         return {"error": f"Laya 回 HTTP {r.status_code}", "detail": data}
     return data
+
+
+@mcp.tool()
+def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
+    """把雜事交給自家的本地模型：摘要、初稿、第一輪盲審、分信。雲端 AI 連不到內網也能用，由圓桌代打，不花雲端額度。
+    mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬字）；或給 ids（圓桌編號，逗號隔開，最多 40 個、合計 6 萬字），圓桌自己讀內容，不必先讀過。
+    分類只吃 ids：回 letters，每封 kind＝純通知／已完成／已過時／還有事要辦／不確定，加一句理由；只是建議，不會動任何信。
+    輸出是草稿，核對過才能用。疑似含密碼或金鑰的不會送。忙線時回 busy=true，等一分鐘再叫。"""
+    if mode == "分類" and not (ids or "").strip():
+        return {"error": "分類請給 ids（圓桌信的編號）"}
+    if bool((text or "").strip()) == bool((ids or "").strip()):
+        return {"error": "text 和 ids 給一種就好"}
+    if TOOL_SERIAL:
+        return {"error": "圓桌開了一次只跑一件（RT_TOOL_SERIAL=1），叫本地模型會卡住大家，先不提供"}
+    if local_llm.busy():  # 忙線就在這裡回，不能再往下叫：鎖可能剛好放開，沒掃過祕密的原文就送出去了
+        return {"error": "本地模型正在忙別的，過一分鐘再試", "busy": True}
+    if not local_llm.enabled() or mode not in local_llm.PROMPTS or len(text or "") > local_llm.MAX_TEXT:
+        return local_llm.ask(mode, text or "x")  # 會被擋的先回錯誤，不白讀資料、不白掃祕密
+    skipped: dict = {}
+    want: list = []
+    if (ids or "").strip():
+        want = list(dict.fromkeys(x for x in re.split(r"[\s,，、]+", ids.strip().lower()) if x))
+        if len(want) > local_llm.MAX_LETTERS:
+            return {"error": f"一次最多 {local_llm.MAX_LETTERS} 個編號"}
+        batch, lines = _MemoryBatch(), []
+        for w in want:
+            try:
+                row = batch.read(w) if _memory_id_prefix(w) else {"error": "編號格式不對"}
+            except _ReadUnavailable as e:
+                row = {"error": str(e)}
+            if row.get("error"):
+                skipped[w] = row["error"]
+            elif secret_rules.find(row.get("text") or ""):
+                skipped[w] = "疑似含密碼或金鑰，沒送"
+            else:
+                item = {"id": w, "date": str(row.get("created") or "")[:10], "text": row.get("text") or ""}
+                if row.get("closed"):
+                    item["closed"] = row["closed"]  # 已結案的要讓模型知道，不然舊請求會被當成還沒做
+                lines.append(json.dumps(item, ensure_ascii=False))
+        want = [w for w in want if w not in skipped]
+        if not want:
+            return {"error": "沒有可以送的內容", "skipped": skipped}
+        text = "\n".join(lines)
+    elif secret_rules.find(text):
+        return {"error": "內容疑似含密碼或金鑰，沒送。請遮掉再試"}
+    out = local_llm.ask(mode, text)
+    if mode == "分類" and not out.get("error"):
+        out["letters"] = local_llm.parse_kinds(out.pop("text"), want)
+    if skipped:
+        out["skipped"] = skipped
+    return out
 
 
 VERSION_PROJECT = "versions"  # 換版紀錄放哪個專案（memory_add 說明裡的換版規矩也寫這個）

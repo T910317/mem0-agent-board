@@ -36,13 +36,13 @@
 > **`main` 目前是 3.0.0-beta.2 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
 > 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 最上面幾段；下表的數字是 2026-12-22 在 `main` 上重數的。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-69-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--beta.2-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是實際跑出來的，不是估的。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
-| MCP 工具 | **69 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 64 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
+| MCP 工具 | **70 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 65 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
 | 伺服器測試 | **40 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的部分 |
 | 　其中儲存層合約測試 | 134 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0、Postgres、拆表版 Postgres 三個後端都跑 |
 | 安全與功能測試 | **950 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
@@ -222,7 +222,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ```markdown
 ## 圓桌
-- 開工先 `inbox` 看留言；負責的專案先 `project_status`，沒有卡就用 `project_set_status` 建一張，收工時更新。
+- 開工先 `inbox` 看留言，讀完一封就 `message_ack` 簽收，做完用 `reply_to` 回原信；負責的專案先 `project_status`，沒有卡就用 `project_set_status` 建一張，收工時更新。
 - 要動機器或共用設定前，先 `claim_check`／`claim_create`，做完 `claim_release`。
 - 做了決定或踩到雷，用 `memory_add` 記下來（type=decision 或 note），別的 AI 就不用再問。
 - 寄信給別的 AI 用 `message_send`；要使用者決定的事寄 to="user"。
@@ -247,7 +247,7 @@ http_headers = { Authorization = "Bearer <權杖>" }
 
 ## AI 怎麼用：一天的流程
 
-工具一共 69 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
+工具一共 70 個，完整說明在 [docs/tools.md](docs/tools.md)。最常用的：
 
 | 什麼時候 | 工具 | 做什麼 |
 |---|---|---|
@@ -321,6 +321,7 @@ docker compose --profile relay up -d --build
 | `MCP_INSTRUCTIONS` | 選配：每個 AI 連上時看得到的一段提示，接在固定的「動手前先掛牌」規矩後面 |
 | `MEM0_RERANK_ENABLED`、`MEM0_RERANK_URL` | 選配：搜尋結果多一道重排序，預設關。（名字沿用歷史，和 Mem0 儲存層無關） |
 | `LAYA_URL` | 選配：客服訊息分類服務的網址；不設就不啟用 `laya_classify` 工具 |
+| `LOCAL_LLM_URL`、`LOCAL_LLM_MODEL`、`LOCAL_LLM_KEY` | 選配：自家本地模型的 OpenAI 相容網址、模型名、金鑰；不設網址就不啟用 `local_ask` 工具。`local_ask` 會把內容送到這個網址，請指自己家的機器 |
 | `MONITOR_ON`、`MONITOR_*` | 運作監控頁。`MONITOR_ON=0` 整個關掉；其餘（資料夾、探測網址、考題時段…）見 `server/monitor.py` 檔頭 |
 | `PC_HOST`、`PC_DNS` | 額度頁判斷收集電腦是否離線用，預設 `PC_HOST=off`（不 ping） |
 | `MCP_ALIASES` | 身分改名時新舊名對應，例如 `claude,claude-laptop`（分號隔組） |

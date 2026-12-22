@@ -1685,3 +1685,39 @@ def monthly(month: str = "", collector: "Collector" = None, now: float = None) -
     cur["prev"] = {k: prev.get(k) for k in ("month", "days_with_data", "calls", "search_ms", "tool_ms", "errors", "writes", "eval")}
     cur["generated"] = _utc(now)
     return cur
+
+
+# ── 工具涵蓋率（2026-12-22）：每個身分近 7 天真的叫過幾種「開工該用的工具」。
+# 數字來自 calls_raw（伺服器自己記的每次呼叫），不是 AI 自報。一種動作有幾支工具都算數的，叫過任一支就算用過。
+# 收信（inbox）不列：轉送站會用各身分的權杖自動叫它，從紀錄分不出是 AI 自己收的；真的讀了信看「簽收」。
+CORE_USES = (("簽收", ("message_ack",)), ("寄信", ("message_send",)),
+             ("查門牌", ("claim_check",)), ("掛門牌", ("claim_create",)), ("進度卡", ("project_status", "project_set_status")),
+             ("查記憶", ("memory_search", "memory_get")), ("寫記憶", ("memory_add", "memory_update")))
+
+
+def tool_coverage(days: int = 7, collector: "Collector" = None, now: float = None) -> dict:
+    """近 days 天（最多 RAW_DAYS-1，原始列只留這麼久）有呼叫過圓桌的每個身分：用過幾種核心動作、缺哪些。
+    失敗的呼叫不算用過；監控自己的考題身分不列。監控沒開或沒資料時 agents 是空的。"""
+    col = collector or COLLECTOR
+    now = col.now() if now is None else now
+    days = max(1, min(int(days), RAW_DAYS - 1))
+    out = {"days": days, "core": [n for n, _ in CORE_USES], "coverage": None, "agents": []}
+    if not os.path.isfile(col.db_path):
+        return out
+    c = sqlite3.connect(f"file:{urllib.parse.quote(col.db_path)}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = c.execute("SELECT agent, tool, count(*) FROM calls_raw WHERE ts > ? AND ts <= ? AND ok = 1 GROUP BY agent, tool",
+                         (now - days * 86400, now)).fetchall()
+    finally:
+        c.close()
+    seen: dict = {}
+    for agent, tool, n in rows:
+        if agent and agent not in POLL_AGENTS:
+            seen.setdefault(agent, {})[tool] = n
+    for agent, tools in seen.items():
+        missing = [name for name, alts in CORE_USES if not any(t in tools for t in alts)]
+        out["agents"].append({"agent": agent, "calls": sum(tools.values()), "used": len(CORE_USES) - len(missing), "missing": missing})
+    out["agents"].sort(key=lambda a: (a["used"], -a["calls"], a["agent"]))
+    if out["agents"]:
+        out["coverage"] = round(sum(a["used"] for a in out["agents"]) / (len(out["agents"]) * len(CORE_USES)), 3)
+    return out

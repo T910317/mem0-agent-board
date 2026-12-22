@@ -50,6 +50,7 @@
 | `MEM0_URL`（`RT_STORE=mem0` 時） | 你指定的 Mem0 |
 | `MEM0_RERANK_ENABLED=1` + `MEM0_RERANK_URL` | 你指定的重排序服務 |
 | `LAYA_URL`、`MONITOR_LAYA_URL` | 你指定的分類模型服務 |
+| `LOCAL_LLM_URL` | 你指定的本地模型；`local_ask` 會把 AI 給的內容、或指定編號的記憶與留言送過去 |
 | `MONITOR_RERANK_URL` | 監控頁探測重排序服務 |
 | `MONITOR_PROBES` | 監控探測你列的服務（只 GET、讀死活與版本欄位） |
 | `PC_HOST`（預設 `off`） | 額度頁 ping 你的收集電腦 |
