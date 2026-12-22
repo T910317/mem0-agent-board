@@ -493,7 +493,7 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
                 got["skipped"].append(pid or "?")
                 continue
             row = c.execute("SELECT info, ts, source FROM meta WHERE provider = ?", (pid,)).fetchone()
-            if row and row[2] == TOKENS_SOURCE:  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
+            if (row and row[2] == TOKENS_SOURCE) or _is_localask(pid, TOKENS_SOURCE):  # usage_tokens_add 累加用的名字：整包快照不收，免得蓋掉累加的數字
                 got["skipped"].append(pid + "（累加用的名字，請改用 usage_tokens_add）")
                 continue
             info = json.loads(row[0]) if row else {}
@@ -936,6 +936,31 @@ def _machines_out(ms):
     return out
 
 
+LOCALASK = "localask"  # 雜事改交給本地模型的次數：圓桌的 local_ask 記在 localask，各機自己的腳本用 localask-<機器> 累加
+LOCALASK_OWNER = "圓桌"  # localask 記在圓桌名下：別的身分不能加、不能刪（使用者可以刪）
+
+
+def _is_localask(pid: str, source) -> bool:
+    return source == TOKENS_SOURCE and (pid == LOCALASK or pid.startswith(LOCALASK + "-"))
+
+
+def _saved_view(c, pids: list, now: float):
+    """本地模型替雲端擋掉幾次請求：成功做完一次算一次。一次都沒有就回 None，頁面不顯示。"""
+    if not pids:
+        return None
+    today = dt.datetime.fromtimestamp(now, _tz())
+    since = (today - dt.timedelta(days=29)).strftime("%Y-%m-%d")
+    out = {"today": 0, "days30": 0, "total": 0, "tokens": 0, "since": ""}
+    for day, n, tok in c.execute(f"SELECT day, SUM(requests), SUM(total) FROM daily WHERE provider IN ({','.join('?' * len(pids))})"
+                                 " GROUP BY day ORDER BY day", pids):
+        out["since"] = out["since"] or day
+        out["total"] += int(n or 0)
+        out["tokens"] += int(tok or 0)
+        out["days30"] += int(n or 0) if day >= since else 0
+        out["today"] += int(n or 0) if day == today.strftime("%Y-%m-%d") else 0
+    return out if out["total"] else None
+
+
 def view(now: float = None, extras: bool = True) -> dict:
     now = time.time() if now is None else now
     with _lock:
@@ -944,6 +969,9 @@ def view(now: float = None, extras: bool = True) -> dict:
         mrow = next((m for m in metas if m[0] == MT_ROW), None)
         rrow = next((m for m in metas if m[0] == RR_ROW), None)
         metas = [m for m in metas if m[0] not in (MT_ROW, RR_ROW)]
+        asks = [m[0] for m in metas if _is_localask(m[0], m[3])]
+        metas = [m for m in metas if m[0] not in asks]  # 不是一家提供商，不混進各家的卡片和圖
+        saved = _saved_view(c, asks, now)
         refresh = _rf_view(c, now)
         settings = _st_view(_st_get(c))
         days = [(dt.datetime.fromtimestamp(now, dt.timezone(dt.timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "8"))))) - dt.timedelta(days=i)).strftime("%Y-%m-%d")
@@ -982,7 +1010,7 @@ def view(now: float = None, extras: bool = True) -> dict:
     resets = [r for r in resets if not _is_five(r)][:RESETS_SHOWN] + five[:RESETS_SHOWN]
     resets.sort(key=lambda r: r["at"], reverse=True)
     res = {"generated": _iso(now), "days": days, "providers": out, "resets": resets, "model_totals": None,
-           "reset_radar": None, "refresh": refresh, "settings": settings, "codex_machines": {}}
+           "reset_radar": None, "refresh": refresh, "settings": settings, "codex_machines": {}, "local_saved": saved}
     for pr in out:  # 各家的 Codex 機器合成一份給頁面底部；同一台出現在兩家時留最近回報的
         for k, v in pr["codex_machines"].items():
             if k not in res["codex_machines"] or (v["hook_last_seen"] or "") >= (res["codex_machines"][k]["hook_last_seen"] or ""):
@@ -1221,7 +1249,7 @@ def overview(now: float = None) -> dict:
     checks = checks[-20:]
     return {"generated_local": _local(float(now)), "timezone": f"UTC{float(os.environ.get('TZ_OFFSET_HOURS', '8')):+g}",
             "alerts": [a["text"] for a in alerts], "alert_keys": [a["key"] for a in alerts],
-            "providers": provs, "crosschecks_24h": checks,
+            "providers": provs, "crosschecks_24h": checks, **({"local_saved": v["local_saved"]} if v["local_saved"] else {}),
             "how_to_crosscheck": "看到自己介面上的額度 % 跟這裡差很多時，用 usage_crosscheck 報上來（只記對帳，不改數字）"}
 
 
@@ -1260,6 +1288,12 @@ def tokens_add(*a, **k) -> dict:
     return _guarded(_tokens_add, *a, **k)
 
 
+def localask_add(out: dict, now: float = None) -> dict:
+    """local_ask 成功一次就記一次；模型回的 token 數是怪值就當 0，次數照記。"""
+    inp, tok = (_tok_int(out.get(k), TOKENS_MAX) or 0 for k in ("input_tokens", "output_tokens"))
+    return tokens_add(LOCALASK, inp, tok, 0, 1, "圓桌代打本地模型", out.get("model") or "", LOCALASK_OWNER, now)
+
+
 def tokens_forget(*a, **k) -> dict:
     return _guarded(_tokens_forget, *a, **k)
 
@@ -1273,6 +1307,8 @@ def _tokens_forget(provider, agent: str = "") -> dict:
         if not row or row[1] != TOKENS_SOURCE:
             return {"error": "這不是 usage_tokens_add 開的名字（收集程式回報的不能刪）"}
         owner = (json.loads(row[0]) or {}).get("created_by") or ""
+        if pid == LOCALASK:
+            owner = LOCALASK_OWNER  # 就算以前有人先開過這個名字，計數也是圓桌的
         if agent not in ("user", owner):
             return {"error": f"只有開這個名字的身分（{owner or '不明'}）或使用者可以放掉"}
         for t in ("meta", "daily", "hourly"):
@@ -1288,6 +1324,8 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
     pid = _txt(provider, 24).lower()
     if not _ID.match(pid) or pid in (MT_ROW, RR_ROW):
         return {"error": "provider 格式不對（小寫英數、_、-，最多 24 字，例如 lmstudio-mini、mlx-max）"}
+    if pid == LOCALASK and agent != LOCALASK_OWNER:
+        return {"error": "localask 由圓桌自己記；各機的腳本請用 localask-<機器>，例如 localask-mini"}
     vals = [_tok_int(input_tokens, TOKENS_MAX), _tok_int(output_tokens, TOKENS_MAX), _tok_int(cache_read, TOKENS_MAX),
             _tok_int(requests, TOKENS_REQ_MAX)]
     if any(v is None for v in vals):
@@ -1303,7 +1341,7 @@ def _tokens_add(provider, input_tokens=0, output_tokens=0, cache_read=0, request
         row = c.execute("SELECT info, source FROM meta WHERE provider = ?", (pid,)).fetchone()
         if not row and pid in set(ORDER) | set(MT_PROVS):
             return {"error": f"{pid} 是保留給收集程式的名字；請換一個（例如 {pid[:18]}-exp）"}
-        if not row and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
+        if not row and pid != LOCALASK and c.execute("SELECT COUNT(*) FROM meta WHERE source = ? AND ts >= ?",
                                  (TOKENS_SOURCE, now - TOKENS_ACTIVE_DAYS * 86400)).fetchone()[0] >= TOKENS_PROVIDERS_MAX:
             return {"error": f"近 {TOKENS_ACTIVE_DAYS} 天在用的累加名字已經有 {TOKENS_PROVIDERS_MAX} 個了，"
                              "請沿用既有的名字，或用 usage_tokens_forget 放掉不用的"}

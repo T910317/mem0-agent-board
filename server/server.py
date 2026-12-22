@@ -10114,7 +10114,8 @@ def usage_tokens_add(provider: str, input_tokens: int = 0, output_tokens: int = 
     圓桌加進今天和這個小時的統計，額度頁和 usage_overview 都看得到。平常聊天做事不用呼叫，給腳本或框架的掛勾用
     （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
     provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
-    name 是看板上顯示的名稱、model 是這次用的模型，都選填。"""
+    name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+    本來要叫雲端、改叫本地模型做完的雜事，provider 用 localask-<機器>：額度頁會算進「本地幫你省了幾次雲端請求」。"""
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
     _guard(provider=provider, name=name, model=model)
@@ -10307,8 +10308,17 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
     elif secret_rules.find(text):
         return {"error": "內容疑似含密碼或金鑰，沒送。請遮掉再試"}
     out = local_llm.ask(mode, text)
-    if mode == "分類" and not out.get("error"):
+    done = not out.get("error")
+    if mode == "分類" and done:
         out["letters"] = local_llm.parse_kinds(out.pop("text"), want)
+        done = any(x["kind"] != "不確定" for x in out["letters"].values())  # 一封都沒分出來，等於沒幫上忙
+    if _usage is not None and done:  # 額度頁「本地幫你省了幾次雲端請求」；記不進去不影響結果
+        try:
+            err = _usage.localask_add(out).get("error")
+        except Exception as e:  # noqa: BLE001
+            err = type(e).__name__
+        if err:
+            print(f"[local_ask] 次數沒記到：{err}", flush=True)
     if skipped:
         out["skipped"] = skipped
     return out

@@ -390,6 +390,7 @@ note 可簡短寫你從哪裡看到的（例如 /usage 畫面）。差超過 10 
 （現成的小工具：client/rt_tokens.py，可以直接吃 OpenAI 相容 API 回的 usage）。
 provider 是你自取的名字（小寫英數、_、-，例如 lmstudio-mini）；收集程式整包回報的那幾家（claude、codex…）不能用。
 name 是看板上顯示的名稱、model 是這次用的模型，都選填。
+本來要叫雲端、改叫本地模型做完的雜事，provider 用 localask-<機器>：額度頁會算進「本地幫你省了幾次雲端請求」。
 
 ### `usage_invoice`
 
