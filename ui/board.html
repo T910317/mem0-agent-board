@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.3"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.34.3"><meta name="board-revision" content="21"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.34.4"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.34.4"><meta name="board-revision" content="22"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -407,12 +407,12 @@ $('rptClr').addEventListener('click',()=>{pic=null;file.value='';showPic()});
 go.addEventListener('click',async()=>{if(sending)return;const d=tx.value.trim();if(!d){say('先寫一句哪裡有問題','bad');tx.focus();return}
 sending=true;const done=busy(go,'送出中…');say('送出中…');
 // 逾時不代表沒寄到：內容沒改就拿同一份、同一個編號重送，伺服器認得出來，不會寄兩封
-try{if(!last||last.d!==d||last.pic!==pic){let att='';if(pic){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':pic.type},body:pic,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||'';if(!att)throw new Error('截圖沒傳上去：伺服器沒給編號')}
+try{if(!last||last.d!==d||last.pic!==pic){const img=pic;let att='';if(img){const r=await fetch('/board/upload',{method:'POST',headers:{'Content-Type':img.type},body:img,signal:timeoutSig(15000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('截圖沒傳上去：'+(j.error||r.status));att=j.id||'';if(!att)throw new Error('截圖沒傳上去：伺服器沒給編號')}
 const test=/^［測試］/.test(d),core=d.replace(/^［測試］\s*/,''),v=ver(),now=new Date().toLocaleString('zh-TW',{timeZone:window.RT_TZ,hour12:false});
 const subject=(test?'［測試］':'')+'［問題回報］'+pageName()+(v?' v'+v:'')+'：'+core.replace(/\s+/g,' ').slice(0,30);
 const info=['','── 自動附上 ──','頁面：'+location.pathname+location.search+location.hash,'版號：'+(v?'v'+v:'不明')+tail(),'時間（當地）：'+now,'視窗：'+innerWidth+'×'+innerHeight,'深淺色：'+(theme()==='dark'?'深色':'淺色'),'瀏覽器：'+browser(),'最近的程式錯誤：'+(errs.length?'\n'+errs.join('\n'):'沒有')].join('\n');
 const body=(d+'\n'+info).slice(0,1000);
-last={d,pic,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
+last={d,pic:img,form:{to:'claude',project:'mem0',needs_action:'yes',subject,body,attachments:att,operation_id:window.rtOpId?.()||''}}}
 const r=await fetch('/board/send',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(last.form),signal:timeoutSig(15000)});
 const j=await r.json().catch(()=>({}));if(!r.ok||!j.sent)throw new Error(j.error||('伺服器回 '+r.status));
 if(tx.value.trim()===d)tx.value='';if(pic===last.pic){pic=null;file.value='';showPic()}last=null;done();say('');go.textContent='已送出';go.disabled=true}
@@ -834,7 +834,7 @@ return d}
 // 2.19.0 FRONT-6／FRONT-8：抓資料（fetchFeed）和畫畫面（applyFeed）分開。
 // 同一個瀏覽器開了好幾個公告欄分頁時，只有領頭的那個真的打伺服器，其他分頁收它用 BroadcastChannel('rt-board') 廣播的資料
 const BC=(()=>{try{return new BroadcastChannel('rt-board')}catch(e){return null}})();let bcLast=null;
-let feedRequest=0,feedAt=0,feedOld=false,wroteAt=0;// wroteAt＝這個分頁最後一次結案／撤回成功的時間；更早開始抓的舊資料不准蓋回來
+let feedRequest=0,feedAt=0,feedBegan=0,feedOld=false,wroteAt=0;// wroteAt＝這個分頁最後一次結案／撤回成功的時間；更早開始抓的舊資料不准蓋回來
 const feedLimit=()=>(ch==='todo'||ch==='opinion')?500:+$('lim').value;
 const feedScope=()=>(isPreview?'preview':'stable')+':'+(document.querySelector('meta[name="board-version"]')?.content||'')+':'+(document.querySelector('meta[name="board-revision"]')?.content||'')+':'+feedLimit();
 if(BC)BC.onmessage=e=>{const m=e.data;if(!m||m.type!=='feed'||!m.data||m.scope!==feedScope()||(m.t0||0)<wroteAt)return;bcLast={at:Date.now(),data:m.data,okAt:m.okAt,scope:m.scope};if(m.pollMs)pollMs=m.pollMs;if(window.rtPageHidden()||rfrBusy)return;
@@ -845,7 +845,7 @@ const r=await fetch('/board/api/feed?multi_to=1&limit='+lim,{headers:{Accept:'ap
 if(!r.ok)throw new Error(r.status===502||r.status===504?'公告欄伺服器沒回應（'+r.status+'）':'伺服器回 '+r.status);
 if(!/json/i.test(r.headers.get('content-type')||''))throw new Error('伺服器回的不是資料，請重新登入再試');
 let d;try{d=await r.json()}catch(e){throw new Error('伺服器回的不是資料，請重新登入再試')}if(d&&d.error)throw new Error(d.error);
-feedAt=+r.headers.get('X-RT-Saved-At')||Date.now();feedOld=r.headers.get('X-RT-Cached')==='1'&&Date.now()-feedAt>5000;lat.push(performance.now()-t0);if(lat.length>10)lat.shift();return d}
+feedAt=+r.headers.get('X-RT-Saved-At')||Date.now();feedBegan=+r.headers.get('X-RT-Began')||0;feedOld=r.headers.get('X-RT-Cached')==='1'&&Date.now()-feedAt>5000;lat.push(performance.now()-t0);if(lat.length>10)lat.shift();return d}
 // 先給了暫存、背景更新卻失敗：要算一次失敗，不能一直寫「一切正常」
 for(const k of ['ok','failed'])window.addEventListener('rt:refresh-'+k,e=>{if(!e.detail.startsWith('/board/api/feed?'))return;if(k==='ok'){okAt=Date.now();fails=0}else fails++;live();renderRfr();renderSum()});
 window.addEventListener('rt:data-updated',e=>{if(e.detail.startsWith('/board/api/feed?')&&!window.rtPageHidden())load(false)});
@@ -855,7 +855,7 @@ function applyFeed(d,stick,o){o=o||{};data=d;(data.messages||[]).forEach(m=>appl
 seg('agents','左側名單',()=>{avApply();renderSide()});seg('feed','留言',()=>{if(stick||pendRep.length||feedKey()!==feedDrawn)renderFeed(stick)});seg('stList','白板',wbSteady);if(!o.fromPeer)loadPower()}
 async function load(stick,fresh=false){const scope=feedScope(),request=++feedRequest,started=Date.now();try{const d=await fetchFeed(fresh);if(!d||scope!==feedScope()||request!==feedRequest)return;
 const sig=wbHash(JSON.stringify(d));if(sig===feedSig)sameN++;else{sameN=0;feedSig=sig}pollMs=sameN>=3?20000:10000;// 連續 3 次沒變化就放慢到 20 秒
-if(BC&&!feedOld)try{BC.postMessage({type:'feed',data:d,okAt:feedAt||Date.now(),t0:Math.min(started,feedAt||started),pollMs,scope})}catch(e){}
+if(BC&&!feedOld)try{BC.postMessage({type:'feed',data:d,okAt:feedAt||Date.now(),t0:Math.min(started,feedBegan||started),pollMs,scope})}catch(e){}
 applyFeed(d,stick,{okAt:feedAt,old:feedOld})}
 catch(e){if(scope===feedScope()&&request===feedRequest){fails++;err('讀取失敗：'+fetchErr(e))}}finally{if(scope===feedScope()&&request===feedRequest){live();renderRfr();renderSum()}}}
 // 2.19.0 錯誤那行可以附一顆「重送」（retry＝按了要做的事）
