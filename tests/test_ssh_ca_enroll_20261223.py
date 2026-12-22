@@ -367,7 +367,7 @@ def test_option_without_value_says_so(box, args):
 def test_cleanup_kills_orphans_without_session(box, tmp_path):
     run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
     clean = (box / "usr/local/sbin/roundtable-ssh-cleanup").read_text()
-    assert '"root:sshd"' in clean and '"$live" -eq 0' in clean          # 沒有連線還有程序在跑＝清掉；連線只認上一層是 root 的 sshd
+    assert "root:sshd|root:sshd-session)" in clean and '"$live" -eq 0' in clean   # 連線只認上一層是 root 的 sshd（新版叫 sshd-session）
     assert subprocess.run(["sh", "-n", str(box / "usr/local/sbin/roundtable-ssh-cleanup")]).returncode == 0
 
 
@@ -418,3 +418,38 @@ def test_systemd_timer_instead_of_cron(box, tmp_path):
 def test_no_scheduler_refused(box, tmp_path):
     r = run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")), env={"RT_ENROLL_SCHED": "none"})
     assert r.returncode != 0 and "cron" in r.stderr and cfg(box) == ORIG and not list((box / "root").glob("*"))
+
+
+def test_cleanup_live_session_logic_with_fake_ps(box, tmp_path):
+    """清場腳本的判斷，用假的 ps／id 餵各種情況：新舊版 sshd 的連線不能被誤殺，假冒的 sshd、登出後的殘留要殺。"""
+    run(box, "install", "--name", "w680", "--ca", str(_keygen(tmp_path / "ca")))
+    clean = box / "usr/local/sbin/roundtable-ssh-cleanup"
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    killed = tmp_path / "killed"
+
+    def scenario(guest_rows, parents):
+        """guest_rows: [(etimes, ppid, comm)]；parents: {pid: "user comm"}"""
+        killed.write_text("")
+        (bindir / "id").write_text("#!/bin/sh\necho 2101\n")
+        (bindir / "loginctl").write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "pkill").write_text(f"#!/bin/sh\necho \"$@\" >> {killed}\n")
+        ps = ["#!/bin/sh", 'case "$*" in']
+        ps.append('  *"etimes= -u claude-ro"*) printf \'%s\\n\' ' + " ".join(f"'{e}'" for e, _, _ in guest_rows) + " ;;")
+        ps.append('  *"ppid=,comm= -u claude-ro"*) printf \'%s\\n\' ' + " ".join(f"'{pp} {c}'" for _, pp, c in guest_rows) + " ;;")
+        for pid, row in parents.items():
+            ps.append(f'  *"-p {pid}"*) echo "{row}" ;;')
+        ps += ["  *) exit 1 ;;", "esac"]
+        (bindir / "ps").write_text("\n".join(ps) + "\n")
+        for f in bindir.iterdir():
+            f.chmod(0o755)
+        subprocess.run(["sh", str(clean)], env={"PATH": f"{bindir}:/usr/bin:/bin"}, check=True)
+        return "claude-ro" in killed.read_text()
+
+    assert not scenario([(30, 100, "sshd"), (25, 200, "bash")], {100: "root sshd"})                  # 舊版 sshd 的連線：留
+    assert not scenario([(30, 100, "sshd-session"), (25, 200, "bash")], {100: "root sshd-session"})  # 9.8 以後：留
+    assert scenario([(30, 1, "sshd"), (25, 1, "sleep")], {1: "root systemd"})                        # 假冒的 sshd、上一層不是 sshd：殺
+    assert scenario([(30, 100, "sshd")], {100: "claude-ro sshd"})                                    # 上一層是訪客自己的 sshd：殺
+    assert scenario([(30, 1, "sleep")], {1: "root init"})                                            # 登出後殘留：殺
+    assert scenario([(1300, 100, "sshd"), (5, 200, "bash")], {100: "root sshd"})                     # 連線超過 20 分鐘：殺

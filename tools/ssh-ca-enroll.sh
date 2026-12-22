@@ -124,7 +124,7 @@ included_match() {
       [[ -f $f ]] || continue
       if tr -d '\r' < "$f" | grep -qiE '^[[:space:]]*"?match"?[[:space:]=]'; then echo "$f"; return 0; fi
     done
-  done < <(tr -d '\r' < "$SSHD_CONFIG" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++)print $i}')
+  done < <(tr -d '\r' < "$SSHD_CONFIG" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++){gsub(/"/,"",$i);print $i}}')
   return 1
 }
 
@@ -403,10 +403,13 @@ for u in ${USER_OF[ro]} ${USER_OF[rw]}; do
   procs=\$(ps -o etimes= -u "\$u" 2>/dev/null) || continue
   [ -n "\$procs" ] || continue
   old=\$(printf '%s\\n' "\$procs" | awk -v m="\$MAX" '\$1 > m {n++} END {print n + 0}')
-  # 「還有連線」只認：訪客名下、名字剛好是 sshd、而且上一層是 root 的 sshd（訪客自己把程式改名叫 sshd 騙不過）
+  # 「還有連線」只認：訪客名下、名字是 sshd（OpenSSH 9.8 起叫 sshd-session）、而且上一層是 root 的同名程式。
+  # 訪客自己把程式改名叫 sshd 騙不過：它的上一層不會是 root 的 sshd。
   live=0
-  for pp in \$(ps -o ppid=,comm= -u "\$u" 2>/dev/null | awk '\$2 == "sshd" {print \$1}'); do
-    [ "\$(ps -o user=,comm= -p "\$pp" 2>/dev/null | awk '{print \$1 ":" \$2}')" = "root:sshd" ] && live=\$((live + 1))
+  for pp in \$(ps -o ppid=,comm= -u "\$u" 2>/dev/null | awk '\$2 == "sshd" || \$2 == "sshd-session" {print \$1}'); do
+    case "\$(ps -o user=,comm= -p "\$pp" 2>/dev/null | awk '{print \$1 ":" \$2}')" in
+      root:sshd|root:sshd-session) live=\$((live + 1)) ;;
+    esac
   done
   [ "\$old" -gt 0 ] || [ "\$live" -eq 0 ] || continue
   systemctl kill -s KILL "user-\$uid.slice" 2>/dev/null
