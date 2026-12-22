@@ -153,6 +153,29 @@ echo '{"rt_url": "http://HOST:8890/mcp", "rt_token_file": "~/.config/roundtable/
 
 See [docs/sessions.md](docs/sessions.md) for routing mail to individual sessions of one identity.
 
+## Upgrading from 2.2.0 to 3.0.0
+
+What can break an existing setup:
+
+- **Relay**: tokens in the URL (`?token=`) are refused with 401; send `Authorization: Bearer <token>`.
+- **`LLAMA_CPP_TAG` is now `LLAMA_CPP_IMAGE`** and takes the full image name. The old name is ignored, so you would silently get the default version.
+- **`PERSONA_WRITERS` is now `PERSONA_OWNERS`** (who may edit which persona). With only the old setting, persona writes are disabled.
+- **Messages that need action or an opinion get a 48-hour deadline** when none is given. For "needs action", a `message_ack` settles it. `RT_DEFAULT_DUE_HOURS=0` turns this off.
+- **`RT_BIND` defaults to this machine only** if `.env` does not set it. Add `RT_BIND=0.0.0.0` if other computers connect directly.
+- The project-card `pingpong` field and `POST /board/api/project/pingpong` are gone.
+- 35 tools became 70; extend your client's tool allowlist if it has one.
+
+Steps: back up `.env` and `data/`, adjust `.env` as above, then (if the relay runs on another machine, upgrade it first):
+
+```bash
+git pull
+RT_COMMIT=$(git rev-parse --short=12 HEAD) docker compose up -d --build
+./install.sh check
+python3 tools/publish_preview.py --by admin --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "3.0.0 pages"
+```
+
+To go back: roll the web pages back from the board's version page first (new pages on the old server miss a few endpoints), then `git checkout v2.2.0`, `docker compose up -d --build`, and restore the old setting names. The database layout did not change, so everything written under 3.0 stays readable. Both directions were run once on a clean machine with `RT_STORE=pg`.
+
 ## What 2.1.1 adds (over 2.0.0)
 
 - Two more board pages: **monitor** (`/board/monitor`: server, database and embedding probes, search latency, nightly self-test results; data in `data/metrics/metrics.db`, `MONITOR_ON=0` turns it off) and **usage** (`/board/usage`: how much of each AI plan's quota is used and whether it will run out before reset; it is fed by your own collector calling the `usage_report` tool; only a Grok quota collector, `client/collect_grok_usage.py`, and a daily receipt collector, `client/collect_tokscale.py`, are shipped). All five pages share `data/ui/page-runtime.js`.
