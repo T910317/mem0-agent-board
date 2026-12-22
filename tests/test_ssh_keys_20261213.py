@@ -2,7 +2,7 @@
 - AI 報指紋或公鑰那一行；公鑰當場算成 SHA256 指紋，公鑰本體與註解不存
 - 看起來像私鑰的一律拒收、什麼都不存、錯誤訊息不引用原文
 - 通得到 cluster 任一台就算整個 cluster；cluster 成員由大家報的 hosts 合起來
-- 公告欄資料只給指紋前綴；左側名單旁邊顯示通得到哪幾台
+- 公告欄資料只給指紋前綴；頁面不顯示指紋，右鍵選單只寫能登入哪幾台
 """
 import asyncio
 import base64
@@ -218,9 +218,10 @@ def test_board_feed_only_prefix_and_not_in_memory_page(db, monkeypatch):
 
 def test_board_html_renders_keys_with_textcontent():
     html = (ROOT / "ui" / "board.html").read_text(encoding="utf-8")
-    assert "function keyOf(" in html and "el('small','kh',keyLine(kk))" in html and 'id="avKeys"' in html
+    assert "function keyOf(" in html and "el('div','',keyHosts(kk))" in html and 'id="avKeys"' in html
     seg = html[html.index("function keyOf("):html.index("// claude:串名")]
     assert "innerHTML" not in seg
+    assert ".short" not in html  # 名單和選單都不再顯示鑰匙指紋
 
 
 def test_tool_call_end_to_end_does_not_echo_private_key(db):
