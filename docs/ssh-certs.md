@@ -182,6 +182,21 @@ Match User claude-ro,claude-rw
 
 ## 三、AI 怎麼用
 
+**一行做完**（建議）：把 `client/rt_client.py` 複製到 AI 那台，它會臨時產生鑰匙、向圓桌領憑證、連過去、用完把臨時鑰匙刪掉：
+
+```bash
+python3 rt_client.py ssh w680 --reason "看 GPU 溫度" -- nvidia-smi          # 唯讀
+python3 rt_client.py ssh w680 --rw --reason "重啟推論服務" -- systemctl --user restart llm
+python3 rt_client.py ssh w680                                               # 不給命令＝開終端機
+```
+
+- 主機名對不到位址時加 `--addr 192.0.2.69`，或在 `~/.config/roundtable/client.json` 寫 `"ssh_hosts": {"w680": "192.0.2.69"}`。
+- 它直接用這個 AI 的圓桌權杖呼叫 `ssh_cert_request`，所以**不受各家用戶端「工具白名單」影響**：AI 的工具清單裡看不到 `ssh_cert_request` 也能用。
+- 只用這張憑證連線（不會順手試本機其他鑰匙、不留共用連線）；臨時私鑰只待在本機暫存資料夾。
+- 被拒時會印出圓桌說的原因和你目前能領哪些。圓桌連不上就是領不到，請使用者走緊急入口，不要自己找別的鑰匙。
+
+手動四步（想知道它做了什麼，或那台沒有 Python 時）：
+
 ```bash
 ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680          # 1. 臨時鑰匙，私鑰留在自己身上
 # 2. 叫 ssh_cert_request(host="w680", public_key=<rt_w680.pub 那一行>, mode="ro", reason="看 GPU 溫度")

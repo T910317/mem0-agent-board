@@ -9,6 +9,9 @@
   python3 rt_client.py skill-push <技能資料夾> [--note 說明] [--base-sha 舊版指紋]
       把本機一個技能資料夾（裡面要有 SKILL.md）交到圓桌共用技能庫的待審區（skill_submit），金魚審過才上架。
       資料夾名稱就是技能名稱；只收文字檔，隱藏檔與 .rt-sha 標記會略過。
+  python3 rt_client.py ssh <主機> [--rw] [--reason 要做什麼] [--addr 位址] [--user 帳號] [-- 命令 …]
+      一行做完「領一次性 SSH 憑證 → 連過去 → 用完刪掉臨時鑰匙」（ssh_cert_request，見 docs/ssh-certs.md）。
+      <主機> 是權限表上的名字；不給命令就開互動終端機。臨時私鑰只待在本機的暫存資料夾，不會送出去、不會印出來。
 
 設定（環境變數，或 ~/.config/roundtable/client.json 裡同名的小寫鍵）：
   RT_URL        圓桌 MCP 網址，例如 https://roundtable.example.com/mcp（沒設就用 ~/.claude.json 那一節的網址，再沒有用 http://localhost:8890/mcp）
@@ -24,7 +27,10 @@ import http.client
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -317,6 +323,78 @@ def skill_push(a) -> int:
     return 1 if err else 0
 
 
+SSH_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")   # 主機名、位址：不能有空白、@、開頭不能是 -（會被 ssh 當成選項）
+SSH_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def ssh_addr(host: str) -> str:
+    """權限表上的名字 → 實際要連的位址。client.json 可以放 "ssh_hosts": {"w680": "192.0.2.69"}；沒寫就直接用名字。"""
+    try:
+        m = json.loads(CONF_FILE.read_text(encoding="utf-8")).get("ssh_hosts")
+    except (OSError, ValueError, AttributeError):
+        m = None
+    v = m.get(host) if isinstance(m, dict) else None
+    return v if isinstance(v, str) and v else host
+
+
+def ssh_run(a) -> int:
+    """領一張只開這一台、幾分鐘就過期的憑證，連過去，用完把臨時鑰匙刪掉。回傳遠端命令的結束碼；沒連成回 3。"""
+    host = a.host.strip().lower()
+    mode = "rw" if a.rw else "ro"
+    user = a.user or f"claude-{mode}"
+    addr = a.addr or ssh_addr(host)
+    if not SSH_HOST.match(host) or not SSH_HOST.match(addr) or not SSH_USER.match(user):
+        print("主機、位址或帳號的寫法不對（不能有空白、@，開頭不能是 -）", file=sys.stderr)
+        return 3
+    for tool in ("ssh", "ssh-keygen"):
+        if not shutil.which(tool):
+            print(f"這台沒有 {tool}，沒辦法連", file=sys.stderr)
+            return 3
+    ep = endpoint()
+    if not ep[1]:
+        print("找不到圓桌權杖（設 RT_TOKEN 或 RT_TOKEN_FILE）", file=sys.stderr)
+        return 3
+    cmd = list(a.command)
+    tmp = tempfile.mkdtemp(prefix="rt-ssh-")   # 只有自己讀得到（0700）
+    try:
+        key = os.path.join(tmp, "k")
+        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rt-ssh", "-f", key],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        if r.returncode != 0:
+            print("臨時鑰匙產生失敗", file=sys.stderr)
+            return 3
+        pub = Path(key + ".pub").read_text(encoding="ascii").strip()
+        try:
+            err, text = call_text(ep, "ssh_cert_request", {"host": host, "public_key": pub, "mode": mode,
+                                                           "minutes": a.minutes, "reason": a.reason})
+        except (OSError, http.client.HTTPException) as e:
+            print(f"連不上圓桌，領不到憑證（{type(e).__name__}）。圓桌掛掉時請使用者走緊急入口，不要自己找別的鑰匙", file=sys.stderr)
+            return 3
+        if err:
+            print(f"圓桌沒發憑證：{clean(text, 400)}", file=sys.stderr)
+            return 3
+        try:
+            out, _ = json.JSONDecoder().raw_decode(text.lstrip())
+            cert = out["cert"]
+        except (ValueError, KeyError, TypeError):
+            print("看不懂圓桌回的憑證", file=sys.stderr)
+            return 3
+        if not isinstance(cert, str) or "-cert-v01@openssh.com " not in cert or "\n" in cert.strip():
+            print("圓桌回的不是一張 SSH 憑證", file=sys.stderr)
+            return 3
+        Path(key + "-cert.pub").write_text(cert.strip() + "\n", encoding="ascii")
+        print(f"[rt-ssh] {out.get('principal')}，{out.get('valid_minutes')} 分鐘內有效 → {user}@{addr}", file=sys.stderr)
+        argv = ["ssh", "-i", key, "-o", f"CertificateFile={key}-cert.pub",
+                "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",      # 只用這張憑證，不順手試本機其他鑰匙
+                "-o", "ControlMaster=no", "-o", "ControlPath=none",          # 不留共用連線：鑰匙刪了連線也要跟著結束
+                "-o", "ForwardAgent=no", "-o", "PasswordAuthentication=no",
+                *(["-o", "BatchMode=yes"] if cmd else []),
+                "-p", str(a.port), f"{user}@{addr}", *cmd]
+        return subprocess.call(argv)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="圓桌 AI 端小工具")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -331,11 +409,27 @@ def main() -> int:
     p.add_argument("folder")
     p.add_argument("--note", default="")
     p.add_argument("--base-sha", default="")
-    a = ap.parse_args()
+    s = sub.add_parser("ssh", help="領一次性 SSH 憑證並連線，用完刪掉臨時鑰匙")
+    s.add_argument("host", help="權限表上的主機名")
+    s.add_argument("--rw", action="store_true", help="要可寫（預設唯讀）")
+    s.add_argument("--reason", default="", help="要做什麼（會記在圓桌的領證紀錄）")
+    s.add_argument("--minutes", type=int, default=10)
+    s.add_argument("--addr", default="", help="實際要連的位址；沒給就查 client.json 的 ssh_hosts，再沒有就用主機名")
+    s.add_argument("--user", default="", help="登入帳號；預設 claude-ro／claude-rw")
+    s.add_argument("--port", type=int, default=22)
+    # 「--」後面整段是要在那台執行的命令，原樣交給 ssh；先切開，免得命令裡的 --選項 被這支當成自己的
+    argv, remote = sys.argv[1:], []
+    if argv[:1] == ["ssh"] and "--" in argv:
+        i = argv.index("--")
+        argv, remote = argv[:i], argv[i + 1:]
+    a = ap.parse_args(argv)
+    a.command = remote
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if a.cmd == "skill-push":
         return skill_push(a)
+    if a.cmd == "ssh":
+        return ssh_run(a)
     return hook() if a.cmd == "hook" else wait(a)
 
 
