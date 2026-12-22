@@ -155,7 +155,11 @@ def take(cfg: dict, agent: str, host: str, mode: str, reason: str, pve=None) -> 
         upid = p.call("POST", base, {"snapname": name, "description": desc, "vmstate": 0})
         if not isinstance(upid, str) or not upid.startswith("UPID:"):
             raise SnapError("PVE 沒回工作編號，不確定快照有沒有拍成，先不發證")
-        p.wait(node, upid)
+        try:
+            p.wait(node, upid)
+        except SnapError as e:  # PVE 已經收下了、只是沒等到結果：快照可能還是會出現，讓呼叫端記一筆
+            e.snapshot = {"snapshot": name, "node": node, "vmid": vmid, "pruned": [], "prune_error": ""}
+            raise
         pruned, prune_err = [], ""
         try:
             rows = p.call("GET", base) or []

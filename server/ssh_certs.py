@@ -274,7 +274,9 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         try:
             snap = take_snapshot(scfg, agent, h, mode, why)
         except _snap.SnapError as e:
-            raise CertError(f"進場前快照沒拍成，這次不發證：{e}") from None
+            err = CertError(f"進場前快照沒拍成，這次不發證：{e}")
+            err.snapshot = getattr(e, "snapshot", None)
+            raise err from None
     try:
         if scfg:  # 等快照可能等上一分多鐘：這段時間使用者若收回權限，要照新的權限表
             acl = load_acl(acl_path)

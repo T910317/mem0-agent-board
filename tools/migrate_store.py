@@ -232,11 +232,13 @@ class Target:
             return [r[0] for r in c.execute("SELECT DISTINCT user_id FROM rt_memories ORDER BY 1").fetchall()]
 
     def native(self, event: str) -> set:
-        """圓桌自己（不是這支工具搬來的）新增或刪除過的記憶編號。圓桌寫的紀錄一定帶 metadata，搬來的沒有。"""
-        col = {"ADD": "new_metadata", "DELETE": "old_metadata"}[event]
+        """圓桌自己（不是這支工具搬來的）寫過、刪過的記憶編號。圓桌寫的紀錄一定帶 metadata，搬來的沒有。
+        WRITE＝新增或改過。"""
+        col = "old_metadata" if event == "DELETE" else "new_metadata"
+        events = ["ADD", "UPDATE"] if event == "WRITE" else [event]
         with self.pg._connect() as c:
-            return {str(r[0]) for r in c.execute(f"SELECT DISTINCT memory_id FROM rt_history WHERE event = %s AND {col} IS NOT NULL",
-                                                 (event,)).fetchall()}
+            return {str(r[0]) for r in c.execute(f"SELECT DISTINCT memory_id FROM rt_history WHERE event = ANY(%s) AND {col} IS NOT NULL",
+                                                 (events,)).fetchall()}
 
     def remove(self, ids: list) -> None:
         with self.pg._connect() as c:
@@ -340,7 +342,7 @@ def copy_zone(src, tgt: Target, zone: str, embed, live: bool = False) -> tuple:
         if len(buf) >= BATCH:
             flush()
     flush()
-    gone = [] if live else sorted(set(have) - seen - tgt.native("ADD"))
+    gone = [] if live else sorted(set(have) - seen - tgt.native("WRITE"))
     if gone:  # 上次搬來、後來在 Mem0 刪掉的
         tgt.remove(gone)
     notes = [f"其中 {changed} 筆是 Mem0 那邊改過、換成新版"] if changed else []
@@ -413,7 +415,7 @@ def compare_search(s_hits: list, p_hits: list, mode: str) -> tuple:
 
 def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random.Random, live: bool = False) -> list:
     fails = []
-    native_add = tgt.native("ADD")
+    native_write = tgt.native("WRITE")
     deleted_here = tgt.native("DELETE") if live else set()
     for z in zones:
         all_rows = list(src.rows(z))
@@ -424,14 +426,14 @@ def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random
         missing, extra = set(srows) - set(prows), set(prows) - set(srows)
         dead = missing & deleted_here  # 切過去之後在圓桌刪掉的：不在才對
         missing -= dead
-        stale = set() if live else extra - native_add
+        stale = set() if live else extra - native_write
         line = f"{z}：來源 {len(srows)} 筆、rt_memories {len(prows)} 筆"
         if missing:
             fails.append(f"{z} 少了 {len(missing)} 筆")
             line += f"，少了 {len(missing)} 筆（例如 {sorted(missing)[:3]}）"
         else:
             line += "，來源的每一筆都在" + (f"（另有 {len(dead)} 筆在圓桌刪掉了，不算少）" if dead else "")
-            line += f"（rt_memories 另有 {len(extra - stale)} 筆是之後新寫的）" if extra - stale else ""
+            line += f"（rt_memories 另有 {len(extra - stale)} 筆是圓桌自己寫或改過的）" if extra - stale else ""
         if stale:
             fails.append(f"{z} 多了 {len(stale)} 筆 Mem0 已經沒有的")
             line += f"，多了 {len(stale)} 筆 Mem0 已經沒有的（例如 {sorted(stale)[:3]}）"
@@ -439,13 +441,17 @@ def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random
         if not srows:
             continue
         both = sorted(set(srows) & set(prows))
-        bad, mine = 0, set()
+        bad, mine, late = 0, set(), set()
         for mid in both:
             diffs = diff_fields(srows[mid], prows[mid])
             if not diffs:
                 continue
             if newer_here(srows[mid], prows[mid]):
                 mine.add(mid)
+                continue
+            if live and newer_here(prows[mid], srows[mid]):  # 切過去之前 Mem0 最後改的那幾筆沒跟到；圓桌已經在用，不自動蓋
+                late.add(mid)
+                say(f"  注意 {mid}：Mem0 那邊的版本比較新，沒有自動蓋過來；要用那一版請在圓桌自己改（memory_update）")
                 continue
             bad += 1
             if bad <= 20:
@@ -455,7 +461,7 @@ def verify(src, tgt: Target, zones: list, sample: int, queries: int, rnd: random
         if bad:
             fails.append(f"{z} 有 {bad} 筆不一致")
         # 兩邊本來就會不同的不拿來比搜尋：圓桌新寫、改過、刪掉的，和來源沒有向量、這次補算的
-        skip = extra | mine | dead | ({i for i, r in srows.items() if r["vector"] is None} if src.name == "sql" else set())
+        skip = extra | mine | late | dead | ({i for i, r in srows.items() if r["vector"] is None} if src.name == "sql" else set())
         ids = rnd.sample(sorted(set(both) - skip), min(sample, len(set(both) - skip)))
         for mid in ids[:max(0, queries)]:
             q = srows[mid]["memory"]
@@ -538,6 +544,10 @@ def main(argv=None, embed=None, mem0_http=None) -> int:
     if a.dry_run:
         return 0
     if not zones:
+        left = [] if live or not all_zones else [z for z in tgt.zones() if tgt.existing_ids(z) - tgt.native("WRITE")]
+        if left:  # 來源整個是空的：可能是真的刪光，也可能連錯資料庫，不自動清
+            say(f"核對沒過：來源是空的，但新表裡還有以前從 Mem0 搬來的記憶（{'、'.join(left)}）。確認沒有連錯資料庫；真的都刪了，就自己清掉 rt_memories 再跑。")
+            return 2
         if unzoned:
             say("核對沒過：來源只有不屬於任何區的記憶。RT_STORE 不要切成 pg。")
             return 2

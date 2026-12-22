@@ -249,7 +249,7 @@ update_gate() {  # 新版驗收：/health 帶權杖、提交編號對得上、�
   say "✓ 新版驗收通過（$want）"
 }
 
-refresh_runtime() { if [ -f ui/page-runtime.js ] && [ -d data/ui ]; then cp ui/page-runtime.js data/ui/page-runtime.js; fi; }   # 五頁共用的程式跟著程式版本走，不用等採用網頁
+refresh_runtime() { if [ -f ui/page-runtime.js ] && [ -d data/ui ]; then { rm -f data/ui/page-runtime.js && cp ui/page-runtime.js data/ui/page-runtime.js; } || say "注意：data/ui/page-runtime.js 換不掉（權限？），開著的網頁可能要手動重新整理"; fi; }   # 五頁共用的程式跟著程式版本走，不用等採用網頁
 
 update() {
   [ -f .env ] || die "還沒安裝（找不到 .env）。"
@@ -316,9 +316,9 @@ add_agent() {
   valid_name "$name" || die "用法：./install.sh add-agent 名字（小寫英數和連字號，英文字母開頭）"
   [ -f .env ] || die "還沒安裝（找不到 .env）。"
   var=$(var_of "$name")
-  grep -qE "^$var=" .env && die "$name 已經有權杖了。"
-  printf '%s=%s\n' "$var" "$(rnd 24)" >> .env
-  need_docker
+  grep -qE "^$var=" .env && die "$name 已經有權杖了。（圓桌還沒認得它的話，跑 docker compose up -d roundtable）"
+  need_docker                                   # 先確認叫得動 docker 再寫權杖，免得寫了一半
+  envset "$var" "$(rnd 24)"
   docker compose up -d roundtable
   # 圓桌重開要幾秒；等它回應再說「已加入」，免得緊接著跑 check 誤報失敗
   local i
@@ -422,21 +422,13 @@ relay_enabled() { case ",$(envget COMPOSE_PROFILES)," in *,relay,*) return 0 ;; 
 
 enable_relay() {
   [ -f .env ] || die "還沒安裝（找不到 .env）。"
-  local first p
+  local first
   first=$(grep -E '^MCP_TOKEN_' .env | head -1 | cut -d= -f2-)
   [ -n "$first" ] || die "找不到任何 MCP_TOKEN_，轉送站沒有身分可以看收件匣。"
-  grep -qE '^RELAY_RT_TOKEN=.+' .env || { sed -i '/^RELAY_RT_TOKEN=/d' .env; printf 'RELAY_RT_TOKEN=%s
-' "$first" >> .env; }
-  grep -qE '^RELAY_TOKEN=.+' .env || { sed -i '/^RELAY_TOKEN=/d' .env; printf 'RELAY_TOKEN=%s
-' "$(rnd 24)" >> .env; }
-  grep -qE '^RELAY_EXTRA_TOKENS=' .env || printf 'RELAY_EXTRA_TOKENS=
-' >> .env
-  if ! relay_enabled; then
-    p=$(envget COMPOSE_PROFILES)
-    sed -i '/^COMPOSE_PROFILES=/d' .env
-    printf 'COMPOSE_PROFILES=%s
-' "${p:+$p,}relay" >> .env
-  fi
+  envdefault RELAY_RT_TOKEN "$first"
+  envdefault RELAY_TOKEN "$(rnd 24)"
+  grep -qE '^RELAY_EXTRA_TOKENS=' .env || envset RELAY_EXTRA_TOKENS ""
+  add_profile relay
   mkdir -p data/relay
   say "已啟用轉送站（profile relay）：它看 data/ui/session-routes.json 裡每一串的收件匣；收信端怎麼掛見 relay/README.md。"
 }

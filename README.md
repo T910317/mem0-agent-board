@@ -45,9 +45,9 @@
 | MCP 工具 | **69 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 64 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
 | 伺服器測試 | **40 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的部分 |
 | 　其中儲存層合約測試 | 134 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0、Postgres、拆表版 Postgres 三個後端都跑 |
-| 安全與功能測試 | **949 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
+| 安全與功能測試 | **950 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
 | 轉送站、客戶端、金魚測試 | **230 項通過** | 直接用 `python` 跑：`test_relay.py` 176、`test_relay_errors_20261122.py` 9、`test_rt_client_20261122.py` 12、`test_goldfish.py` 33 |
-| 搬資料工具測試 | **37 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
+| 搬資料工具測試 | **38 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
 | 程式碼 | 約 **23,600 行** Python | 伺服器 17,900＋轉送站與金魚 2,680＋客戶端 1,060＋工具 1,960，`wc -l`，不含測試 |
 | 其他程式碼 | 約 6,600 行 | 公告欄網頁 5 個 HTML 共 5,946 行＋共用腳本 170 行、`install.sh` 約 480 行 |
 | 測試程式碼 | 約 20,700 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |

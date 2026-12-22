@@ -22,6 +22,7 @@ ROUTE = ("Iface\tDestination\tGateway\tFlags\n"
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(server, "_login_fails", [])
+    monkeypatch.setattr(server, "_change_fails", [])
     server._board_sessions.live = {}
     server._archive_failed.clear()
 
@@ -76,7 +77,32 @@ def test_change_password_guessing_is_throttled_apart_from_login(monkeypatch):
     form = {"current": "x", "new": "y", "confirm": "y"}
     codes = [c.post("/board/preview/password", data=form, headers=ORIGIN).status_code for _ in range(server.LOGIN_FAIL_MAX + 1)]
     assert codes == [400] * server.LOGIN_FAIL_MAX + [429]
-    assert not server._login_throttled("testclient")  # 登入不受牽連
+    assert server._login_fails == []  # 登入不受牽連
+
+
+def test_change_password_burst_is_also_capped(monkeypatch):
+    """一次送一大把也只驗得到上限次數，不能趁排隊時全部溜進去。"""
+    import asyncio
+
+    import httpx
+    tried = []
+
+    def wrong(*_a):
+        tried.append(1)
+        raise ValueError("目前密碼不正確")
+    monkeypatch.setattr(server._board_auth, "available", lambda: True)
+    monkeypatch.setattr(server._board_auth, "change", wrong)
+    monkeypatch.setattr(server, "_change_lock", asyncio.Lock())
+    monkeypatch.setattr(server, "_auth_slots", asyncio.Semaphore(2))
+    cookie = server._board_sessions.issue()
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://testserver",
+                                     cookies={server.COOKIE: cookie}) as c:
+            return await asyncio.gather(*[c.post("/board/preview/password", data={"current": "x", "new": "y", "confirm": "y"},
+                                                 headers=ORIGIN) for _ in range(40)])
+    codes = [r.status_code for r in asyncio.run(go())]
+    assert len(tried) == server.LOGIN_FAIL_MAX and codes.count(429) == 40 - server.LOGIN_FAIL_MAX
 
 
 def test_logout_survives_restart_when_list_cannot_be_saved(monkeypatch, tmp_path):

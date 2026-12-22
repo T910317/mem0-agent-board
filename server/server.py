@@ -3169,7 +3169,7 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
         taken = getattr(e, "snapshot", None)
         if taken:  # 快照拍了、證沒發成：也要留紀錄，不然 PVE 上多一張（舊的還可能被清掉）卻查不到是誰
             with _write_lock:
-                _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成：已拍快照 {taken['snapshot']}（VM {taken['vmid']}），但沒有發證",
+                _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成：已請 PVE 拍快照 {taken['snapshot']}（VM {taken['vmid']}），但沒有發證",
                         {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "snapshot": taken["snapshot"],
                          "pve_node": taken["node"], "vmid": taken["vmid"], "snapshots_pruned": ",".join(taken["pruned"]),
                          "prune_error": taken["prune_error"]})
@@ -8396,6 +8396,8 @@ LOGIN_FAIL_WINDOW = 60  # 秒
 LOGIN_FAIL_MAX = 10     # 同一個來源在視窗內失敗超過這麼多次，這個來源暫停登入到視窗結束
 LOGIN_FAIL_GLOBAL_MAX = 100  # 全站總上限（防很多來源一起猜）；比單一來源寬，外人單獨亂試不會把所有人鎖住
 _login_fails: list = []  # [(時間, 來源)]
+_change_fails: list = []  # 更改密碼頁猜錯「目前密碼」的時間；跟登入分開算，偷到 cookie 的人在這裡亂猜不會連登入一起鎖住
+_change_lock = asyncio.Lock()
 
 
 def _login_throttled(src: str = "") -> bool:
@@ -8611,14 +8613,19 @@ async def board_app(scope, receive, send):
             return await Response("too large", status_code=413)(scope, receive, send)
         if form is None:
             return await Response("bad request", status_code=400)(scope, receive, send)
-        src = "change:" + _client_of(request)  # 跟登入分開算：偷到 cookie 的人不能在這裡無限猜舊密碼，猜錯也不會鎖住登入
-        if _login_throttled(src):
-            return await Response("目前密碼錯太多次，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
         try:
-            await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
+            async with _change_lock:  # 一次驗一個：排隊的人要看得到前面猜錯的次數
+                now = dt.datetime.now().timestamp()
+                _change_fails[:] = [t for t in _change_fails if now - t < LOGIN_FAIL_WINDOW]
+                if len(_change_fails) >= LOGIN_FAIL_MAX:
+                    return await Response("目前密碼錯太多次，請一分鐘後再試", status_code=429, headers={"Cache-Control":"no-store", "Retry-After": str(LOGIN_FAIL_WINDOW)})(scope, receive, send)
+                try:
+                    await _auth_call(_board_auth.change, form.get("current", ""), form.get("new", ""), form.get("confirm", ""))
+                except ValueError as exc:
+                    if "目前密碼" in str(exc):
+                        _change_fails.append(dt.datetime.now().timestamp())
+                    raise
         except ValueError as exc:
-            if "目前密碼" in str(exc):
-                _login_fails.append((dt.datetime.now().timestamp(), src))
             return await Response(str(exc), status_code=400, headers={"Cache-Control":"no-store"})(scope, receive, send)
         await _cheap_call(_board_sessions.clear)  # 改密碼：所有裝置的登入作廢，只幫這個瀏覽器發一張新的
         resp = RedirectResponse("/board/preview", status_code=303, headers={"Cache-Control":"no-store"})

@@ -261,6 +261,14 @@ try:
     rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="pg")
     check("重跑（RT_STORE=pg）：圓桌刪掉的不復活、改過的不蓋回去，核對照樣通過", rc == 0 and pg.get(SRC[1]["id"]) is None
           and pg.get(SRC[2]["id"])["memory"] == "在圓桌改的", rc)
+    with admin() as c:  # 退回 mem0：圓桌改過的那筆在 Mem0 被刪了，也不能連圓桌的新版一起刪
+        c.execute("CREATE TABLE keep_row AS SELECT * FROM memories WHERE id = %s", (SRC[2]["id"],))
+        c.execute("DELETE FROM memories WHERE id = %s", (SRC[2]["id"],))
+    rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="mem0")
+    check("退回 mem0 再搬：圓桌改過的新版留著", rc == 0 and (pg.get(SRC[2]["id"]) or {}).get("memory") == "在圓桌改的", rc)
+    with admin() as c:
+        c.execute("INSERT INTO memories SELECT * FROM keep_row")
+        c.execute("DROP TABLE keep_row")
     rc = run(["--mode", "sql"], "rt_rerun", RT_STORE="pg-split")
     check("RT_STORE=pg-split 時直接拒絕（搬了也沒人讀）", rc == 1, rc)
     with admin() as c:  # 來源還原，後面的測試照舊用
