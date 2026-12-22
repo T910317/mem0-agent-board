@@ -1023,7 +1023,7 @@ def _nudge_claim(me: str, project: str, summary: str, target: str = "") -> list:
         out.append(f"你在 {project} 現在掛著 {len(mine)} 張告示牌；做完的請 claim_release，牌子堆太多大家就不看了。")
     if RECEIPT_RE.search(summary or ""):
         out.append("告示牌是「我正在動這個」的開工鎖，不是簽收單；讀過、收到請用 message_ack。")
-    if target and not re.search(r"[:/\\.]", target):
+    if target and not re.search(r"[:/\\.：／＼]", target):
         out.append(f"「{target}」如果是整台機器，請改掛「{target}:服務」或「{target}:資料夾」並放掉這張，別人才能動其他部分。")
     return out
 
@@ -1050,14 +1050,15 @@ def _claim_target(m: dict) -> str:
 
 def _claim_overlap(a: str, b: str) -> bool:
     """兩個 target 不同、但一個包住另一個：max 包住 max:lunamica，/a/b 包住 /a/b/c。只在 : / \\ 的分界算，vm21 不包住 vm213。"""
-    x, y = (re.sub(r"[/\\:]+", "/", _norm(t)).strip("/") for t in (a, b))
+    x, y = (re.sub(r"[/\\:：／＼]+", "/", _norm(t)).strip("/") for t in (a, b))
     return bool(x and y) and _norm(a) != _norm(b) and (x == y or x.startswith(y + "/") or y.startswith(x + "/"))
 
 
 def _claim_tag(m: dict) -> str:
-    """一張牌濃縮成「目標（誰，專案）」。target 是別的 AI 寫的字，只留看得見的字、壓成一行。"""
-    t = _bulletin_oneline(_bulletin_unframe(_claim_target(m)), 48)
-    return f"{t}（{m.get('agent_id')}，{(m.get('metadata') or {}).get('project')}）"
+    """一張牌濃縮成「目標」（誰，專案）。target 是別的 AI 寫的字：只留看得見的字、壓成一行、用「」框住（內容裡的框字元已換掉）、
+    句讀換成空格，沒辦法假裝成伺服器說的話。"""
+    t = _bulletin_oneline(re.sub(r"[；;。｜|！!？?，]", " ", _bulletin_unframe(_claim_target(m))), 48)
+    return f"「{t}」（{m.get('agent_id')}，{(m.get('metadata') or {}).get('project')}）"
 
 
 def _claim_until(m: dict) -> str:
@@ -1081,7 +1082,7 @@ def claim_check(project: str = "", target: str = "") -> list:
     for m in rows:
         same = not t or _norm(_claim_target(m)) == t
         over = not same and _claim_overlap(_claim_target(m), target)
-        if not (same or over) or not (_match(m, project=p) or (over and _claim_fresh(m))):
+        if not (same or over) or not (_match(m, project=p) or (t and _claim_fresh(m))):
             continue
         if not p and not t and _claim_hidden(m):
             hidden += 1
@@ -2573,6 +2574,10 @@ def _thread_rows(mid, replies: dict) -> list:
     return out
 
 
+def _session_sub_ids() -> set:
+    return {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
+
+
 @mcp.tool(meta={"anthropic/alwaysLoad": True})
 def inbox(include_read: bool = False, session: str = "", projects: str = "") -> list:
     """看寫給你的留言（預設只列未讀）。每次開工先呼叫；Claude 串要帶 session=串名、projects=訂閱專案；細節看技能 use-roundtable。"""
@@ -2582,7 +2587,7 @@ def inbox(include_read: bool = False, session: str = "", projects: str = "") -> 
     # 用「串名＋訂閱專案」分信的只有 RT_SESSION_SUB_IDS 裡的身分（預設 Claude）。其他身分帶 session 卻沒給 projects 時，
     # 以前會把寫給整個身分的直寄和廣播全部濾掉、靜默回空（2026-11-26 審查）；現在照全收。
     # 要退回舊行為：把那個身分加進 RT_SESSION_SUB_IDS。
-    sub_ids = {_canon(x.strip()) for x in (os.environ.get("RT_SESSION_SUB_IDS") or "claude").split(",") if x.strip()}
+    sub_ids = _session_sub_ids()
     scoped = (bool(label) and me in sub_ids) or bool((projects or "").strip())
     want = _proj_filter(projects) if scoped else (lambda proj: True)
     out = []
@@ -3264,11 +3269,14 @@ DOOR_MAIL_HOURS = 72         # 只數最近三天的未讀信；更舊的多半�
 CLAIM_REMIND_HOURS = 4       # 過期前這麼久開始提醒續掛
 _door_sent: dict = {}        # 身分 → (上次給的時間, 內容代號)
 _door_lock = threading.Lock()
+_door_busy = threading.Lock()
 
 
 def _door_unread(me: str) -> int:
     """寄給整個身分（不含指定某一串的）、最近三天、沒讀沒結案的信。只讀快取列，不改。"""
     me, n = _canon(me), 0
+    if me in _session_sub_ids():  # 依專案分信給各串的身分：這裡不知道是哪一串，數字會誤導，不數
+        return 0
     for m in _inbox_rows(copy=False):
         md = m.get("metadata") or {}
         if md.get("type") != "message" or _canon(md.get("from")) == me or not md.get("to"):
@@ -3314,6 +3322,17 @@ def _door_due(me: str, key, now: float) -> bool:
         return True
 
 
+def _door_try(me: str, project: str):
+    """同時只算一份：後端慢時前一份還沒算完就直接跳過，不堆執行緒、也不讓每次查詢都多等。"""
+    lock = _door_busy
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        return _door_line(me, project)
+    finally:
+        lock.release()
+
+
 async def _door_for(tool: str, arguments: dict) -> str:
     me = current_agent.get() or ""
     if not NUDGE_ON or tool not in DOOR_TOOLS or not me or me == "user" or current_no_digest.get():
@@ -3321,8 +3340,8 @@ async def _door_for(tool: str, arguments: dict) -> str:
     project = str((arguments or {}).get("project") or "").strip().lower()
     got = []
     with anyio.move_on_after(DOOR_WAIT_S):
-        got.append(await anyio.to_thread.run_sync(_door_line, me, project, abandon_on_cancel=True))
-    if not got or not _door_due(me, got[0][0], time.monotonic()):
+        got.append(await anyio.to_thread.run_sync(_door_try, me, project, abandon_on_cancel=True))
+    if not got or not got[0] or not _door_due(me, got[0][0], time.monotonic()):
         return ""
     return got[0][1]
 
@@ -3333,7 +3352,7 @@ _claim_warned: set = set()      # 這次開機已處理過的「牌子@更新時
 
 def _claim_expiry_letters() -> int:
     """牌子快過期（或剛過期一天內）寄一封信給掛牌的人，讓過期不再無聲無息。同一張牌每次續掛最多提醒一次；
-    同一個人（同一串）的合成一封。不寫牌子本身：一寫就等於幫他續期。回寄出幾封。"""
+    同一個人（同一串）同專案的合成一封（各串照專案分信，混在一起別串收不到）。不寫牌子本身：一寫就等於幫他續期。回寄出幾封。"""
     due = {}
     for m in _claim_rows():
         if _match(m, type="claim") and CLAIM_TTL_HOURS - CLAIM_REMIND_HOURS <= _age_hours(m) <= CLAIM_TTL_HOURS * 2:
@@ -3349,20 +3368,23 @@ def _claim_expiry_letters() -> int:
             _claim_warned.add(k)
             continue
         who, sess = m.get("agent_id") or "", (m.get("metadata") or {}).get("session") or ""
-        groups.setdefault(f"{who}:{sess}" if sess and LABEL_RE.match(sess) else who, []).append((k, m))
+        to = f"{who}:{sess}" if sess and LABEL_RE.match(sess) else who
+        groups.setdefault((to, (m.get("metadata") or {}).get("project") or "general"), []).append((k, m))
     sent = 0
-    for to, got in groups.items():
+    for (to, proj), got in groups.items():
         got = got[:8]  # 太多張就分幾輪寄，內文才放得下
         lines = [f"- {_claim_tag(m)}：{'已於 ' if not _claim_fresh(m) else ''}{_claim_until(m)} 過期" for _, m in got]
         body = ("\n".join(lines) + "\n還在做：用同樣的 project、target 再 claim_create 一次就續 24 小時。做完了：claim_release。"
                 "過期後別人可以直接接手。這封由伺服器自動寄出，每張牌每次續掛只提醒一次，不用回。")[:1000]
         try:
-            _send(CLAIM_WATCHER, to, f"你有 {len(got)} 張告示牌快過期或剛過期", body, False,
-                  (got[0][1].get("metadata") or {}).get("project") or "general", "",
+            _send(CLAIM_WATCHER, to, f"你有 {len(got)} 張告示牌快過期或剛過期", body, False, proj, "",
                   extra={"claim_notice": ",".join(k for k, _ in got)})
             sent += 1
-        except Exception as e:  # 身分已停用之類寄不出去：記一次就好，不每輪重試
+        except ValueError as e:  # 身分已停用之類：重試也沒用，記一次就好
             print(f"[門牌] 過期提醒寄不出給 {to}：{type(e).__name__}", flush=True)
+        except Exception as e:  # 儲存層一時寫不進去：不記，下一輪再寄
+            print(f"[門牌] 過期提醒這輪沒寄成（{to}），下輪再試：{type(e).__name__}", flush=True)
+            continue
         _claim_warned.update(k for k, _ in got)
     return sent
 
