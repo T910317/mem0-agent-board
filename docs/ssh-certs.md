@@ -13,7 +13,7 @@ AI 要連某台機器做事前，先向圓桌領一張「只開這一台、幾�
 ## 一、圓桌主機：建 CA 與權限表
 
 ```bash
-mkdir -p data/ssh-ca && cd data/ssh-ca
+sudo install -d -m 700 -o "$USER" data/ssh-ca && cd data/ssh-ca   # docker 可能已經先用 root 建了這個資料夾
 ssh-keygen -t ed25519 -N "" -C roundtable-ssh-ca -f ca_key   # ca_key 是 CA 私鑰，絕不外流；ca_key.pub 要發給每台機器
 chmod 600 ca_key
 ```

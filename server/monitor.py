@@ -251,7 +251,8 @@ def install(tool_manager, agent_fn) -> None:
         finally:
             _diag.finish(_trace, _exc)
             try:
-                record_call(agent_fn(), name, (time.perf_counter() - t0) * 1000.0, ok, err)
+                # 不存在的工具名稱不照抄：名稱是呼叫者給的，1 MB 也收下的話資料庫會被塞爆
+                record_call(agent_fn(), name if name in tool_manager._tools else "UNKNOWN", (time.perf_counter() - t0) * 1000.0, ok, err)
             except Exception:
                 pass
 
@@ -484,11 +485,16 @@ class Collector:
             elif item[0] == "mcp_err":
                 errs.append(item[1:])
         c = self.db()
-        if calls:
-            c.executemany("INSERT INTO calls_raw (ts, agent, tool, ms, ok, err, poll) VALUES (?, ?, ?, ?, ?, ?, ?)", calls)
-        if errs:
-            c.executemany("INSERT INTO mcp_err_raw (ts, status) VALUES (?, ?)", errs)
-        c.commit()
+        try:
+            if calls:
+                c.executemany("INSERT INTO calls_raw (ts, agent, tool, ms, ok, err, poll) VALUES (?, ?, ?, ?, ?, ?, ?)", calls)
+            if errs:
+                c.executemany("INSERT INTO mcp_err_raw (ts, status) VALUES (?, ?)", errs)
+            c.commit()
+        except Exception:  # 寫不進去就放回佇列，下一輪再寫
+            c.rollback()
+            _queue.extendleft(reversed([("call", *x) for x in calls] + [("mcp_err", *x) for x in errs]))
+            raise
 
     # ---- Mem0 history.db：每小時／每 5 分鐘的 ADD／UPDATE／DELETE ----
     def ingest_history(self, limit: int = 20000):
@@ -497,6 +503,10 @@ class Collector:
         last = int(self._state("history_rowid", 0) or 0)
         src = sqlite3.connect(f"file:{urllib.parse.quote(self.history_db)}?mode=ro", uri=True, timeout=5)
         try:
+            if ((src.execute("SELECT max(rowid) FROM history").fetchone() or [0])[0] or 0) < last:
+                # history.db 重建或還原過，編號變小：從現在這裡接著算（舊的可能算過，不重讀），不然要等超過舊編號才會再動
+                last = src.execute("SELECT coalesce(max(rowid), 0) FROM history").fetchone()[0]
+                self._set_state("history_rowid", last)
             rows = src.execute("SELECT rowid, event, created_at FROM history WHERE rowid > ? ORDER BY rowid LIMIT ?",
                                (last, limit)).fetchall()
         finally:
@@ -582,6 +592,9 @@ class Collector:
             budget -= len(chunk)
             end = chunk.rfind(b"\n")
             if end < 0:
+                if name != names[-1] and offset + len(chunk) >= size:
+                    cur_file, cur_off = name, size  # 舊檔結尾的半行不會再補完了：略過，接著讀後面的檔
+                    continue
                 cur_file, cur_off = name, offset
                 break  # 半行：下次再讀
             for line in chunk[:end].decode("utf-8", "replace").splitlines():
@@ -768,7 +781,7 @@ class Collector:
     def rollup_daily(self, now: float):
         """每日彙總永久保留：把昨天（當地時間）以前還沒做的日子各併成一筆（一次最多 7 天）。"""
         c = self.db()
-        today = _day_start(now)
+        today = _day_start(now - 900)  # 過午夜 15 分鐘再併：剛過就併會漏掉昨天最後那幾分鐘
         done = {r[0] for r in c.execute("SELECT day FROM agg_1d").fetchall()}
         day = today - 86400
         n = 0
@@ -818,10 +831,14 @@ class Collector:
             self._eval_skip_day = day
             _log(f"monitor_eval 載入失敗，今天略過：{type(e).__name__}: {e}")
             return
-        self._eval_running = True
         self.db().execute("INSERT OR REPLACE INTO eval_daily (day, ts, started) VALUES (?, ?, ?)", (day, _day_start(now), now))
         self.db().commit()
-        threading.Thread(target=self._run_eval, args=(monitor_eval, day, _day_start(now)), name="monitor-eval", daemon=True).start()
+        self._eval_running = True  # 寫進去了才舉旗：先舉旗又寫失敗，之後每晚都會以為還在跑
+        try:
+            threading.Thread(target=self._run_eval, args=(monitor_eval, day, _day_start(now)), name="monitor-eval", daemon=True).start()
+        except RuntimeError:
+            self._eval_running = False
+            raise
 
     def _run_eval(self, mod, day: str, day_ts: int):
         _log(f"每晚考題開始（{day}）")
@@ -1204,6 +1221,8 @@ class Collector:
             vc = []
         out["version_changes"] = [{**x, "ts": _utc(x["ts"])} for x in vc if isinstance(x, dict) and x.get("ts") and now - x["ts"] <= 7 * 86400]
         for key, label, up, since, ms, ts, note in c.execute("SELECT node, label, up, since, ms, ts, note FROM node_state ORDER BY rowid").fetchall():
+            if self.probes and key not in {k for k, _, _ in self.probes}:
+                continue  # 已經從設定拿掉的節點：不再列、不再報警
             last_seen = self._node_last_seen(c, key, up, ts)
             state = "unknown" if ts is None or now - ts > 3 * PROBE_INTERVAL or up is None else ("up" if up else "down")
             slow = self.slow_ms.get(key) or None

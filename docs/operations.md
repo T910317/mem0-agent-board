@@ -70,7 +70,8 @@ echo COMPOSE_PROJECT_NAME=rt-test >> .env      # 之後在這個資料夾下 doc
 圓桌本身只講 HTTP。要從區網以外連，或不想讓權杖在網路上以明碼傳送，請放在 HTTPS 反向代理後面，並在 `.env` 設：
 
 ```
-RT_BIND=127.0.0.1          # 只讓本機的反向代理連
+# 只讓本機的反向代理連
+RT_BIND=127.0.0.1
 RT_PUBLIC_URL=https://roundtable.example.com
 ```
 

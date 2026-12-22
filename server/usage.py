@@ -582,7 +582,7 @@ def _put(report: dict, agent: str = "", now: float = None) -> dict:
             for d in (p.get("daily") or [])[:31]:
                 if not isinstance(d, dict) or not _DAY.match(_txt(d.get("day"), 10)):
                     continue
-                vals = [int(_num(d.get(k)) or 0) for k in ("input", "output", "cache_read", "total", "requests")]
+                vals = [int(_num(d.get(k), 0.0, 1e15) or 0) for k in ("input", "output", "cache_read", "total", "requests")]
                 c.execute("INSERT OR REPLACE INTO daily VALUES (?, ?, ?, ?, ?, ?, ?)", (d["day"][:10], pid, *vals))
                 got["days"] += 1
             if "hourly" in p:  # 每小時 token：同一小時重送就覆蓋；沒帶 hourly 的報告完全不碰這張表
@@ -897,8 +897,8 @@ def _resets(c, pid, key):
                 # 2026-11-25：「比預定早」的重置，舊的那期之後還會再出現就不是重置——同一把 key 底下有好幾組額度輪流送
                 # （例如 Antigravity 的 Gemini：兩組各自的重置時間，加一組 0% 的每次讀都往後滾），跳來跳去會被誤判。
                 # 最新 30 分鐘內的先不判，等後面的讀數進來再說
-                later = rows[i + 2:]
-                if not later or later[-1][0] - ct < 1800 or any(r is not None and abs(r - pr) <= RESET_SAME for _, _, r in later):
+                if (len(rows) <= i + 2 or rows[-1][0] - ct < 1800
+                        or any(rows[j][2] is not None and abs(rows[j][2] - pr) <= RESET_SAME for j in range(i + 2, len(rows)))):
                     continue
             at, approx = min(pr, ct), pr > ct
         elif pr is None and cr is None and cu <= pu - 20:
@@ -1190,10 +1190,13 @@ def overview(now: float = None) -> dict:
         wins = []
         for w in p["windows"]:
             as_of = _ts(w.get("as_of"))
+            if (_ts(w.get("resets_at")) or now) < now:  # 重置過了、新讀數還沒來：舊的「快用完」不能再拿來警告
+                w = {**w, "remaining": None, "full_at": None, "runs_out_before_reset": None, "reset_passed": True}
             wins.append({"key": w["key"], "label": _safe(w.get("label"), 24), "used": w["used"], "remaining": w["remaining"],
                          "resets_local": _local(w.get("resets_at")), "full_local": _local(w.get("full_at")),
                          "runs_out_before_reset": w.get("runs_out_before_reset"), "stale": w["stale"],
-                         "age_hours": round((now - as_of) / 3600, 1) if as_of else None})
+                         "age_hours": round((now - as_of) / 3600, 1) if as_of else None,
+                         **({"reset_passed": True} if w.get("reset_passed") else {})})
         today = next((d for d in p.get("daily") or [] if d.get("day") == v["days"][-1]), None)
         as_of = _ts(p.get("updated"))
         mine = str(p.get("source") or "") == TOKENS_SOURCE and as_of and now - as_of <= TOKENS_ACTIVE_DAYS * 86400

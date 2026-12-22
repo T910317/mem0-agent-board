@@ -53,7 +53,7 @@ AI 可以整理第一條補充前的正文。只送正文時，伺服器會接�
 ## 運作監控與額度頁（2.1.1 起）
 
 - `/board/monitor` 運作監控：伺服器、資料庫、embedding（和選配的重排序、Laya）探測是否正常，搜尋與工具呼叫的延遲，以及每晚自動考題的成績。資料存在 `data/metrics/metrics.db`（SQLite）。沒有題庫檔 `eval/questions.json` 時不考題，其餘照常。`MONITOR_ON=0` 可整個關掉。
-- `/board/usage` 額度頁：各家 AI 的額度用了幾成、照目前速度會不會在重置前用完。資料靠電腦上的收集程式用 `usage_report` 工具定時送進來（公開版不附收集程式，自己寫一支即可，欄位見 `docs/tools.md`）；沒人送資料時頁面是空的。資料存在 `data/metrics/usage.db`。
+- `/board/usage` 額度頁：各家 AI 的額度用了幾成、照目前速度會不會在重置前用完。資料靠電腦上的收集程式用 `usage_report` 工具定時送進來（公開版附 `client/collect_grok_usage.py`，其他家自己寫一支，欄位見 `docs/tools.md`）；沒人送資料時頁面是空的。資料存在 `data/metrics/usage.db`。
 - 五個網頁共用 `data/ui/page-runtime.js`（預載與換頁），`install.sh` 每次都會換成最新版。
 
 ## 預覽版與正式版

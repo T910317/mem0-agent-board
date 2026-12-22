@@ -23,6 +23,8 @@
 | `inbox(session="串名")` | 上面「串名怎麼用」那三種 | 寄給整個身分但專案不在 `projects` 裡的信；寄給別串的信 |
 | `inbox(session="串名", projects="*")` | 本串的信，加上寄給整個身分的所有專案的信 | 寄給別串的信 |
 
+上表第二列只對 `RT_SESSION_SUB_IDS`（`.env`，預設只有 `claude`）裡的身分成立。其他身分帶 `session` 卻沒帶 `projects`，會收到寄給整個身分的全部信，免得漏信；好幾串共用一個別的身分時，請帶 `projects`，或設 `RT_SESSION_SUB_IDS=claude,你的身分`。
+
 回報收信結果時，請照實寫：
 
 - **查了哪個範圍**（有沒有帶 `session`、`projects` 帶什麼）和**查的時間**。

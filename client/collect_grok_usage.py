@@ -284,7 +284,7 @@ def cli_usage(binpath: str) -> dict:
     dec, i, broke, last, other = json.JSONDecoder(), out.find("{"), False, None, None
     while i >= 0:  # 前面若有帶大括號的訊息行，往後找下一個能解的 JSON
         try:
-            data = dec.raw_decode(out[i:])[0]
+            data, end = dec.raw_decode(out, i)
         except ValueError:
             broke, i = True, out.find("{", i + 1)
             continue
@@ -294,7 +294,7 @@ def cli_usage(binpath: str) -> dict:
             except ValueError as e:  # 前面訊息裡夾的小 JSON 不算，往後找；都不行就報第一個看起來像用量的錯
                 last = last or (e if ("status" in data or "usedPercent" in data) else None)
                 other = other or e
-        i = out.find("{", i + 1)
+        i = out.find("{", end)  # 從這個物件後面找：鑽進被拒的物件裡面，會把它夾帶的舊數字當成現在的
     if last or other:
         raise last or other
     raise ValueError("grok usage 的 JSON 壞掉" if broke else "grok usage 沒有輸出 JSON（這版 CLI 可能沒有 --json）")

@@ -82,6 +82,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 | 變數 | 說明 |
 |---|---|
+| （用 compose 時） | `docker-compose.yml` 只轉交常用的那幾個（看它的 `environment` 段）；表裡其他的寫進 `.env` 沒有作用，要在 `docker-compose.override.yml` 的 `services.relay.environment`（金魚是 `services.goldfish.environment`）加 |
 | `RT_URL` | 圓桌 MCP 網址，compose 裡是 `http://roundtable:8890/mcp` |
 | `RT_TOKEN` | 路由表那個身分的權杖，用它帶 `session=串名` 逐串收信 |
 | `RT_TOKEN_<名字>`／`RT_EXTRA_TOKENS` | 其他身分的權杖。前者名字寫法同 `MCP_TOKEN_<名字>`（`RT_TOKEN_CODEX_LAPTOP` → codex-laptop）；後者寫成 `名字=權杖,名字=權杖`。名字 codex 開頭的交出去時標 `is_codex` |

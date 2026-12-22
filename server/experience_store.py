@@ -184,7 +184,7 @@ def validate(record, *, preserve_blank=False):
         elif isinstance(value,list):
             for x in value: recurse(x)
         elif isinstance(value,dict):
-            for x in value.values(): recurse(x)
+            for k, x in value.items(): recurse(str(k)); recurse(x)
     recurse(record)
     return json.loads(canonical(record))
 
