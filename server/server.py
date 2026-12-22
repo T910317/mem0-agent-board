@@ -10235,7 +10235,7 @@ def local_ask(mode: str, text: str = "", ids: str = "") -> dict:
                 row = {"error": str(e)}
             if row.get("error"):
                 skipped[w] = row["error"]
-            elif secret_rules.find(row.get("text") or "") or secret_rules.find(json.dumps(row.get("closed") or {}, ensure_ascii=False)):
+            elif secret_rules.find(row.get("text") or "") or any(secret_rules.find(str(v)) for v in (row.get("closed") or {}).values()):
                 skipped[w] = "疑似含密碼或金鑰，沒送"
             else:
                 item = {"id": w, "date": str(row.get("created") or "")[:10], "text": row.get("text") or ""}
