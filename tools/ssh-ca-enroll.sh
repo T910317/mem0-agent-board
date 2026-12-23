@@ -23,7 +23,7 @@
 # - 這台已經在用別的 CA（TrustedUserCAKeys 設了別的檔）就停手，不去蓋別人的設定。
 # - install 中途任何一步失敗，sshd 設定、章、主體檔都放回動手前的樣子。
 # - 定期清場用 systemd 計時器（沒有 systemd 才用 cron）；兩個都沒有就不接入。
-# 不支援 macOS、Windows、群暉；那幾種照 docs/ssh-certs.md 手動做。
+# 不支援 macOS（用 ssh-ca-enroll-macos.sh）、Windows（用 ssh-ca-enroll.ps1）、群暉（照 docs/ssh-certs.md 手動做）。
 set -euo pipefail
 
 ROOT=${RT_ENROLL_ROOT:-}          # 測試用：設了就把所有檔案寫到這個假的根目錄下，而且不建帳號、不叫 systemd、不載入 sshd

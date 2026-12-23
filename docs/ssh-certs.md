@@ -107,7 +107,7 @@ sudo bash ssh-ca-enroll.sh rollback                           # 退回接入前�
 - 會依那台的 OpenSSH、polkit 版本決定寫哪些設定（舊版不認得的不寫）。這台已經在用別的 CA 就停手。
 - 清場跟手動版不同：不是每 5 分鐘無條件清一次，而是訪客帳號有程序活超過 `--max-session`（預設 20 分鐘）才整個清掉，短工作不會做到一半被砍。
 - 換 CA（換章）：`add-ca --ca 新的.pub`（新舊並存）→ 用新章簽一張測通 → `drop-ca --fingerprint SHA256:…`（拿掉舊的；最後一顆不給拿）。
-- 只支援 Linux。Windows 用下面的 `ssh-ca-enroll.ps1`；macOS、群暉照下面手動做。
+- 只支援 Linux。Windows 用下面的 `ssh-ca-enroll.ps1`；macOS 用 `ssh-ca-enroll-macos.sh`（見下）；群暉照下面手動做。
 
 **Windows 一支做完**（只開「既有帳號用證登入」，不建唯讀／可寫訪客帳號）：把 `tools/ssh-ca-enroll.ps1` 和 `ca_key.pub` 放到那台，用系統管理員身分執行：
 
@@ -120,6 +120,15 @@ powershell -ExecutionPolicy Bypass -File ssh-ca-enroll.ps1 rollback
 - 權限表給 `"as-svc-train"`，連線用 `rt_client.py ssh w680 --as svc-train --reason "…"`。那個帳號是系統管理員的話，持證的人就有管理員權限；規則同下面「既有的帳號」那節。
 - 會重啟 sshd 服務一次（Windows 的 sshd 不會自己重讀設定）。沒起來就自動放回舊設定。長連線會不會斷因版本而異，接之前先確認斷了有人會重連。
 - 換 CA 一樣是 `add-ca -Ca 新的.pub` → 測通 → `drop-ca -Fingerprint SHA256:…`，這兩步不用重啟。
+
+macOS 用 `tools/ssh-ca-enroll-macos.sh`，跟 Windows 那支一樣只做「讓既有帳號用證登入」（`as-帳號`）：
+
+```bash
+sudo bash ssh-ca-enroll-macos.sh install --name mini --account alice --ca ca_key.pub
+```
+
+- 「系統設定 → 一般 → 共享 → 遠端登入」要本來就開著，而且那個帳號在允許名單裡；這支不會去開。
+- 只多放設定片段、章、主體檔三樣，主設定檔不動。macOS 的 sshd 每條連線才啟動，不用重新載入。換章 `add-ca`／`drop-ca`，收回 `rollback`。
 
 以下是它們做的事，手動設定或想知道細節時看：
 

@@ -1,0 +1,18 @@
+# macOS 接入腳本（tools/ssh-ca-enroll-macos.sh）在拋棄式的真 Mac 上演練：真的 sshd、真的憑證。
+name: macos-ssh-enroll
+
+on:
+  pull_request:
+    paths: [tools/ssh-ca-enroll-macos.sh, tests/macos_ssh_enroll.sh, .github/workflows/macos-ssh-enroll.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  enroll:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: /bin/bash tests/macos_ssh_enroll.sh
