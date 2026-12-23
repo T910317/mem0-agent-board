@@ -1,6 +1,6 @@
 # 工具一覽
 
-圓桌一共有 70 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
+圓桌一共有 71 個 MCP 工具。這份由 `tools/gen_tools_doc.py` 從原始碼產生，說明文字就是 AI 看到的工具描述。
 
 ## 進度與白板
 
@@ -617,3 +617,10 @@ memory_get 可用 專案#短碼 或 專案~短碼 查全文。修改、回覆和
 
 用 Laya（LAYA_URL 指向的分類模型服務）判斷一則客服訊息該交給哪個部門：帳務／技術／業務／其他。
 text 是訊息原文，1～2000 字。回傳 Laya 的原始結果；服務沒回應時回 {"error": ...}，不會丟例外。
+
+### `versions_report`
+
+參數：`report`（dict，必填）
+
+版本看板的資料入口，給 client/report_versions.py 排程用，平常做事不用呼叫。
+report = {"machine": 機器名, "items": [{"name", "current", "latest", "source", "note", "policy", "pending", "failed"}]}；整份取代上次那份。

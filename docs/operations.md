@@ -217,6 +217,19 @@ RT_COMMIT=$(git rev-parse --short=12 HEAD) docker compose up -d --build   # 前�
   網址回 HTTP 200 算活著；版本欄位是回應 JSON 的欄位名（巢狀用 `a.b`），留空只看死活。不要把帶權杖的網址寫進來。
 - 只想看、不想自動記：`MONITOR_VERSION_NOTES=0`。第一次看到某服務只當基準，不會記。
 
+### 版本看板（選配：每台電腦誰的程式落後）
+
+換版登記記的是「誰在什麼時候換了什麼」；版本看板看的是「現在每台電腦裝了幾版、有沒有落後」。
+
+1. 圓桌的 `.env` 加 `RT_VERSION_BOARD=1`，`docker compose up -d`。
+2. 每台電腦放 `client/report_versions.py` 和 `client/rt_client.py`，先跑 `python3 report_versions.py --dry-run` 看會送什麼，再每天排程跑 `python3 report_versions.py`。連線設定同 `rt_client.py`。
+3. 打開監控頁，左邊會多一個「版本」。
+
+- 它只回報，不更新。自動更新請用系統自己的工具（Homebrew、unattended-upgrades……），更新完再跑這支。
+- 超過兩天沒回報會標紅。要盯某個排程有沒有真的在跑，在 `~/.config/roundtable/versions.json` 加 `watch`，寫法見程式檔頭。
+- 同一個機器名只有第一個回報的身分能改；原身分 30 天沒回報，別的身分才能接手。不要的機器，用原身分呼叫 `versions_report({"machine": "名字", "forget": true})` 拿掉。
+- 目前支援 macOS 和 Linux，Windows 還沒有收集程式。
+
 ### 自動更新（遠端一有新提交就拉下來）
 
 `./install.sh update` 給排程每幾分鐘叫一次。遠端沒新提交就什麼都不做、不印字；有新提交時：
