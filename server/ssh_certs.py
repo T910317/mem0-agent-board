@@ -33,8 +33,14 @@ _AS_RE = re.compile(r"^as-([a-z_][a-z0-9_-]{0,31})$")
 _AS_DENY = frozenset({"root", "toor", "admin", "claude-ro", "claude-rw"})
 
 
+# 第四種：admin＝管理員等級，用那台的 root 登入。三道額外的鎖：那台要在 hosts 裡明寫 "admin": true、
+# 一張最多 ADMIN_MAX_MINUTES 分鐘、一定要寫原因。主體是 root@主機。
+ADMIN = "admin"
+ADMIN_MAX_MINUTES = 5
+
+
 def mode_ok(mode: str) -> bool:
-    if mode in MODES:
+    if mode in MODES or mode == ADMIN:
         return True
     m = _AS_RE.fullmatch(mode or "")   # fullmatch：結尾夾換行也不算
     return bool(m) and m.group(1) not in _AS_DENY
@@ -220,10 +226,12 @@ def load_acl(path: str) -> dict:
             raise CertError("權限表 hosts.<主機> 要是 JSON 物件，例如 {\"from\": \"192.0.2.99/32\"}")
         if not cfg:
             raise CertError("權限表 hosts.<主機> 是空的；不限制來源就整台拿掉，不要留空物件")
-        if set(cfg) - {"from", "snapshot"}:
-            raise CertError("權限表 hosts.<主機> 只能有 from、snapshot 這兩個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
+        if set(cfg) - {"from", "snapshot", "admin"}:
+            raise CertError("權限表 hosts.<主機> 只能有 from、snapshot、admin 這三個欄位（有打錯字的欄位，例如大小寫），整份權限表先停用")
         if grouped and "snapshot" in cfg:
-            raise CertError("權限表 hosts 裡的主機組只能設 from；snapshot 綁的是單一台 VM，要寫在那一台自己的名字下，整份權限表先停用")
+            raise CertError("權限表 hosts 裡的主機組只能設 from、admin；snapshot 綁的是單一台 VM，要寫在那一台自己的名字下，整份權限表先停用")
+        if "admin" in cfg and not isinstance(cfg["admin"], bool):
+            raise CertError("權限表 hosts.<主機>.admin 只能是 true 或 false（不要加引號），整份權限表先停用")
         one = {"from": _cidrs(cfg["from"]) if "from" in cfg else ""}
         if "snapshot" in cfg:
             try:
@@ -240,6 +248,12 @@ def load_acl(path: str) -> dict:
                 have["from"] = one["from"]
             if "snapshot" in one:
                 have["snapshot"] = one["snapshot"]
+            if cfg.get("admin") is True:  # 自己或所屬的任何一組寫了 true 就算開放
+                have["admin"] = True
+    for hosts in grants.values():  # 管理員等級要兩邊都寫：grants 給了，那台卻沒在 hosts 標 admin＝多半是手滑，整份停用
+        for hn, ms in hosts.items():
+            if ADMIN in ms and hosts_cfg.get(hn, {}).get("admin") is not True:
+                raise CertError("權限表 grants 給了 admin，但那台主機沒有在 hosts 裡寫 \"admin\": true（兩邊都要寫），整份權限表先停用")
     mx = raw.get("max_minutes", DEFAULT_MINUTES)
     if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
         raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
@@ -248,7 +262,10 @@ def load_acl(path: str) -> dict:
 
 def check(acl: dict, agent: str, host: str, mode: str) -> None:
     if not mode_ok(mode):
-        raise CertError("mode 只能是 ro（唯讀）、rw（可寫）或 as-帳號（用那台既有的帳號登入；不能是 root）")
+        raise CertError("mode 只能是 ro（唯讀）、rw（可寫）、as-帳號（用那台既有的帳號登入；不能是 root）或 admin（管理員）")
+    if mode == ADMIN and acl["hosts"].get(host, {}).get("admin") is not True:  # 先看這台開不開放，再看這個身分有沒有
+        raise CertError(f"{host} 沒有開放管理員等級（權限表 hosts 裡這台要明寫 \"admin\": true）。"
+                        "要開請在專案聊天問使用者，AI 不能自己改權限表。")
     allowed = acl["grants"].get(agent, {}).get(host, [])
     if mode not in allowed:
         have = acl["grants"].get(agent, {})
@@ -304,7 +321,7 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
     # as-帳號的主體寫成「帳號@主機」：主機名和帳號名都可能有減號，用減號串起來會撞名
     # （主機 a-as-b 的帳號 c、主機 a 的帳號 b-as-c 會變成同一串）；@ 兩邊都不可能出現，也不會跟 <主機>-ro／-rw 撞。
     am = _AS_RE.fullmatch(mode)
-    principal = f"{am.group(1)}@{host}" if am else f"{host}-{mode}"
+    principal = f"root@{host}" if mode == ADMIN else f"{am.group(1)}@{host}" if am else f"{host}-{mode}"
     serial = secrets.randbits(62)
     key_id = f"roundtable:{agent}:{principal}:{serial}"
     args = [ssh_keygen, "-q", "-s", ca_key, "-I", key_id, "-n", principal, "-V", f"-1m:+{minutes}m",
@@ -326,6 +343,10 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
             cert = f.read().strip()
     return {"cert": cert, "principal": principal, "serial": serial, "key_id": key_id, "fingerprint": fp,
             "valid_minutes": minutes}
+
+
+def _minutes(want: int, acl: dict, mode: str) -> int:
+    return min(want, acl["max_minutes"], ADMIN_MAX_MINUTES) if mode == ADMIN else min(want, acl["max_minutes"])
 
 
 def take_snapshot(cfg, agent, host, mode, reason):
@@ -352,12 +373,14 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     want = int(minutes or DEFAULT_MINUTES)
     if want < 1:
         raise CertError("minutes 至少 1")
+    if mode == ADMIN and not why:
+        raise CertError("領管理員等級一定要寫 reason（要做什麼），這次不發")
     clean_public_key(public_key)  # 不合格的公鑰先擋：不吃額度，更不能等拍完快照（還清掉舊快照）才說不行
     if not rate_ok(agent):  # 在查權限表之前：被拒的請求也算次數，亂試會被擋
         raise CertError(f"一小時內最多領 {RATE_PER_HOUR} 張，請稍後再試（或檢查是不是迴圈在一直領）")
     acl = load_acl(acl_path)
     check(acl, agent, h, mode)
-    mins = min(want, acl["max_minutes"])
+    mins = _minutes(want, acl, mode)
     snap = None
     scfg = acl["hosts"].get(h, {}).get("snapshot")
     if scfg:  # 進場前先拍快照：拍不成就不發證（先過權限表才拍，沒授權的人叫不動 PVE）
@@ -371,7 +394,7 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         if scfg:  # 等快照可能等上一分多鐘：這段時間使用者若收回權限，要照新的權限表
             acl = load_acl(acl_path)
             check(acl, agent, h, mode)
-            mins = min(want, acl["max_minutes"])
+            mins = _minutes(want, acl, mode)
         out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
     except CertError as e:
         e.snapshot = snap  # 快照已經拍了：讓呼叫端記一筆

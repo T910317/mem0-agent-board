@@ -10,6 +10,7 @@
 #   ssh-ca-enroll.sh add-ca --ca new_ca.pub         換章第一步：新舊兩顆都認
 #   ssh-ca-enroll.sh drop-ca --fingerprint SHA256:… 換章第二步：新章測通後，把舊章拿掉
 #   ssh-ca-enroll.sh add-account --name w680 --account hermes   讓既有帳號也能用圓桌的證登入（收回：drop-account）
+#   ssh-ca-enroll.sh add-admin --name r740          開放管理員等級：圓桌的 5 分鐘管理員證可以用 root 登入（收回：drop-admin）
 #   ssh-ca-enroll.sh rollback                       退回 install 之前的 sshd 設定（帳號留著但鎖住）
 #
 # install 的選項：--modes ro,rw（預設兩個都開；只要唯讀就寫 ro）、--max-session 20（連線最多活幾分鐘，預設 20）、
@@ -48,7 +49,7 @@ declare -A USER_OF=([ro]=claude-ro [rw]=claude-rw)
 
 die() { echo "✗ $*" >&2; exit 1; }
 say() { echo "$*"; }
-usage() { sed -n '2,16p' "$0"; exit 2; }
+usage() { sed -n '2,17p' "$0"; exit 2; }
 fake() { [[ -n $ROOT ]]; }
 val() { [[ $# -ge 2 && -n $2 ]] || die "$1 後面要接一個值"; printf '%s' "$2"; }  # 選項的值；沒給就講清楚，不要默默結束
 
@@ -244,6 +245,7 @@ cmd_check() {
   done
   for f in "$PRINC_DIR"/*; do
     [[ -f $f ]] || continue
+    if [[ $(basename "$f") == root ]] && head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "admin=on principals=$(grep -v '^#' "$f" | paste -sd, -)（圓桌的管理員證可以用 root 登入）"; continue; fi
     if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "account_as=$(basename "$f") principals=$(grep -v '^#' "$f" | paste -sd, -)（它自己的長期鑰匙數看下面 longlived_keys）"; fi
   done
   fake && return 0
@@ -512,6 +514,51 @@ acct_ok() {
   case $1 in root|toor|admin|"${USER_OF[ro]}"|"${USER_OF[rw]}") die "這個帳號不能用這條路：$1（root 不開放；訪客帳號用 install）" ;; esac
 }
 
+# add-account、add-admin 共用：核對 --name，寫 /etc/ssh/principals/<帳號>（內容 帳號@名字）。
+write_principal() {
+  local name=$1 acct=$2
+  # --name 要跟 install 時用的一樣：寫錯的話，別台的「同名帳號」通行證就進得了這台
+  grep -qxF -- "$name-ro" "$PRINC_DIR/${USER_OF[ro]}" 2>/dev/null || grep -qxF -- "$name-rw" "$PRINC_DIR/${USER_OF[rw]}" 2>/dev/null \
+    || die "--name $name 跟這台 install 時用的名字不一樣（看 check 的 principals_ro／principals_rw），不寫"
+  local f=$PRINC_DIR/$acct
+  [[ ! -L $f ]] || die "$PRINC_DIR_REAL/$acct 是一個連結，這支不碰"
+  if [[ -e $f ]] && ! head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then die "$PRINC_DIR_REAL/$acct 已經有別人放的檔案，這支不去蓋它"; fi
+  mkdir -p "$PRINC_DIR"
+  printf '%s\n%s\n' "$ACCT_MARK" "$acct@$name" > "$f"
+  chmod 644 "$f"
+}
+# 管理員等級：讓圓桌的管理員證（主體 root@名字，一張最多 5 分鐘）用 root 登入這台。root 原本的鑰匙和密碼不動。
+cmd_add_admin() {
+  local name=""
+  while [[ $# -gt 0 ]]; do case $1 in --name) name=$(val "$@"); shift 2 ;; *) usage ;; esac; done
+  need_root; need_linux
+  [[ $name =~ ^[a-z0-9][a-z0-9.-]{0,62}$ ]] || die "--name 要寫權限表上這台的名字（小寫英數、點、減號）"
+  [[ -f $CA_FILE ]] || die "這台還沒接入（沒有 $CA_FILE_REAL），先跑 install"
+  grep -qxF -- "$TOP_BEGIN" <(tr -d '\r' < "$SSHD_CONFIG") || die "sshd 設定裡沒有圓桌那一段，先跑 install"
+  local prl
+  prl=$(root_login)
+  case $prl in
+    yes|prohibit-password|without-password) ;;
+    *) die "這台的 sshd 不讓 root 用鑰匙登入（PermitRootLogin 是 ${prl:-讀不到}）。這支不去改它：要開管理員等級，先由人把它改成 prohibit-password 再來" ;;
+  esac
+  write_principal "$name" root
+  say "✓ 這台開放管理員等級了：圓桌的管理員證（主體 root@$name）可以用 root 登入。sshd 每次登入都重讀，不用重新載入。"
+  say "  ！拿到的是完整的 root：持證的人可以改這台任何東西，包括自己加長期鑰匙。只在權限表上給信得過的身分。"
+  say "  權限表要兩邊都寫：hosts 的 \"$name\": {\"admin\": true}，grants 給 \"$name\": [\"admin\"]。root 原本的鑰匙和密碼沒動；要收回：drop-admin"
+}
+root_login() {  # root 實際生效的 PermitRootLogin；假環境由測試指定
+  if fake; then printf '%s' "${RT_ENROLL_ROOTLOGIN:-prohibit-password}"; return 0; fi
+  sshd -T -f "$SSHD_CONFIG" -C "user=root,host=x,addr=127.0.0.1" 2>/dev/null | awk 'tolower($1)=="permitrootlogin"{print tolower($2)}'
+}
+cmd_drop_admin() {
+  [[ $# -eq 0 ]] || usage
+  need_root; need_linux
+  local f=$PRINC_DIR/root
+  [[ -f $f ]] || { say "管理員等級本來就沒有開"; return 0; }
+  head -1 "$f" | grep -qxF -- "$ACCT_MARK" || die "$PRINC_DIR_REAL/root 不是這支放的，不刪"
+  rm -f "$f"
+  say "✓ 已收回：圓桌的管理員證不能再用 root 登入這台（已經連著的連線不會斷）。"
+}
 cmd_add_account() {
   local name="" acct=""
   while [[ $# -gt 0 ]]; do case $1 in --name) name=$(val "$@"); shift 2 ;; --account) acct=$(val "$@"); shift 2 ;; *) usage ;; esac; done
@@ -524,15 +571,7 @@ cmd_add_account() {
     id "$acct" >/dev/null 2>&1 || die "這台沒有 $acct 這個帳號（這支不會幫忙建）"
     [[ $(id -u "$acct") -ne 0 ]] || die "帳號 $acct 的 UID 是 0，等於 root，不開放"
   fi
-  # --name 要跟 install 時用的一樣：寫錯的話，別台的「同名帳號」通行證就進得了這台
-  grep -qxF -- "$name-ro" "$PRINC_DIR/${USER_OF[ro]}" 2>/dev/null || grep -qxF -- "$name-rw" "$PRINC_DIR/${USER_OF[rw]}" 2>/dev/null \
-    || die "--name $name 跟這台 install 時用的名字不一樣（看 check 的 principals_ro／principals_rw），不寫"
-  local f=$PRINC_DIR/$acct
-  [[ ! -L $f ]] || die "$PRINC_DIR_REAL/$acct 是一個連結，這支不碰"
-  if [[ -e $f ]] && ! head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then die "$PRINC_DIR_REAL/$acct 已經有別人放的檔案，這支不去蓋它"; fi
-  mkdir -p "$PRINC_DIR"
-  printf '%s\n%s\n' "$ACCT_MARK" "$acct@$name" > "$f"
-  chmod 644 "$f"
+  write_principal "$name" "$acct"
   say "✓ $acct 現在可以用圓桌的證登入這台（主體 $acct@$name）。sshd 每次登入都重讀，不用重新載入。"
   say "  ！這張證拿到的是 $acct 原本的權限：持證的人可以自己往 $acct 的 authorized_keys 加鑰匙，那就不受過期和收回管了。只給信得過的身分。"
   say "  權限表 grants 要給：\"$name\": [\"as-$acct\"]。$acct 原本的鑰匙和密碼沒動；要收回：drop-account --account $acct"
@@ -624,6 +663,8 @@ case $cmd in
   drop-ca) cmd_drop_ca "$@" ;;
   add-account) cmd_add_account "$@" ;;
   drop-account) cmd_drop_account "$@" ;;
+  add-admin) cmd_add_admin "$@" ;;
+  drop-admin) cmd_drop_admin "$@" ;;
   rollback) cmd_rollback "$@" ;;
   *) usage ;;
 esac

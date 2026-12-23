@@ -52,7 +52,7 @@ def test_not_granted_is_denied(ca, tmp_path, who, mode):
 
 
 @pytest.mark.parametrize("mode", ["as-root", "as-toor", "as-admin", "as-claude-ro", "as-claude-rw", "as-", "as--x",
-                                  "as-a b", "as-a,b", "as-" + "a" * 33, "admin", "as-hermes\nroot"])
+                                  "as-a b", "as-a,b", "as-" + "a" * 33, "administrator", "as-hermes\nroot"])
 def test_bad_modes_refused_everywhere(ca, tmp_path, mode):
     assert not ssh_certs.mode_ok(mode)
     with pytest.raises(ssh_certs.CertError):                         # 就算有人把它寫進權限表，整份也先停用

@@ -197,6 +197,27 @@ Match User claude-ro,claude-rw
 - `add-account` 的 `--name` 要跟 `install` 時一樣，寫錯會被拒絕。
 - 收回：`drop-account --account hermes`，或把權限表那一項拿掉。`rollback` 會一併收掉。
 
+### 管理員等級（`admin`）：5 分鐘的 root
+
+要裝系統套件、改系統設定、重啟服務這類訪客帳號做不到的事，用第四種模式。比喻：平常發的是訪客證，這張是**限時五分鐘的總務鑰匙**，借的時候要在登記簿上寫用途。
+
+1. 那台機器（已經 `install` 過）：`sudo bash ssh-ca-enroll.sh add-admin --name r740`。只多放一個檔 `/etc/ssh/principals/root`（內容 `root@r740`），sshd 設定不動、不用重新載入。那台的 sshd 要本來就允許 root 用鑰匙登入（`PermitRootLogin prohibit-password` 或 `yes`）；不允許的話這支會停手，不會去改它。
+2. 權限表**兩邊都要寫**，少一邊整份權限表停用（避免手滑就開出 root）：
+   ```json
+   {"hosts":  {"r740": {"from": "192.168.100.99/32", "admin": true}},
+    "grants": {"@ops": {"r740": ["ro", "rw", "admin"]}}}
+   ```
+   `admin` 也可以寫在主機組上（`"@pve": {"admin": true}`）。
+3. 連線：`python3 rt_client.py ssh r740 --admin --reason "換網卡驅動"`。
+
+要知道的事：
+- 一張最多 **5 分鐘**（`max_minutes` 設得更短就照它），`reason` 沒寫不發；每次領都留紀錄（誰、哪台、原因、序號）。
+- 5 分鐘管的是「幾分鐘內可以進門」；已經連上的連線不會被踢掉，所以進去做完就離開。
+- 拿到的是完整的 root：可以改任何東西，包括自己加長期鑰匙。所以只給信得過的身分、只開在需要的機器；**圓桌自己那台不要開**（它握著印章，開了等於能自己發證給自己）。
+- 憑證照樣只允許終端機與命令（不能轉埠、轉送 agent、X11），來源限制照樣寫進憑證。主體是 `root@主機`，別的模式領不到這個主體（`as-root` 一律拒絕）。
+- root 原本的鑰匙和密碼照舊可用，這支不動；緊急入口（實體鑰匙、主控台）請另外留著，不要只靠這條路。
+- 收回：`drop-admin`，或把權限表的 `admin` 拿掉。`rollback` 會一併收掉。`check` 會印 `admin=on`。
+
 ## 三、AI 怎麼用
 
 **一行做完**（建議）：把 `client/rt_client.py` 複製到 AI 那台，它會臨時產生鑰匙、向圓桌領憑證、連過去、用完把臨時鑰匙刪掉：
