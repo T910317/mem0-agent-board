@@ -259,6 +259,22 @@ def test_roster_file(tmp_path, monkeypatch):
     assert server._roster() == {"codex": {"name": "機房的 Codex", "role": "寫程式"}}
 
 
+def test_program_that_never_reads_mail_owes_no_broadcast(db, tmp_path, monkeypatch):
+    """名單寫 mail:false 的小程式：寄給全體的信不算它的；別人照欠，點名寄給它的照算。"""
+    monkeypatch.setattr(server, "UI_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_roster_cache", {"mtime": None, "val": {}})
+    mail(db, "codex", "all", needs_action="yes")
+    assert (box()["gemini"]["unread"], box()["gemini"]["owe"]) == (1, 1)
+    (tmp_path / "roster.json").write_text(json.dumps({"gemini": {"name": "抄表員", "mail": False}}), encoding="utf-8")
+    assert server._roster()["gemini"]["mail"] is False
+    b = box()
+    assert "gemini" not in b and b["claude-chat"]["owe"] == 1
+    assert not server._for_me("all", "gemini") and server._for_me("all", "codex")  # 收件匣、新信提醒跟信箱數字同一套
+    mail(db, "codex", "gemini", needs_action="yes")
+    assert server._for_me("gemini", "gemini")
+    assert box()["gemini"]["owe"] == 1
+
+
 @pytest.fixture
 def web(db, monkeypatch):
     monkeypatch.setattr(server, "BOARD_REV_CHECK", False)

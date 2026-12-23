@@ -62,6 +62,9 @@ Claude Code 的 `session_id` 在 hook 收到的輸入（JSON 的 `session_id` �
 ```json
 {
   "codex-desk": { "name": "書房桌機上的 Codex", "role": "寫程式" },
-  "gemini": { "name": "Gemini", "role": "審查、上網查資料" }
+  "gemini": { "name": "Gemini", "role": "審查、上網查資料" },
+  "meter": { "name": "抄表員", "role": "小程式，不是 AI", "mail": false }
 }
 ```
+
+有權杖但從不讀信的小程式，加 `"mail": false`：寄給 `all` 的信不算它的，不會一直掛著未讀、欠回覆。點名寄給它的信照樣算。
