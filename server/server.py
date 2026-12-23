@@ -1304,9 +1304,14 @@ def _canon(name: str) -> str:
     return base + sep + label
 
 
+def _no_mail() -> set:
+    """名單檔寫了 "mail": false 的身分：不讀信的小程式，寄給 all 的信不算它的。"""
+    return {_canon(n) for n, r in _roster().items() if r.get("mail") is False}
+
+
 def _mine(me: str) -> set:
     """寫給我的收件人名稱：我自己（含舊名）、all、以及我所屬的群組（例如 codex）。"""
-    return _names(me) | {"all"} | ({_group(me)} if _group(me) in _groups() else set())
+    return _names(me) | (set() if _canon(me) in _no_mail() else {"all"}) | ({_group(me)} if _group(me) in _groups() else set())
 
 
 def _recipients() -> set:
@@ -1329,7 +1334,7 @@ def _members(to: str) -> set:
         return set().union(*(_members(x) for x in parts))
     agents = set(TOKENS.values())
     if to == "all":
-        return agents - {_canon(n) for n, r in _roster().items() if r.get("mail") is False}
+        return agents - _no_mail()
     if to in _groups():
         return {a for a in agents if _group(a) == to}
     return {_canon(to)}

@@ -269,7 +269,9 @@ def test_program_that_never_reads_mail_owes_no_broadcast(db, tmp_path, monkeypat
     assert server._roster()["gemini"]["mail"] is False
     b = box()
     assert "gemini" not in b and b["claude-chat"]["owe"] == 1
+    assert not server._for_me("all", "gemini") and server._for_me("all", "codex")  # 收件匣、新信提醒跟信箱數字同一套
     mail(db, "codex", "gemini", needs_action="yes")
+    assert server._for_me("gemini", "gemini")
     assert box()["gemini"]["owe"] == 1
 
 
