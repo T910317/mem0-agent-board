@@ -1323,13 +1323,13 @@ def _tos(to) -> list:
 
 
 def _members(to: str) -> set:
-    """寄到 to 會收到的 AI 身分（all＝全部；群組＝該組所有成員；身分或舊名＝那個身分；好幾位就是聯集）。"""
+    """寄到 to 會收到的 AI 身分（all＝全部，扣掉名單上寫不收信的小程式；群組＝該組所有成員；身分或舊名＝那個身分；好幾位就是聯集）。"""
     parts = _tos(to)
     if len(parts) > 1:
         return set().union(*(_members(x) for x in parts))
     agents = set(TOKENS.values())
     if to == "all":
-        return agents
+        return agents - {_canon(n) for n, r in _roster().items() if r.get("mail") is False}
     if to in _groups():
         return {a for a in agents if _group(a) == to}
     return {_canon(to)}
@@ -6466,6 +6466,7 @@ _roster_cache = {"mtime": None, "val": {}}
 
 def _roster() -> dict:
     """公告欄左側名單的白話名字：UI_DIR/roster.json＝{身分: {"name": 白話名, "role": 做什麼用}}（說明見 docs/sessions.md）。
+    多寫 "mail": false＝不讀信的小程式：寄給 all 的信不算它的，不會積未讀、欠回覆。
     檔案不在或寫壞就回空的，頁面用內建名稱。改了不用重啟。"""
     path = os.path.join(UI_DIR, "roster.json")
     try:
@@ -6479,7 +6480,8 @@ def _roster() -> dict:
                 for k, v in json.load(f).items():
                     if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip():
                         role = v.get("role")
-                        val[k.strip().lower()] = {"name": v["name"].strip()[:40], "role": role.strip()[:60] if isinstance(role, str) else ""}
+                        val[k.strip().lower()] = {"name": v["name"].strip()[:40], "role": role.strip()[:60] if isinstance(role, str) else "",
+                                                **({"mail": False} if v.get("mail") is False else {})}
         except (OSError, ValueError, AttributeError):
             val = {}
         _roster_cache.update(mtime=mtime, val=val)
