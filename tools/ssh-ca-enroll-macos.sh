@@ -105,9 +105,9 @@ cmd_install() {
   line=$(read_ca "$ca")
   "$SSHD" -t -f "$CONF" 2>/dev/null || die "這台現在的 sshd 設定檢查就不過，先修好再接入。什麼都還沒改"
   cur=$(setting "$account" trustedusercakeys)
-  [[ -z $cur || $cur == none || $cur == "$CA_FILE" ]] || die "這台已經設了別的 TrustedUserCAKeys（$cur），不去蓋它"
+  [[ -z $cur || $cur == none || $cur == "$CA_FILE" ]] || die "這台已經設了別的 TrustedUserCAKeys（${cur}），不去蓋它"
   cur=$(setting "$account" authorizedprincipalsfile)
-  [[ -z $cur || $cur == none || $cur == "$PRINC_DIR/%u" ]] || die "這台已經設了別的 AuthorizedPrincipalsFile（$cur），不去蓋它"
+  [[ -z $cur || $cur == none || $cur == "$PRINC_DIR/%u" ]] || die "這台已經設了別的 AuthorizedPrincipalsFile（${cur}），不去蓋它"
   if [[ -e $FRAG ]] && ! head -1 "$FRAG" | grep -qxF -- "$MARK"; then die "$FRAG 不是這支放的，不去蓋它"; fi
 
   snapshot
@@ -122,7 +122,7 @@ cmd_install() {
   [[ $(setting "$account" trustedusercakeys) == "$CA_FILE" && $(setting "$account" authorizedprincipalsfile) == "$PRINC_DIR/%u" ]] \
     || die "設定沒有生效（主設定檔可能沒有 Include sshd_config.d，或前面有別的設定先讀到）"
   UNDO=0
-  say "✓ $account 可以用圓桌的證登入了（主體 $account@$name）。下一條連線就生效，原本的鑰匙照舊"
+  say "✓ $account 可以用圓桌的證登入了（主體 $account@${name}）。下一條連線就生效，原本的鑰匙照舊"
   cmd_check
 }
 

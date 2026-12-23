@@ -12,10 +12,10 @@ for k in ca ca2 user long; do ssh-keygen -q -t ed25519 -N "" -C "$k" -f "$k"; do
 FP=$(ssh-keygen -lf ca.pub | awk '{print $2}')
 PORT=2222
 cat "$W/long.pub" >> ~/.ssh/authorized_keys 2>/dev/null || { mkdir -m 700 -p ~/.ssh; cat "$W/long.pub" >> ~/.ssh/authorized_keys; }
-chmod 600 ~/.ssh/authorized_keys
+chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys; chmod go-w ~   # runner 的權限太寬，sshd 會連舊鑰匙都不收
 sudo ssh-keygen -A >/dev/null
-sudo /usr/sbin/sshd -f /etc/ssh/sshd_config -p $PORT -E "$W/sshd.log" -o PidFile="$W/pid"
-restart() { sudo kill "$(sudo cat "$W/pid")"; sleep 1; sudo /usr/sbin/sshd -f /etc/ssh/sshd_config -p $PORT -E "$W/sshd.log" -o PidFile="$W/pid"; sleep 1; }   # 測試用的常駐 sshd 才需要
+sudo /usr/sbin/sshd -f /etc/ssh/sshd_config -p $PORT -E "$W/sshd.log" -o PidFile="$W/pid" -o PerSourcePenalties=no
+restart() { sudo kill "$(sudo cat "$W/pid")"; sleep 1; sudo /usr/sbin/sshd -f /etc/ssh/sshd_config -p $PORT -E "$W/sshd.log" -o PidFile="$W/pid" -o PerSourcePenalties=no; sleep 1; }   # 測試用的常駐 sshd 才需要
 L() { ssh -p $PORT -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@" "$ME@127.0.0.1" id -un; }
 sign() { rm -f user-cert.pub; ssh-keygen -q -s "$1" -I t -n "$2" -V "${3:--1m:+5m}" user.pub; }
 C() { L -i user -o CertificateFile=user-cert.pub; }
@@ -37,7 +37,7 @@ sign ca "root@mini"; C; no "別的帳號的證：拒絕" $?
 sign ca "$ME@mini" "-10m:-5m"; C; no "過期的證：拒絕" $?
 sign ca2 "$ME@mini"; C; no "別顆章：拒絕" $?
 L -i long >/dev/null; ok "舊鑰匙照舊" $?
-E install --name mini --account "$ME" --ca ca.pub && [[ $(grep -c . /etc/ssh/roundtable_ca.pub) -eq 1 ]]; ok "重跑不會越疊越多" $?
+out=$(E install --name mini --account "$ME" --ca ca.pub 2>&1) && [[ $out != *"unbound variable"* && $(grep -c . /etc/ssh/roundtable_ca.pub) -eq 1 ]]; ok "重跑不會越疊越多" $?
 
 E add-ca --ca ca2.pub; ok "加第二顆章" $?
 sign ca2 "$ME@mini"; C; ok "新章也認" $?
@@ -58,7 +58,8 @@ E install --name mini --account "$ME" --ca ca.pub; no "原本的設定就壞的�
 sudo rm -f /etc/ssh/sshd_config.d/900-bad.conf
 echo "TrustedUserCAKeys /etc/ssh/other.pub" | sudo tee /etc/ssh/sshd_config.d/010-other.conf >/dev/null
 sudo cp ca2.pub /etc/ssh/other.pub
-E install --name mini --account "$ME" --ca ca.pub; no "已經有別顆章：不去蓋" $?
+out=$(E install --name mini --account "$ME" --ca ca.pub 2>&1); no "已經有別顆章：不去蓋" $?
+[[ $out == *✗* && $out != *"unbound variable"* ]]; ok "停手時講得出原因" $?; echo "$out"
 sudo rm -f /etc/ssh/sshd_config.d/010-other.conf /etc/ssh/other.pub
 sudo kill "$(sudo cat "$W/pid")"
 [[ $BAD -eq 0 ]] && echo "全部通過" || { sudo tail -30 "$W/sshd.log"; exit 1; }
