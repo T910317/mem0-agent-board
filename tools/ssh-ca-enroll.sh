@@ -118,7 +118,21 @@ markers_ok() {
 
 # 主設定檔 Include 進來的檔案裡如果有 Match 區塊，它們會比我們的訪客區塊先被讀到（先讀到的算數），
 # 可能對某些來源位址放寬訪客帳號。sshd -T 一次只能問一個位址，問不完，所以看到就停手，請人先看過。
+# 唯一放行的寫法：「Match User 某帳號[,某帳號…]」，名字全部寫死、沒有訪客帳號。那種區塊不管來源是哪裡都套不到訪客身上。
 included_match() { scan_includes "$SSHD_CONFIG" 0; }
+
+# 檔案裡有沒有「可能套到訪客帳號」的 Match。萬用字元、排除（!）、引號、多個條件、行尾註解一律當作有。
+risky_match() {
+  local line n names
+  while IFS= read -r line; do
+    [[ $line =~ ^[[:space:]]*[Mm][Aa][Tt][Cc][Hh][[:space:]]+[Uu][Ss][Ee][Rr][[:space:]]+([A-Za-z0-9_][A-Za-z0-9._-]*(,[A-Za-z0-9_][A-Za-z0-9._-]*)*)[[:space:]]*$ ]] || return 0
+    IFS=, read -ra names <<< "${BASH_REMATCH[1]}"
+    for n in "${names[@]}"; do
+      [[ ${n,,} != "${USER_OF[ro]}" && ${n,,} != "${USER_OF[rw]}" ]] || return 0
+    done
+  done < <(tr -d '\r' < "$1" | grep -iE '^[[:space:]]*"?match"?[[:space:]=]' || true)
+  return 1
+}
 
 # 一層一層跟著 Include 往下看（片段裡還能再 Include 別的片段）；超過 8 層就當作看不完，一樣停手。
 scan_includes() {
@@ -128,7 +142,7 @@ scan_includes() {
     [[ $pat == /* ]] || pat=/etc/ssh/$pat
     for f in $ROOT$pat; do   # 這裡要展開萬用字元
       [[ -f $f ]] || continue
-      if tr -d '\r' < "$f" | grep -qiE '^[[:space:]]*"?match"?[[:space:]=]'; then echo "$f"; return 0; fi
+      if risky_match "$f"; then echo "$f"; return 0; fi
       if scan_includes "$f" $((depth + 1)); then return 0; fi
     done
   done < <(tr -d '\r' < "$file" | awk 'tolower($1)=="include"{for(i=2;i<=NF;i++){gsub(/"/,"",$i);print $i}} tolower($1)~/^include=/{sub(/^[^=]*=/,"",$1);gsub(/"/,"",$1);print $1}')
@@ -309,7 +323,7 @@ cmd_install() {
   markers_ok
   local inc
   if inc=$(included_match); then
-    die "這台的 sshd 另外有一份帶 Match 區塊的設定片段（$inc）。它會比訪客帳號的限制先被讀到，這支沒辦法保證限制不被它放寬。請先把那個 Match 搬進主設定檔（放在後面）或確認後移除，再跑一次。什麼都還沒改"
+    die "這台的 sshd 另外有一份帶 Match 區塊、而且可能套到訪客帳號的設定片段（$inc）。它會比訪客帳號的限制先被讀到，這支沒辦法保證限制不被它放寬。請先把那個 Match 搬進主設定檔（放在後面）或確認後移除，再跑一次。什麼都還沒改"
   fi
   local sched; sched=$(scheduler)
   [[ $sched != none ]] || die "這台沒有 systemd，也沒有正在跑的 cron：定期清場沒人執行，連線時間上限就是假的。先裝好並啟動 cron 再接入。什麼都還沒改"

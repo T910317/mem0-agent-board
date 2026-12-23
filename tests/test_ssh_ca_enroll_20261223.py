@@ -304,7 +304,12 @@ def test_crlf_after_install_still_one_block(box, tmp_path):
     assert run(box, "rollback").returncode == 0 and "roundtable-ssh-ca" not in cfg(box)
 
 
-@pytest.mark.parametrize("line", ["Match Address 192.0.2.0/24", "  match user bob", "Match=User bob", '"Match" User bob'])
+@pytest.mark.parametrize("line", [
+    "Match Address 192.0.2.0/24", "Match=User bob", '"Match" User bob', "Match all", "Match Group ops",
+    "Match User *", "Match User claude-*", "Match User bob,!alice", "Match User claude-ro", "Match User bob,claude-rw", "Match User Claude-RO",
+    "Match User bob Address 192.0.2.0/24", "Match User bob # x", 'Match User "claude-ro"', "Match User bob, claude-ro", "Match User",
+    "Match User bob\n    X11Forwarding no\nMatch Address 192.0.2.0/24",
+])
 def test_included_file_with_match_refused(box, tmp_path, line):
     d = box / "etc/ssh/sshd_config.d"
     d.mkdir()
@@ -472,6 +477,19 @@ def test_accounts_not_locked_with_bang():
     assert 'crontab -r -u "$u"' in text                                 # 既有帳號以前排的工作要清掉
     install = text[text.index("cmd_install()"):text.index("cmd_add_ca()")]
     assert "passwd -l" not in install
+
+
+@pytest.mark.parametrize("line", ["Match User tunnel-bot", "  match user bob,web_1\r", "\tMATCH USER a.b"])
+def test_included_match_for_other_named_users_allowed(box, tmp_path, line):
+    """片段只管別的、寫死名字的帳號（例如反向代理的通道帳號）：套不到訪客，照裝，而且片段一個字都不動。"""
+    d = box / "etc/ssh/sshd_config.d"
+    d.mkdir()
+    frag = f"{line}\n    PermitOpen 127.0.0.1:9119\n    AllowTcpForwarding local\n"
+    (d / "x.conf").write_bytes(frag.encode())
+    r = run(box, "install", "--name", "vm213", "--ca", str(_keygen(tmp_path / "ca")))
+    assert r.returncode == 0, r.stderr
+    assert (d / "x.conf").read_bytes() == frag.encode()
+    assert "Match User claude-ro,claude-rw" in cfg(box)
 
 
 def test_nested_include_with_match_refused(box, tmp_path):
