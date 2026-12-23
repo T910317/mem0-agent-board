@@ -28,7 +28,7 @@ def rep(machine="mini", **kw):
 @pytest.mark.parametrize("a,b,want", [
     ("2.108.0", "2.106.1", True), ("2.9", "2.10", False), ("1.0", "1.0.0", False), ("v1.2", "1.1", True),
     ("3.5.10", "3.6.2", False),                       # 索引比較舊：不叫人降版
-    ("1.0.0-rc.53", "1.0.0-rc.52", True), ("1.0.0", "1.0.0-rc.53", True), ("1.0.0-rc.1", "1.0.0", False),
+    ("1.0.0-rc.53", "1.0.0-rc.52", True), ("1.0.0", "1.0.0-rc.53", True), ("1.0.0-rc.1", "1.0.0", False), ("1.0", "1.0rc1", True),
     ("9.1_1", "9.1", True), ("39c7d74", "7e5e551", True), ("39c7d74", "39c7d74", False), ("", "1.0", False)])
 def test_newer(a, b, want):
     assert mv.newer(a, b) is want
@@ -83,7 +83,7 @@ def _server(code, **env):
 
 def test_off_by_default(monkeypatch):
     monkeypatch.delenv("RT_VERSION_BOARD", raising=False)
-    assert mv.view() == {"enabled": False}
+    assert mv.view() == {"enabled": False} and "沒有啟用" in mv.put(rep(), "a")["error"]
     p = _server("print(hasattr(server,'versions_report'))")
     assert p.stdout.strip().endswith("False"), p.stderr[-500:]
 

@@ -94,6 +94,8 @@ def clean(report) -> tuple:
 
 
 def put(report, agent: str, now: float | None = None) -> dict:
+    if not enabled():
+        return {"error": "版本看板沒有啟用（RT_VERSION_BOARD=1 才收）"}
     if not agent:
         return {"error": "要用自己的權杖回報"}
     now = time.time() if now is None else now
@@ -121,7 +123,7 @@ def put(report, agent: str, now: float | None = None) -> dict:
             c.commit()
         finally:
             c.close()
-    me = next(m for m in view(now)["machines"] if m["name"] == machine)
+    me = next((m for m in view(now)["machines"] if m["name"] == machine), {"behind": 0, "failed": 0})  # 剛寫完就被同身分拿掉也不當掉
     return {"ok": True, "machine": machine, "items": len(items), "behind": me["behind"], "failed": me["failed"]}
 
 
