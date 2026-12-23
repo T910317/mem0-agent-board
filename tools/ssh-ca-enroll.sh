@@ -163,7 +163,8 @@ effective() {  # 這個帳號實際生效的 sshd 設定
 # 動手前要抄走、失敗時要放回去的檔案：「原檔|備份裡的檔名」。清場腳本和排程也算，重跑失敗不能偷改掉原本的時間上限。
 saved_files() {
   printf '%s\n' "$CA_FILE|roundtable_ca.pub" "$PRINC_DIR/${USER_OF[ro]}|principals-ro" "$PRINC_DIR/${USER_OF[rw]}|principals-rw" \
-    "$CLEANUP|cleanup.sh" "$CRON|cleanup.cron" "$UNIT_DIR/$TIMER|cleanup.timer" "$UNIT_DIR/${TIMER%.timer}.service|cleanup.service"
+    "$CLEANUP|cleanup.sh" "$CRON|cleanup.cron" "$UNIT_DIR/$TIMER|cleanup.timer" "$UNIT_DIR/${TIMER%.timer}.service|cleanup.service" \
+    "$LOGIND|logind.conf" "$POLKIT_RULE|polkit.rules" "$POLKIT_PKLA|polkit.pkla" "$ROOT/etc/cron.deny|cron.deny" "$ROOT/etc/at.deny|at.deny"
 }
 
 backup() {
@@ -190,15 +191,32 @@ backup_into() {
 
 # install 做到一半失敗（任何一步）：把 sshd 設定、章、主體檔放回動手前的樣子。接入前沒有的檔案就刪掉。
 UNDO=""
+RELOAD_TRIED=""   # 叫過哪個服務重新載入（ssh 或 sshd）；空的＝還沒叫過
 undo_partial() {
-  local rc=$? pair src saved
+  local rc=$? pair src saved u note="sshd 沒有重新載入"
   [[ -n $UNDO && $rc -ne 0 ]] || return 0
+  # 計時器是這次才裝的：先停掉再刪檔，不然 systemd 裡會留一個指向空檔案的計時器
+  if ! fake && [[ -d /run/systemd/system && ! -f $UNDO/cleanup.timer ]]; then systemctl disable --now "$TIMER" >/dev/null 2>&1 || true; fi
   cat "$UNDO/sshd_config" > "$SSHD_CONFIG"
   while read -r pair; do
     src=${pair%%|*}; saved=$UNDO/${pair##*|}
     if [[ -f $saved ]]; then cp --preserve=mode,timestamps "$saved" "$src"; else rm -f "$src"; fi
   done < <(saved_files)
-  echo "✗ 接入沒有完成：sshd 設定、章、主體檔、清場腳本與排程都已放回動手前的樣子，sshd 沒有重新載入" >&2
+  rmdir "$PRINC_DIR" 2>/dev/null || true
+  if ! fake; then
+    if [[ -d /run/systemd/system ]]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+    # 動手前沒接入過：這次建的（或解開的）訪客帳號設回過期，跟 rollback 之後一樣
+    if [[ ! -f $UNDO/principals-ro && ! -f $UNDO/principals-rw ]]; then
+      for u in "${USER_OF[ro]}" "${USER_OF[rw]}"; do
+        if id "$u" >/dev/null 2>&1; then { passwd -l "$u"; usermod --expiredate 1 "$u"; } >/dev/null 2>&1 || true; fi
+      done
+    fi
+  fi
+  if [[ -n $RELOAD_TRIED ]]; then   # 已經叫 sshd 讀過新設定了，要再叫它讀回舊的；死掉的直接拉起來
+    systemctl is-active --quiet "$RELOAD_TRIED" || { systemctl reset-failed "$RELOAD_TRIED"; systemctl start "$RELOAD_TRIED"; } >/dev/null 2>&1 || true
+    if (reload_sshd) >/dev/null 2>&1 && systemctl is-active --quiet "$RELOAD_TRIED"; then note="sshd 已重新讀回原本的設定"; else note="但 sshd 沒有成功讀回原本的設定，請馬上看 systemctl status ssh，別關掉現有連線"; fi
+  fi
+  echo "✗ 接入沒有完成：sshd 設定、章、主體檔、清場腳本與排程都已放回動手前的樣子，$note" >&2
 }
 trap undo_partial EXIT
 
@@ -226,7 +244,21 @@ reload_sshd() {
     if systemctl is-active --quiet ssh 2>/dev/null; then unit=ssh; elif systemctl is-active --quiet sshd 2>/dev/null; then unit=sshd; fi
     # 新版 Ubuntu 的 sshd 平常不常駐，有人連進來才啟動：沒在跑就不用載入，下一條連線自然讀新設定
     if [[ -z $unit ]]; then say "✓ sshd 目前沒有常駐程序，下一條連線就會用新設定"; return 0; fi
-    systemctl reload "$unit" || die "sshd 重新載入失敗；設定已寫好且檢查過，請手動 systemctl reload $unit"
+    RELOAD_TRIED=$unit
+    if systemctl reload "$unit" 2>/dev/null; then
+      sleep "${RT_ENROLL_SETTLE:-1}"
+      if systemctl is-active --quiet "$unit"; then say "✓ sshd 已重新載入（現有連線不受影響）"; return 0; fi
+    fi
+    # 22 埠由 ssh.socket 代管的機器，有些 sshd 收到重新載入會因為綁不到埠而結束；重啟服務才會從 socket 接回那個埠。
+    # KillMode=process 時重啟只換掉主程序，已經連上的不會斷；不是這個模式就不敢自己重啟。
+    [[ $(systemctl show -p KillMode --value "$unit" 2>/dev/null) == process ]] \
+      || die "sshd 重新載入失敗，而且這台重啟 sshd 會切斷現有連線，沒有自動重啟。請先留好退路再手動 systemctl restart $unit"
+    sshd_test || die "sshd 重新載入失敗，設定檢查也不過"
+    systemctl reset-failed "$unit" 2>/dev/null || true
+    systemctl restart "$unit" || die "sshd 重新載入和重啟都失敗，請馬上看 systemctl status $unit"
+    sleep "${RT_ENROLL_SETTLE:-1}"
+    systemctl is-active --quiet "$unit" || die "sshd 重啟後沒有在跑，請馬上看 systemctl status $unit"
+    say "✓ sshd 不接受重新載入，已改用重啟（現有連線不受影響）"; return 0
   elif [[ -f /run/sshd.pid ]]; then
     kill -HUP "$(cat /run/sshd.pid)"
   else
@@ -303,7 +335,7 @@ cmd_install() {
   if ! fake; then
     # 這台已經信任別的 CA：不去蓋。
     local cur all
-    all=$(sshd -T -f "$SSHD_CONFIG" 2>&1) || die "這台現在的 sshd 設定本身就有問題（sshd -T 跑不過），先修好再接入。這支什麼都還沒改"
+    all=$(sshd -T -f "$SSHD_CONFIG" 2>&1) || die "sshd -T 跑不過，先處理再接入（$(tail -1 <<< "$all")）。若是缺 /run/sshd：這台的 sshd 平常不常駐，先 mkdir -p /run/sshd 再跑一次。這支什麼都還沒改"
     cur=$(awk 'tolower($1)=="trustedusercakeys"{print $2}' <<< "$all")
     [[ -z $cur || $cur == none || $cur == "$CA_FILE_REAL" ]] \
       || die "這台的 sshd 已經設了別的 TrustedUserCAKeys（$cur）。兩顆章要並存請先人工確認，這支不會去蓋它"

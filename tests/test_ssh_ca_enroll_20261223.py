@@ -658,3 +658,47 @@ def test_add_account_still_refuses_root(box, tmp_path):
     assert run(box, "install", "--name", "r740", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
     assert run(box, "add-account", "--name", "r740", "--account", "root").returncode != 0
     assert not (box / "etc/ssh/principals/root").exists()
+
+
+def _reload(tmp_path, *, reload_rc=0, dies=False, killmode="process", restart_rc=0):
+    """只抽出 reload_sshd，配假的 systemctl 跑：看它什麼時候重啟、什麼時候不敢重啟。"""
+    src = SCRIPT.read_text(encoding="utf-8")
+    fn = src[src.index("reload_sshd() {"):]
+    fn = fn[:fn.index("\n}\n") + 3].replace("/run/systemd/system", str(tmp_path))
+    log, dead = tmp_path / "log", tmp_path / "dead"
+    stub = f"""
+systemctl() {{
+  echo "$*" >> {log}
+  case "$1" in
+    is-active) [[ ! -e {dead} && ${{@: -1}} == ssh ]] ;;
+    reload) {f'touch {dead};' if dies or reload_rc else ''} return {reload_rc} ;;
+    restart) rm -f {dead}; return {restart_rc} ;;
+    show) echo {killmode} ;;
+  esac
+}}
+fake() {{ return 1; }}; sshd_test() {{ return 0; }}; say() {{ echo "$*"; }}; die() {{ echo "DIE $*"; exit 1; }}
+"""
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + stub + fn + "reload_sshd"], capture_output=True, text=True,
+                       env={**os.environ, "RT_ENROLL_SETTLE": "0"})
+    return r, log.read_text()
+
+
+def test_reload_ok_does_not_restart(tmp_path):
+    r, log = _reload(tmp_path)
+    assert r.returncode == 0 and "已重新載入" in r.stdout and "restart" not in log
+
+
+@pytest.mark.parametrize("kw", [{"reload_rc": 1}, {"dies": True}])
+def test_reload_dies_then_restarts(tmp_path, kw):
+    r, log = _reload(tmp_path, **kw)
+    assert r.returncode == 0 and "改用重啟" in r.stdout and "restart ssh" in log
+
+
+def test_no_auto_restart_when_it_would_cut_connections(tmp_path):
+    r, log = _reload(tmp_path, reload_rc=1, killmode="control-group")
+    assert r.returncode != 0 and "restart" not in log and "切斷" in r.stdout
+
+
+def test_restart_failure_is_reported(tmp_path):
+    r, _ = _reload(tmp_path, reload_rc=1, restart_rc=1)
+    assert r.returncode != 0 and "都失敗" in r.stdout
