@@ -143,6 +143,52 @@ def _groups(raw, field: str, norm) -> dict:
     return out
 
 
+CLOUD = ("claude", "codex", "gemini", "agy")  # 審查者只能是這幾家雲端模型的身分；本地模型不能審
+COMMAND_MAX = 500
+
+
+def _review(raw, agent_groups: dict, grants: dict) -> dict:
+    """review 欄（選填）：哪些身分每次領證都要先由雲端模型審過。{"agents": ["@local", "名字"], "by": "gemini"}"""
+    if not isinstance(raw, dict) or set(raw) != {"agents", "by"} or not isinstance(raw["by"], str):
+        raise CertError("權限表的 review 要剛好有 agents（名單）和 by（一位審查者），整份權限表先停用")
+    if not isinstance(raw["agents"], list) or not raw["agents"] or not all(isinstance(a, str) for a in raw["agents"]):
+        raise CertError("權限表 review.agents 要是一串身分名或 @組名，而且不能是空的，整份權限表先停用")
+    who = set()
+    for a in raw["agents"]:
+        a = a.strip().lower()
+        if a in agent_groups:
+            raise CertError("權限表 review.agents 裡有一個身分名跟 groups 的組名一樣（要引用那一組請寫 @組名），整份權限表先停用")
+        who.update(_members(a, agent_groups, "groups") if a.startswith(GROUP_MARK) else [_agent_key(a)])
+    by = _agent_key(raw["by"])
+    if by.split("-", 1)[0] not in CLOUD:
+        raise CertError(f"權限表 review.by 只能是雲端模型的身分（{'、'.join(CLOUD)} 開頭），整份權限表先停用")
+    if any(a.split("-", 1)[0] == by.split("-", 1)[0] for a in who):
+        raise CertError("權限表 review.by 不能跟被審的身分同一家，整份權限表先停用")
+    for a in who:  # 這兩種登入後能替自己留長期鑰匙，審一次等於永久放行
+        if any(m not in MODES for ms in grants.get(a, {}).values() for m in ms):
+            raise CertError("權限表 review.agents 裡的身分只能給 ro、rw，不能給 admin 或 as-帳號，整份權限表先停用")
+    return {"agents": who, "by": by}
+
+
+def clean_command(s: str) -> str:
+    """要審的命令：審查者看到什麼，機器就跑什麼，所以看不見的字一律不收（換行可以）。"""
+    s = (s or "").replace("\r\n", "\n").strip()
+    if not s:
+        raise CertError("你這個身分領證要先經過雲端審查：請把要在那台執行的命令完整寫在 command（審過之後只能跑這一段）")
+    if len(s) > COMMAND_MAX:
+        raise CertError(f"command 最多 {COMMAND_MAX} 字；太長就拆成幾次，一次審一段")
+    if any((unicodedata.category(c)[0] in "CZ" and c not in " \n") or c in _FILLERS for c in s):
+        raise CertError("command 裡有看不見或特殊空白的字元，請拿掉（只收一般空格和換行）")
+    if _sshk.looks_private(s) or secret_rules.find(s):
+        raise CertError("command 看起來帶著密碼或鑰匙，已拒絕（沒有回顯）")
+    return s
+
+
+def bound_command(command: str) -> str:
+    """寫死在憑證裡的內容。先關掉兩個「審查者沒看到、連線時才塞進來」的入口：標準輸入、用戶端另外帶的命令。"""
+    return "unset SSH_ORIGINAL_COMMAND; exec </dev/null\n" + command
+
+
 def _members(ref: str, groups: dict, field: str) -> list:
     name = ref[len(GROUP_MARK):]
     if name not in groups:
@@ -160,6 +206,7 @@ def load_acl(path: str) -> dict:
      "groups": {"ops": ["codex-mini", "claude-mini"]}, "host_groups": {"spark": ["gpu-a", "gpu-b"]},
      "hosts": {"@spark": {"from": "192.0.2.99/32"}}, "grants": {"@ops": {"@spark": ["ro", "rw"]}}
     管理員等級（選填）：hosts 的主機或主機組寫 "admin": true（一定要同時有 from），grants 才能給 "admin"。
+    雲端審查（選填）：review＝{"agents": ["@local"], "by": "gemini"}，名單上的身分每次領證都要先審過（見 clean_command、issue）。
     同一個身分從好幾處拿到的權限合起來算（只會加、沒有「扣掉」的寫法）；同一台的 from 只能有一處寫。
     任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過、用了沒定義的組）整份報錯、一張都不簽：
     寫錯時寧可全停，也不要悄悄放寬。
@@ -173,8 +220,8 @@ def load_acl(path: str) -> dict:
         raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL") from None
     if not isinstance(raw, dict):
         raise CertError("權限表最外層要是 JSON 物件")
-    if set(raw) - {"max_minutes", "hosts", "grants", "groups", "host_groups"}:
-        raise CertError("權限表最外層只能有 max_minutes、hosts、grants、groups、host_groups（有打錯字的欄位），整份權限表先停用")
+    if set(raw) - {"max_minutes", "hosts", "grants", "groups", "host_groups", "review"}:
+        raise CertError("權限表最外層只能有 max_minutes、hosts、grants、groups、host_groups、review（有打錯字的欄位），整份權限表先停用")
     g_raw, h_raw = raw.get("grants", {}), raw.get("hosts", {})
     if not isinstance(g_raw, dict) or not isinstance(h_raw, dict):
         raise CertError("權限表的 grants、hosts 都要是 JSON 物件")
@@ -265,7 +312,8 @@ def load_acl(path: str) -> dict:
     mx = raw.get("max_minutes", DEFAULT_MINUTES)
     if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
         raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
-    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": mx}
+    review = _review(raw["review"], agent_groups, grants) if "review" in raw else {"agents": set(), "by": ""}
+    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": mx, "review": review}
 
 
 def check(acl: dict, agent: str, host: str, mode: str) -> None:
@@ -326,7 +374,7 @@ def clean_public_key(public_key: str) -> tuple:
 
 
 def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes: int, src: str = "",
-         ssh_keygen: str = "ssh-keygen") -> dict:
+         command: str = "", ssh_keygen: str = "ssh-keygen") -> dict:
     """用 CA 簽公鑰。回傳 {cert, principal, serial, key_id, fingerprint, valid_minutes}。"""
     key, fp = clean_public_key(public_key)
     clean = key + "\n"
@@ -340,6 +388,8 @@ def sign(ca_key: str, public_key: str, agent: str, host: str, mode: str, minutes
             "-z", str(serial), "-O", "clear", "-O", "permit-pty"]
     if src:
         args += ["-O", f"source-address={src}"]
+    if command:
+        args += ["-O", f"force-command={bound_command(command)}"]
     with tempfile.TemporaryDirectory(prefix="rt-cert-") as d:
         pub = os.path.join(d, "k.pub")
         with open(pub, "w", encoding="ascii") as f:
@@ -365,9 +415,24 @@ def take_snapshot(cfg, agent, host, mode, reason):
     return _snap.take(cfg, agent, host, mode, reason)
 
 
-def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int = 0, reason: str = "") -> dict:
-    """工具的主體：檢查 → 查表 → 簽。呼叫端負責記稽核紀錄。"""
-    for name, v, mx in (("host", host, 260), ("public_key", public_key, 16384), ("reason", reason, 4 * REASON_MAX)):
+def _reviewed(acl: dict, agent: str, host: str, mode: str, command: str, why: str, gate) -> str:
+    """不在名單上回空字串；在名單上就一定要審過，回審查信編號。"""
+    if agent not in acl["review"]["agents"]:
+        return ""
+    if sum(unicodedata.category(c)[0] in "LN" for c in why) < ADMIN_REASON_MIN:
+        raise CertError("你這個身分領證要先經過雲端審查：reason 要寫為什麼、做壞了怎麼退回")
+    cmd = clean_command(command)
+    rid = gate(acl["review"]["by"], agent, host, mode, cmd, why) if gate else ""
+    if not rid:
+        raise CertError("這次沒有經過雲端審查，不發證")
+    return rid
+
+
+def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int = 0, reason: str = "",
+          command: str = "", gate=None) -> dict:
+    """工具的主體：檢查 → 查表 →（名單上的身分）雲端審查 → 簽。呼叫端負責記稽核紀錄。
+    gate(審查者, 身分, 主機, 模式, 命令, 原因)：審過才回審查信編號，其他情況一律丟 CertError。"""
+    for name, v, mx in (("command", command, 4 * COMMAND_MAX), ("host", host, 260), ("public_key", public_key, 16384), ("reason", reason, 4 * REASON_MAX)):
         if len(v or "") > mx:
             raise CertError(f"{name} 太長")
     if not enabled():
@@ -393,6 +458,8 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     acl = load_acl(acl_path)
     check(acl, agent, h, mode)
     mins = _minutes(want, acl, mode)
+    review_id = _reviewed(acl, agent, h, mode, command, why, gate)
+    command = clean_command(command) if review_id else ""
     snap = None
     scfg = acl["hosts"].get(h, {}).get("snapshot")
     if scfg:  # 進場前先拍快照：拍不成就不發證（先過權限表才拍，沒授權的人叫不動 PVE）
@@ -406,10 +473,13 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         if scfg:  # 等快照可能等上一分多鐘：這段時間使用者若收回權限，要照新的權限表
             acl = load_acl(acl_path)
             check(acl, agent, h, mode)
+            if agent in acl["review"]["agents"] and not review_id:
+                raise CertError("權限表剛改成你要先經過雲端審查，請重新領一次")
             mins = _minutes(want, acl, mode)
-        out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""))
+        out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""), command)
     except CertError as e:
         e.snapshot = snap  # 快照已經拍了：讓呼叫端記一筆
         raise
-    out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60, "snapshot": snap})
+    out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60, "snapshot": snap,
+                "command": command, "review_id": review_id})
     return out

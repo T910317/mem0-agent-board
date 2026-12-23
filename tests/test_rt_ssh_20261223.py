@@ -273,3 +273,14 @@ def test_admin_bad_combinations_refused(env, kw):
     assert C.ssh_run(args(**{"reason": "x", **kw})) == 3
     assert not env["log"].exists() and not env["seen"]
 
+
+
+def test_review_sends_the_command_and_needs_reason(env, capsys, monkeypatch):
+    got = {}
+    monkeypatch.setattr(C, "call_text", lambda ep, name, a: (got.update(a), (True, "已送 gemini 審查"))[1])
+    assert C.ssh_run(args(review=True, command=["df", "-h"])) == 3 and got["command"] == "df -h"
+    assert "已送 gemini 審查" in capsys.readouterr().err
+    got.clear()
+    assert C.ssh_run(args(review=True)) == 3 and C.ssh_run(args(review=True, reason=" ", command=["id"])) == 3 and not got
+    C.ssh_run(args(command=["id"]))
+    assert "command" not in got  # 沒加 --review 不送，舊版圓桌也不會收到不認得的參數

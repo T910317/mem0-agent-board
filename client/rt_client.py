@@ -367,11 +367,14 @@ def ssh_run(a) -> int:
         if not shutil.which(tool):
             print(f"這台沒有 {tool}，沒辦法連", file=sys.stderr)
             return 3
+    cmd = list(a.command)
+    if getattr(a, "review", False) and (not cmd or not (a.reason or "").strip()):
+        print("--review 要寫 --reason（為什麼、怎麼退回），並在 -- 後面接完整命令", file=sys.stderr)
+        return 3
     ep = endpoint()
     if not ep[1]:
         print("找不到圓桌權杖（設 RT_TOKEN 或 RT_TOKEN_FILE）", file=sys.stderr)
         return 3
-    cmd = list(a.command)
     def stop(signum, _frame):
         raise _Stop(signum)
 
@@ -394,7 +397,8 @@ def ssh_run(a) -> int:
         pub = Path(key + ".pub").read_text(encoding="ascii").strip()
         try:
             err, text = call_text(ep, "ssh_cert_request", {"host": host, "public_key": pub, "mode": mode,
-                                                           "minutes": a.minutes, "reason": a.reason})
+                                                           "minutes": a.minutes, "reason": a.reason,
+                                                           **({"command": " ".join(cmd)} if getattr(a, "review", False) else {})})
         except (OSError, http.client.HTTPException) as e:
             print(f"連不上圓桌，領不到憑證（{type(e).__name__}）。圓桌掛掉時請使用者走緊急入口，不要自己找別的鑰匙", file=sys.stderr)
             return 3
@@ -459,6 +463,8 @@ def main() -> int:
     s.add_argument("--as", dest="as_user", default="", help="用那台既有的帳號登入（例如 --as hermes）；權限表要有 as-帳號")
     s.add_argument("--admin", action="store_true", help="管理員等級：用 root 登入，一張最多 5 分鐘；那台要在權限表開放，而且一定要寫 --reason")
     s.add_argument("--reason", default="", help="要做什麼（會記在圓桌的領證紀錄）")
+    s.add_argument("--review", action="store_true",
+                   help="領證要先經過雲端審查的身分用：把 -- 後面的命令一起送審；第一次會說「已送審」，幾分鐘後原樣再跑一次")
     s.add_argument("--minutes", type=int, default=10)
     s.add_argument("--addr", default="", help="實際要連的位址；沒給就查 client.json 的 ssh_hosts，再沒有就用主機名")
     s.add_argument("--user", default="", help="登入帳號；預設 claude-ro／claude-rw")
