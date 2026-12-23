@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""把這台電腦裝了什麼、幾版，報給圓桌的版本看板（versions_report）。只看不改，不會更新任何東西。只用 Python 標準函式庫。
+"""把這台電腦裝了什麼、幾版，報給圓桌的版本看板（versions_report）。只看不改，不會升級任何程式。只用 Python 標準函式庫。
 
   python3 report_versions.py --dry-run      只印出會送什麼，不送
   python3 report_versions.py                送出；每天排程跑一次就好，超過兩天沒送，看板會標紅
-  python3 report_versions.py --refresh      先讓 Homebrew 更新目錄（brew update）再比，不然「最新版」可能是舊的
+  python3 report_versions.py --refresh      先讓 Homebrew 更新目錄（brew update，也會更新 brew 自己）再比，不然「最新版」可能是舊的
 
 會看的東西（有才看）：
   Homebrew 套件與 App、npm 全域套件、常見的 AI 命令列工具、macOS 的 /Applications、Debian／Ubuntu 待更新的套件數。
@@ -47,11 +47,13 @@ VER = re.compile(r"\d+(?:\.\d+)+(?:-[A-Za-z][A-Za-z0-9.]*)?")
 
 
 def run(*cmd, timeout=120, nil=""):
-    """跑一個唯讀指令，回標準輸出；沒裝或逾時回空字串（nil=None 可以分得出來）。npm outdated 有落後時結束碼是 1，所以不看結束碼。"""
+    """跑一個唯讀指令，回標準輸出；沒裝、逾時、或失敗又沒輸出就回 nil。npm outdated 有落後時結束碼也是 1，所以有輸出就照收。"""
     try:
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
                            env=dict(os.environ, LC_ALL="C", HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1"))
     except (OSError, subprocess.SubprocessError):
+        return nil
+    if p.returncode and not p.stdout.strip():
         return nil
     return p.stdout.decode("utf-8", errors="replace")
 
@@ -162,7 +164,10 @@ def apps() -> list:
 def apt() -> list:
     if not shutil.which("apt"):
         return []
-    n = sum("[upgradable" in ln for ln in run("apt", "list", "--upgradable").splitlines())
+    text = run("apt", "list", "--upgradable", nil=None)
+    if text is None:
+        return [{"name": "系統套件", "source": "apt", "note": "問不到待更新數"}]  # 不要假裝是最新
+    n = sum("[upgradable" in ln for ln in text.splitlines())
     it = {"name": "系統套件", "source": "apt", "current": "全部最新" if not n else f"{n} 項待更新", "pending": n}
     if Path("/var/run/reboot-required").exists():
         it.update(note="更新裝好了，要重開機才生效", pending=max(n, 1))

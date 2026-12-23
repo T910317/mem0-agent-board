@@ -126,6 +126,16 @@ def test_client_does_not_claim_latest_when_unknown(monkeypatch):
     assert rv.npm()[0]["latest"] == "1.0"
 
 
+def test_client_failed_command_is_not_latest(monkeypatch):
+    assert rv.run(sys.executable, "-c", "raise SystemExit(1)", nil=None) is None
+    assert rv.run(sys.executable, "-c", "print(1);raise SystemExit(1)", nil=None).strip() == "1"
+    assert rv.run(sys.executable, "-c", "", nil=None) == ""
+    _fake(monkeypatch, {})
+    assert "current" not in rv.apt()[0] and "pending" not in rv.apt()[0]
+    _fake(monkeypatch, {"apt list --upgradable": "Listing...\ngh/stable 2.1 amd64 [upgradable from: 2.0]\n"})
+    assert rv.apt()[0]["pending"] >= 1
+
+
 def test_client_watch(tmp_path):
     f = tmp_path / "log"
     f.write_text("x")
