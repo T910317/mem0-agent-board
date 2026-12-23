@@ -12,6 +12,7 @@
 
 **本地模型的圍欄：`tools/local-ai-fence.sh`（2026-12-24）**
 - 同一個系統帳號裡，讓本地模型的程式看不到別的 AI 的權杖、SSH 鑰匙與控制口，也用不了免密碼 sudo；名單上的資料夾照常讀寫。選用，見 docs/local-ai-fence.md。
+- 下一步（AI 用自己的私鑰簽名證明身分、通行證續期）的設計草稿在 docs/agent-signature-design.md，程式還沒寫。
 
 ## 3.0.0-beta.3（預覽，2026-12-24）
 
