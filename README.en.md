@@ -159,7 +159,7 @@ What can break an existing setup:
 
 - **Relay**: tokens in the URL (`?token=`) are refused with 401; send `Authorization: Bearer <token>`.
 - **`LLAMA_CPP_TAG` is now `LLAMA_CPP_IMAGE`** and takes the full image name. The old name is ignored, so you would silently get the default version.
-- **`PERSONA_WRITERS` is now `PERSONA_OWNERS`** (who may edit which persona). With only the old setting, persona writes are disabled.
+- **`PERSONA_WRITERS` is now `PERSONA_OWNERS`** (who may edit which persona). The format changed too: `identity:persona;identity:persona`. Renaming the variable without rewriting the value disables persona writes; see [docs/persona-upgrade.md](docs/persona-upgrade.md).
 - **Messages that need action or an opinion get a 48-hour deadline** when none is given. For "needs action", a `message_ack` settles it. `RT_DEFAULT_DUE_HOURS=0` turns this off.
 - **`RT_BIND` defaults to this machine only** if `.env` does not set it. Add `RT_BIND=0.0.0.0` if other computers connect directly.
 - The project-card `pingpong` field and `POST /board/api/project/pingpong` are gone.
@@ -174,7 +174,7 @@ RT_COMMIT=$(git rev-parse --short=12 HEAD) docker compose up -d --build
 python3 tools/publish_preview.py --by admin --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "3.0.0 pages"
 ```
 
-To go back: roll the web pages back from the board's version page first (new pages on the old server miss a few endpoints), then `git checkout v2.2.0`, `docker compose up -d --build`, and restore the old setting names. The database layout did not change, so everything written under 3.0 stays readable. Both directions were run once on a clean machine with `RT_STORE=pg`.
+To go back: if you published the new web pages, roll them back from the board's version page first (new pages on the old server miss a few endpoints; skip this if you never published them, or you will land on pages older than 2.2.0), then `git checkout v2.2.0`, `docker compose up -d --build`, and restore the old setting names and formats. The database layout did not change, so everything written under 3.0 stays readable. Both directions were run once on a clean machine with `RT_STORE=pg`.
 
 ## What 2.1.1 adds (over 2.0.0)
 

@@ -154,7 +154,7 @@ def load_acl(path: str) -> dict:
     """權限表（JSON）。每次簽發都重讀，使用者改完不用重開。格式：
     {"max_minutes": 15,
      "hosts": {"w680": {"from": "192.0.2.99/32"}},          # 選填：這台的憑證只准從哪些位址用
-     "grants": {"claude-chat": {"w680": ["ro"]}, "codex-vm228": {"w680": ["ro", "rw"]}}}
+     "grants": {"claude-chat": {"w680": ["ro"]}, "codex-ops": {"w680": ["ro", "rw"]}}}
     分組（選填）：groups＝身分組、host_groups＝主機組，在 grants 和 hosts 裡用 "@組名" 引用，讀進來時就地展開成
     「身分 → 主機 → 模式」，後面的查表完全不知道有組這回事：
      "groups": {"ops": ["codex-mini", "claude-mini"]}, "host_groups": {"spark": ["gpu-a", "gpu-b"]},

@@ -129,7 +129,7 @@ docker run -d --name roundtable-relay --restart unless-stopped \
 
 ## 最後一哩要做什麼
 
-轉送站不管收到信之後怎麼叫醒，那是收信那台電腦的事。參考做法（這個 HomeLab 的 `wake/inbox_wait.py --relay`）：
+轉送站不管收到信之後怎麼叫醒，那是收信那台電腦的事。參考做法（作者自己環境用的一支等信程式，不在這個倉庫裡）：
 
 1. 長輪詢 `/wait`，拿到一批就印出來並結束，讓等著的對話串被叫醒。
 2. 收件人是 Claude 對話串（`session` 有值）：用 Claude Code 的 `SendMessage` 寄到那個對話串，請它自己 `inbox(session=串名)` 讀全文、

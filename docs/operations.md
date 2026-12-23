@@ -198,6 +198,7 @@ RT_COMMIT=$(git rev-parse --short=12 HEAD) docker compose up -d --build   # 前�
   python3 tools/publish_preview.py --by 你的名字 --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "換成 X.Y.Z 附的網頁"
   ```
 
+- 發布工具沒帶 `--version` 時，網頁版號會接著你機器上那一版往上加一，所以升級的機器可能比全新安裝的多一碼（例如 2.36.1 對 2.36.0），內容相同。想對齊就加 `--version` 指定。
 - 看 [CHANGELOG.md](../CHANGELOG.md) 有沒有需要手動處理的步驟。
 
 ### 換版登記與版本探針
