@@ -1,0 +1,101 @@
+"""本地模型的圍欄 tools/local-ai-fence.sh（2026-12-24）：用真的 bubblewrap 跑。
+- 名單沒寫的家目錄內容、別人的程序與環境變數、/run 裡的控制口，裡面都看不到；名單上的照常讀寫
+- 名單寫錯（放進鑰匙、整個家目錄、不存在的路徑）或圍欄起不來：不跑，不會退回「沒有圍欄照跑」
+"""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+FENCE = Path(__file__).resolve().parents[1] / "tools" / "local-ai-fence.sh"
+AS = []
+if os.name != "nt" and os.getuid() == 0:   # 測試機是 root 時換一般帳號跑（腳本拒絕 root）
+    AS = ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"]
+
+
+def _works():
+    if os.name == "nt" or not shutil.which("bwrap") or (AS and not shutil.which("setpriv")):
+        return False
+    return subprocess.run(AS + ["bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"],
+                          capture_output=True).returncode == 0
+
+
+pytestmark = pytest.mark.skipif(not _works(), reason="需要能用的 bubblewrap")
+
+
+@pytest.fixture
+def home():
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix="fence-", dir="/var/tmp"))
+    h = d / "u"
+    for p in (".ssh", ".claude/projects", ".config/gh", ".config/orca", "bots/fish/.git/hooks", "data"):
+        (h / p).mkdir(parents=True)
+    for p in (".ssh/id", ".claude.json", ".claude/projects/log", ".config/gh/hosts.yml", ".config/orca/db", "new-ai-key", "data/x"):
+        (h / p).write_text("SECRET")
+    (h / "bots/fish/.git/config").write_text("[core]\n")
+    (h / "fish.json").write_text("mine")
+    (h / ".config/local-ai-fence.conf").write_text("# 名單\nrw ~/bots/fish\nro ~/data\nmap ~/fish.json ~/.config/opencode/opencode.json\nenv KEEP_ME")
+    if AS:
+        subprocess.run(["chown", "-R", "65534:65534", str(d)], check=True)
+    yield h
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def run(home, *cmd, cwd="bots/fish", mode="run", **env):
+    return subprocess.run(AS + ["bash", str(FENCE), mode, *cmd], cwd=home / cwd, capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"], "HOME": str(home), **env})
+
+
+def test_keys_hidden_and_work_still_works(home):
+    r = run(home, "sh", "-c", "grep -rl SECRET $HOME 2>/dev/null; echo hi > note; cat note ~/.config/opencode/opencode.json; echo no > ~/data/x")
+    assert r.stdout == f"{home}/data/x\nhi\nmine", r
+    assert (home / "bots/fish/note").read_text() == "hi\n" and (home / "data/x").read_text() == "SECRET"
+
+
+def test_cannot_plant_for_others(home):
+    run(home, "sh", "-c", "echo x > .git/hooks/pre-commit; echo x >> .git/config; mkdir -p ~/.ssh ~/.config/systemd/user; echo x > ~/.ssh/authorized_keys; echo x > ~/.bashrc")
+    assert not (home / "bots/fish/.git/hooks/pre-commit").exists() and (home / "bots/fish/.git/config").read_text() == "[core]\n"
+    assert not (home / ".ssh/authorized_keys").exists() and not (home / ".bashrc").exists()
+
+
+def test_other_processes_env_and_sockets_hidden(home):
+    p = subprocess.Popen(AS + ["sleep", "30"], env={"TOKEN_OF_CLAUDE": "SECRET"})
+    try:
+        r = run(home, "sh", "-c", "cat /proc/[0-9]*/environ | tr '\\0' '\\n'; ls -A /run", GH_TOKEN="SECRET", KEEP_ME="yes", SSH_AUTH_SOCK="/x")
+    finally:
+        p.kill()
+        p.wait()
+    assert "SECRET" not in r.stdout and "SSH_AUTH_SOCK" not in r.stdout and "KEEP_ME=yes" in r.stdout
+    assert "docker" not in r.stdout and "user" not in r.stdout.splitlines()
+
+
+def test_no_new_privileges(home):
+    assert "NoNewPrivs:\t1" in run(home, "cat", "/proc/self/status").stdout  # sudo 這類程式在裡面升不了權
+
+
+def test_exit_code_stdin_and_check(home):
+    assert run(home, "sh", "-c", "exit 7").returncode == 7
+    r = run(home, mode="check")
+    assert r.returncode == 0 and "✗" not in r.stdout and "看不到（正確）：~/.claude.json" in r.stdout, r
+
+
+@pytest.mark.parametrize("line", ["rw ~/.ssh", "ro ~/.claude/projects", "rw ~/.config", "rw ~/", "ro /", "ro ~/nope", "rw ~/link", "ro /run", "xx ~/data", "rw data",
+                                  "map ~/.claude.json ~/ok"])
+def test_bad_list_refuses_to_run(home, line):
+    (home / "link").symlink_to(home / ".ssh")
+    with open(home / ".config/local-ai-fence.conf", "a") as f:
+        f.write("\n" + line + "\n")
+    r = run(home, "echo", "ran")
+    assert r.returncode == 3 and "ran" not in r.stdout, r
+
+
+def test_unlisted_folder_and_broken_bwrap(home, tmp_path):
+    assert run(home, "echo", "ran", cwd=".claude").returncode == 3
+    b = home / "bin"
+    b.mkdir()
+    (b / "bwrap").write_text("#!/bin/sh\nexit 1\n")
+    b.chmod(0o755), (b / "bwrap").chmod(0o755)
+    r = run(home, "echo", "ran", PATH=f"{b}:{os.environ['PATH']}")
+    assert r.returncode != 0 and "ran" not in r.stdout
