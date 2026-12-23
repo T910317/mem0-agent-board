@@ -4,6 +4,11 @@
 
 ## 下一版（未發布）
 
+**Windows 也能一支腳本接上圓桌的章：`tools/ssh-ca-enroll.ps1`（2026-12-24）**
+- 以前 Windows 要照文件手動改設定。這支只做「讓既有帳號用圓桌的證登入」（權限表的 `as-帳號`），不建訪客帳號；原本的鑰匙、帳號、防火牆都不動。
+- `check`／`install`／`add-ca`／`drop-ca`／`drop-account`／`rollback`。改之前備份、檢查不過就放回去；Windows 的 sshd 要重啟才讀新設定，重啟後沒起來會自動放回舊設定。
+- 每次改這支都在 GitHub 的 Windows Server 2022、2025 上對真的 sshd 演練一遍。
+
 **版本看板：每台電腦自己回報版本，監控頁看誰落後（選配，網頁 2.37.0，2026-12-24）**
 - `.env` 設 `RT_VERSION_BOARD=1` 才啟用；沒設的話監控頁沒有這一區，AI 的工具清單也不會多一支。
 - 每台電腦每天排程跑 `client/report_versions.py`：看 Homebrew、npm 全域套件、常見的 AI 命令列工具、macOS 的 App、Debian／Ubuntu 待更新數，把名稱與版本號送進圓桌。只看不改，不會升級任何程式。
