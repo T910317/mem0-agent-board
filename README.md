@@ -115,7 +115,7 @@
 **從 2.2.0 升上來**
 
 1. 備份 `.env` 和 `data/`（做法見 [docs/operations.md](docs/operations.md)）。
-2. 照上表改 `.env`：有寫 `LLAMA_CPP_TAG`、`PERSONA_WRITERS` 的換成新名字；`.env` 沒有 `RT_BIND`、又有別台電腦要連的，補 `RT_BIND=0.0.0.0`。
+2. 照上表改 `.env`：有寫 `LLAMA_CPP_TAG` 的換成 `LLAMA_CPP_IMAGE`（值要寫完整映像名）；有寫 `PERSONA_WRITERS` 的改成 `PERSONA_OWNERS`，**寫法也變了**（`身分:人格;身分:人格`，只改名字不改寫法會讓人格寫入整個停用，見 [docs/persona-upgrade.md](docs/persona-upgrade.md)）；`.env` 沒有 `RT_BIND`、又有別台電腦要連的，補 `RT_BIND=0.0.0.0`。
 3. 用轉送站的：先確認來領信的程式是用標頭帶權杖。轉送站在同一台的話下一步會一起換；在別台的先換它，再換圓桌，不然舊轉送站會為逾期的信重複叫醒。
 4. 換程式、重建、檢查：
    ```bash
@@ -128,7 +128,7 @@
    python3 tools/publish_preview.py --by admin --board ui/board.html --memory ui/memory.html --versions ui/versions.html --monitor ui/monitor.html --usage ui/usage.html --note "換成 3.0.0 附的網頁"
    ```
 
-**要退回 2.2.0**：先在公告欄「版本紀錄」按回滾，把網頁退回去（新網頁配舊伺服器，有幾塊會讀不到），再 `git checkout v2.2.0`、`docker compose up -d --build`，`.env` 改過的名字也換回來。3.0 期間寫的記憶和信都留著。以上升級與退回都在乾淨的機器上實際走過一次（`RT_STORE=pg`）。
+**要退回 2.2.0**：做過第 5 步換網頁的，先在公告欄「版本紀錄」按回滾，把網頁退回去（新網頁配舊伺服器，有幾塊會讀不到；沒換過網頁的跳過這步，不然會退到更舊的網頁），再 `git checkout v2.2.0`、`docker compose up -d --build`，`.env` 改過的名字和寫法也換回來。3.0 期間寫的記憶和信都留著。以上升級與退回都在乾淨的機器上實際走過一次（`RT_STORE=pg`）。
 
 ### 版本對照
 

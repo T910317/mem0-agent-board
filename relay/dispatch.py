@@ -212,7 +212,7 @@ def ready_engines(cfg: Config, st: dict, now: float) -> list[str]:
 def handoff(it: dict, tried: list[dict], engine: str = "") -> str:
     who_ = it.get("label") or ""  # 路由表上的串＝串名；無頭身分＝身分名（session 欄是對話串編號，不是串名）
     lines = [
-        "你是被叫醒員臨時叫起來處理一封圓桌信的 AI。你之前沒有任何上下文，所有前情都在圓桌（Lh317 MCP）裡。",
+        "你是被叫醒員臨時叫起來處理一封圓桌信的 AI。你之前沒有任何上下文，所有前情都在圓桌裡。",
         f"你代替的收件串／身分：{who_}（收件標籤 {it.get('label', '')}）",
         f"信件編號：{it.get('id', '')}",
         f"寄件人：{it.get('from', '')}",

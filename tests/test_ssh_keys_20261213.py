@@ -287,7 +287,7 @@ def test_putty_fingerprint_line_accepted(db):
 
 
 @pytest.mark.parametrize("note", [
-    "private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙", "C:\\Users\\LH317\\.ssh\\id_ed25519",
+    "private key at ~/.ssh/id_ed25519", "給 R740 iDRAC 用", "WSL2 Ubuntu-24.04 的鑰匙", "C:\\Users\\alice\\.ssh\\id_ed25519",
     "backup key 2026-12-13", "MyServerName key", "private-key: 存在 KeePass", "/etc/pve/priv/authorized_keys", "995 上的 /home/administrator/keys/id_rsa",
     "C:/ProgramData/ssh/administrators_authorized_keys", "網卡 aa:bb:cc:dd:ee:ff 那台", "prime1 機房", "priv: 放 vault",
     "Backup Key For Prod Server Number 2 In Rack A", "D:/HomeLab/Keys/R740_iDRAC9_Enterprise.pub",
