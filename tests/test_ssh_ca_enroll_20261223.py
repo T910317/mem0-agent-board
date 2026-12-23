@@ -612,7 +612,7 @@ def test_add_and_drop_admin(box, tmp_path):
 def test_add_admin_refuses_when_root_login_closed(box, tmp_path, prl):
     assert run(box, "install", "--name", "r740", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
     before = cfg(box)
-    r = run(box, "add-admin", "--name", "r740", env={"RT_ENROLL_ROOTLOGIN": prl or "unknown"})
+    r = run(box, "add-admin", "--name", "r740", env={"RT_ENROLL_ROOTLOGIN": prl})
     assert r.returncode != 0 and "PermitRootLogin" in r.stderr
     assert not (box / "etc/ssh/principals/root").exists() and cfg(box) == before   # 不寫、也不去改 sshd
 
@@ -622,6 +622,7 @@ def test_add_admin_foreign_file_symlink_rename_and_rollback(box, tmp_path):
     assert run(box, "install", "--name", "r740", "--ca", str(ca)).returncode == 0
     f = box / "etc/ssh/principals/root"
     f.write_text("someone-else\n")
+    assert "不是這支放的" in run(box, "check").stdout               # 別人放的 root 主體檔：check 要講
     assert run(box, "add-admin", "--name", "r740").returncode != 0 and f.read_text() == "someone-else\n"
     assert run(box, "drop-admin").returncode != 0 and f.exists()        # 別人放的不刪
     f.unlink()

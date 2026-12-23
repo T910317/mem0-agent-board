@@ -54,14 +54,14 @@ def test_admin_issued_capped_at_five_minutes(ca, tmp_path):
 
 def test_admin_respects_smaller_max_minutes(ca, tmp_path):
     _acl(ca, {**ACL, "max_minutes": 3})
-    assert ssh_certs.issue("codex-mini", "t140", _keygen(tmp_path / "k"), "admin", 30, "x")["valid_minutes"] == 3
+    assert ssh_certs.issue("codex-mini", "t140", _keygen(tmp_path / "k"), "admin", 30, "重開機")["valid_minutes"] == 3
 
 
 def test_other_modes_keep_their_own_limit(ca, tmp_path):
     assert ssh_certs.issue("codex-mini", "r740", _keygen(tmp_path / "k"), "ro", 30, "看")["valid_minutes"] == 15
 
 
-@pytest.mark.parametrize("reason", ["", "   ", "\n\t"])
+@pytest.mark.parametrize("reason", ["", "   ", "\n\t", "\u200b", "\u2060\ufeff", "\x00\x00\x00\x00", "\u3164\u3164\u3164", ".", "...!!", "ab", "修"])
 def test_admin_needs_a_reason(ca, tmp_path, reason):
     with pytest.raises(ssh_certs.CertError, match="reason"):
         ssh_certs.issue("codex-mini", "r740", _keygen(tmp_path / "k"), "admin", 5, reason)
@@ -74,7 +74,7 @@ def test_admin_needs_a_reason(ca, tmp_path, reason):
 ])
 def test_admin_denied_without_grant(ca, tmp_path, who, host):
     with pytest.raises(ssh_certs.CertError):
-        ssh_certs.issue(who, host, _keygen(tmp_path / "k"), "admin", 5, "x")
+        ssh_certs.issue(who, host, _keygen(tmp_path / "k"), "admin", 5, "重開機")
 
 
 @pytest.mark.parametrize("change", [
@@ -84,6 +84,10 @@ def test_admin_denied_without_grant(ca, tmp_path, who, host):
     {"hosts": {"@pve": {"from": "192.0.2.4/32", "admin": False}, "w680": {"from": "192.0.2.4/32"}}},    # 明寫不開卻給了
     {"hosts": {"@pve": {"from": "192.0.2.4/32", "Admin": True}, "w680": {"from": "192.0.2.4/32"}}},     # 大小寫打錯
     {"grants": {"@ops": {"@pve": ["ro", "admin"], "w680": ["ro", "admin"]}}},                   # 多給了一台沒開放的
+    {"hosts": {"@pve": {"from": "192.0.2.4/32", "admin": True}, "r740": {"admin": False}, "w680": {"from": "192.0.2.4/32"}}},  # 組說開、自己說不開
+    {"host_groups": {"pve": ["r740", "t140"], "old": ["r740"]},
+     "hosts": {"@pve": {"from": "192.0.2.4/32", "admin": True}, "@old": {"admin": False}, "w680": {"from": "192.0.2.4/32"}}},  # 兩個組打架
+    {"hosts": {"@pve": {"admin": True}, "w680": {"from": "192.0.2.4/32"}}},                     # 開了 admin 卻沒綁來源
 ])
 def test_half_written_admin_disables_whole_table(ca, tmp_path, change):
     _acl(ca, {**ACL, **change})
@@ -97,7 +101,7 @@ def test_host_marked_admin_but_nobody_granted_is_fine(ca, tmp_path):
     _acl(ca, {**ACL, "grants": {"@ops": {"@pve": ["ro"], "w680": ["ro"]}}})
     assert ssh_certs.load_acl(str(ca / "acl.json"))["hosts"]["r740"]["admin"] is True
     with pytest.raises(ssh_certs.CertError, match="沒有授權"):
-        ssh_certs.issue("codex-mini", "r740", _keygen(tmp_path / "k"), "admin", 5, "x")
+        ssh_certs.issue("codex-mini", "r740", _keygen(tmp_path / "k"), "admin", 5, "重開機")
 
 
 def test_check_guard_holds_even_if_table_object_is_inconsistent():
@@ -107,12 +111,30 @@ def test_check_guard_holds_even_if_table_object_is_inconsistent():
 
 
 def test_admin_principal_distinct_from_everything_else(ca, tmp_path):
-    _acl(ca, {"max_minutes": 15, "hosts": {"a": {"admin": True}},
+    _acl(ca, {"max_minutes": 15, "hosts": {"a": {"from": "192.0.2.4/32", "admin": True}},
               "grants": {"x": {"a": ["admin", "ro", "rw", "as-hermes"], "root": ["ro"], "a-admin": ["ro"]}}})
     seen = set()
     for host, mode in [("a", "admin"), ("a", "ro"), ("a", "rw"), ("a", "as-hermes"), ("root", "ro"), ("a-admin", "ro")]:
         ssh_certs._recent.clear()
-        p = ssh_certs.issue("x", host, _keygen(tmp_path / f"k{len(seen)}"), mode, 5, "t")["principal"]
+        p = ssh_certs.issue("x", host, _keygen(tmp_path / f"k{len(seen)}"), mode, 5, "重開機")["principal"]
         assert p not in seen
         seen.add(p)
     assert "root@a" in seen and not ssh_certs.mode_ok("as-root")      # as-root 這條路仍然不通
+
+
+def test_reason_control_chars_never_reach_the_record(ca, tmp_path):
+    out = ssh_certs.issue("codex-mini", "r740", _keygen(tmp_path / "k"), "admin", 5, "重開\x00機\u200b ok")
+    assert out["reason"] == "重開 機 ok"
+
+
+def test_admin_true_written_twice_is_fine(ca):
+    _acl(ca, {**ACL, "hosts": {"@pve": {"from": "192.0.2.4/32", "admin": True}, "r740": {"admin": True}, "w680": {"from": "192.0.2.4/32"}}})
+    assert ssh_certs.load_acl(str(ca / "acl.json"))["hosts"]["r740"]["admin"] is True
+
+
+def test_admin_cap_and_recheck_in_snapshot_branch(ca, tmp_path, monkeypatch):
+    """要先拍快照的那條路：等快照期間的重查，分鐘上限一樣是 5。"""
+    monkeypatch.setattr(ssh_certs, "take_snapshot", lambda *a, **k: None, raising=True)
+    acl = ssh_certs.load_acl(str(ca / "acl.json"))
+    assert ssh_certs._minutes(60, acl, "admin") == 5 and ssh_certs._minutes(60, acl, "rw") == 15
+    assert ssh_certs._minutes(60, {**acl, "max_minutes": 2}, "admin") == 2

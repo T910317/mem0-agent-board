@@ -246,6 +246,7 @@ cmd_check() {
   for f in "$PRINC_DIR"/*; do
     [[ -f $f ]] || continue
     if [[ $(basename "$f") == root ]] && head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "admin=on principals=$(grep -v '^#' "$f" | paste -sd, -)（圓桌的管理員證可以用 root 登入）"; continue; fi
+    if [[ $(basename "$f") == root ]]; then say "！$PRINC_DIR_REAL/root 不是這支放的：有別的憑證主體可以用 root 登入這台（$(grep -v '^#' "$f" | paste -sd, -)），請確認是誰放的"; continue; fi
     if head -1 "$f" | grep -qxF -- "$ACCT_MARK"; then say "account_as=$(basename "$f") principals=$(grep -v '^#' "$f" | paste -sd, -)（它自己的長期鑰匙數看下面 longlived_keys）"; fi
   done
   fake && return 0
@@ -536,7 +537,7 @@ cmd_add_admin() {
   [[ -f $CA_FILE ]] || die "這台還沒接入（沒有 $CA_FILE_REAL），先跑 install"
   grep -qxF -- "$TOP_BEGIN" <(tr -d '\r' < "$SSHD_CONFIG") || die "sshd 設定裡沒有圓桌那一段，先跑 install"
   local prl
-  prl=$(root_login)
+  prl=$(root_login) || true   # sshd -T 跑不過＝讀不到，照下面那句停手
   case $prl in
     yes|prohibit-password|without-password) ;;
     *) die "這台的 sshd 不讓 root 用鑰匙登入（PermitRootLogin 是 ${prl:-讀不到}）。這支不去改它：要開管理員等級，先由人把它改成 prohibit-password 再來" ;;
@@ -547,7 +548,7 @@ cmd_add_admin() {
   say "  權限表要兩邊都寫：hosts 的 \"$name\": {\"admin\": true}，grants 給 \"$name\": [\"admin\"]。root 原本的鑰匙和密碼沒動；要收回：drop-admin"
 }
 root_login() {  # root 實際生效的 PermitRootLogin；假環境由測試指定
-  if fake; then printf '%s' "${RT_ENROLL_ROOTLOGIN:-prohibit-password}"; return 0; fi
+  if fake; then printf '%s' "${RT_ENROLL_ROOTLOGIN-prohibit-password}"; return 0; fi
   sshd -T -f "$SSHD_CONFIG" -C "user=root,host=x,addr=127.0.0.1" 2>/dev/null | awk 'tolower($1)=="permitrootlogin"{print tolower($2)}'
 }
 cmd_drop_admin() {
