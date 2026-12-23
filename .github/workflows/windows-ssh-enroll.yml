@@ -1,0 +1,23 @@
+# Windows 接入腳本（tools/ssh-ca-enroll.ps1）在拋棄式的真 Windows 上演練：真的 sshd、真的憑證。
+name: windows-ssh-enroll
+
+on:
+  pull_request:
+    paths: [tools/ssh-ca-enroll.ps1, tests/windows_ssh_enroll.ps1, .github/workflows/windows-ssh-enroll.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  enroll:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_ssh_enroll.ps1
