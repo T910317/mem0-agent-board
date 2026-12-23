@@ -33,6 +33,7 @@ import urllib.parse
 import anyio
 import httpx
 import local_llm
+import machine_versions
 import secret_rules
 import diagnostics as _diag
 import project_refs
@@ -2837,7 +2838,7 @@ BULLETIN_BODY_MAX = 1000
 BULLETIN_BANNER_BODY = 160       # 橫幅裡內文只放前面這幾個字，全文用 bulletin_list 看
 BULLETIN_CACHE_S = 60.0          # 生效中公告的快取秒數：本程序的發布、解除會立刻作廢，到期每次讀都會濾；只為外部直接改資料庫才重撈
 BULLETIN_STALE_S = 300.0         # 讀不到儲存層時，上一份最多再沿用這麼久（之後橫幅先拿掉）
-BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "usage_tokens_forget", "usage_receipt_report", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
+BULLETIN_SKIP_TOOLS = {"bulletin_list", "bulletin_post", "usage_report", "usage_refresh_poll", "usage_tokens_add", "usage_tokens_forget", "usage_receipt_report", "versions_report", "persona_get", "skill_get"}  # 人格／技能全文會被程式原樣載入，不夾橫幅  # 這幾個不加橫幅（本身就是公告全文／機器回報）
 _bulletin_cache = {"at": -1e9, "rows": None, "gen": 0, "ok_at": -1e9}
 _bulletin_cache_lock = threading.Lock()
 # 發布內容只收「看得見的字」（白名單）：字母、數字、標點、符號、空白，加上換行與 tab。
@@ -9537,6 +9538,8 @@ async def board_app(scope, receive, send):
         if request.method == "GET" and path == "/board/api/monitor/series":  # ── 監控 ──
             data = await run_in_threadpool(_mon_series, request.query_params.get("range", "24h"))
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/monitor/machines":  # ── 版本看板 ── 沒啟用回 enabled=false
+            return await JSONResponse(await run_in_threadpool(machine_versions.view), headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path == "/board/api/monitor/monthly":  # ── 監控 ── 月報
             try:
                 data = await run_in_threadpool(_mon_monthly, request.query_params.get("month", "")[:7])
@@ -10200,6 +10203,18 @@ def usage_tokens_forget(provider: str) -> dict:
     if _usage is None:
         return {"error": "額度頁沒有啟用"}
     return _usage.tokens_forget(provider, current_agent.get() or "")
+
+
+# ── 版本看板 ── 選配：沒開就不登記這支工具，AI 的工具清單不會變長。程式在 machine_versions.py，用戶端是 client/report_versions.py。
+if machine_versions.enabled():
+    @mcp.tool()
+    def versions_report(report: dict) -> dict:
+        """版本看板的資料入口，給 client/report_versions.py 排程用，平常做事不用呼叫。
+        report = {"machine": 機器名, "items": [{"name", "current", "latest", "source", "note", "policy", "pending", "failed"}]}；整份取代上次那份。"""
+        for it in report.get("items") or [] if isinstance(report, dict) and isinstance(report.get("items"), list) else []:
+            if isinstance(it, dict):
+                _guard(**{f"版本回報 {k}": str(it[k]) for k in machine_versions.LIMITS if it.get(k) is not None})
+        return machine_versions.put(report, current_agent.get() or "")
 
 
 # ── 發布站摘要 ── 有額度警訊時，在工具回應前面夾一段摘要（設計稿：info-hub/發布站-設計稿-v1.md）。

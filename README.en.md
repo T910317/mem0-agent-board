@@ -227,6 +227,7 @@ All in `.env`; run `docker compose up -d` after a change.
 | `MEM0_RERANK_ENABLED`, `MEM0_RERANK_URL` | optional result re-ranking, off by default |
 | `LAYA_URL` | optional support-message classifier; unset disables `laya_classify` |
 | `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_KEY` | optional OpenAI-compatible local model for `local_ask`; content is sent to that URL, so point it at your own machine |
+| `RT_VERSION_BOARD` | optional; `1` adds a "versions" section to the monitor page showing which computers have outdated programs. Schedule `client/report_versions.py` daily on each computer (macOS and Linux) |
 | `MONITOR_ON`, `MONITOR_*` | monitor page; `MONITOR_ON=0` turns it off, the rest is documented at the top of `server/monitor.py` |
 | `PC_HOST`, `PC_DNS` | lets the usage page tell whether the collecting computer is offline, default `off` |
 | `MCP_ALIASES` | old and new names after renaming an agent, e.g. `claude,claude-laptop` (`;` between groups) |

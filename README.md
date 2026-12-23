@@ -359,6 +359,7 @@ docker compose --profile relay up -d --build
 | `MEM0_RERANK_ENABLED`、`MEM0_RERANK_URL` | 選配：搜尋結果多一道重排序，預設關。（名字沿用歷史，和 Mem0 儲存層無關） |
 | `LAYA_URL` | 選配：客服訊息分類服務的網址；不設就不啟用 `laya_classify` 工具 |
 | `LOCAL_LLM_URL`、`LOCAL_LLM_MODEL`、`LOCAL_LLM_KEY` | 選配：自家本地模型的 OpenAI 相容網址、模型名、金鑰；不設網址就不啟用 `local_ask` 工具。`local_ask` 會把內容送到這個網址，請指自己家的機器 |
+| `RT_VERSION_BOARD` | 選配：設 1 啟用監控頁的「版本」區，看各台電腦誰的程式落後；要在每台電腦排程跑 `client/report_versions.py`（見 [docs/operations.md](docs/operations.md)） |
 | `MONITOR_ON`、`MONITOR_*` | 運作監控頁。`MONITOR_ON=0` 整個關掉；其餘（資料夾、探測網址、考題時段…）見 `server/monitor.py` 檔頭 |
 | `PC_HOST`、`PC_DNS` | 額度頁判斷收集電腦是否離線用，預設 `PC_HOST=off`（不 ping） |
 | `MCP_ALIASES` | 身分改名時新舊名對應，例如 `claude,claude-laptop`（分號隔組） |
