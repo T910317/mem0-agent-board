@@ -36,7 +36,7 @@ chmod 600 ca_key
 ```
 
 - `grants`：身分 → 主機 → 允許的模式（`ro` 唯讀、`rw` 可寫）。沒列的一律拒。
-- `hosts.<主機>.from`：選填，這台的憑證只准從哪些位址使用（例如只准控制站 VM228 連）。最寬只收 /16（IPv6 /48）。同一台機器若在 grants 裡同時用名字和 IP 授權，兩個名字的 `from` 都要寫。
+- `hosts.<主機>.from`：選填，這台的憑證只准從哪些位址使用（例如只准控制站連）。最寬只收 /16（IPv6 /48）。同一台機器若在 grants 裡同時用名字和 IP 授權，兩個名字的 `from` 都要寫。
 - `max_minutes`：時效上限（預設 10，最多 60）。AI 要求更久會被截斷。
 - 主機名就是憑證上的「主體」前半段：`w680` 的唯讀憑證主體是 `w680-ro`。
 
@@ -204,7 +204,7 @@ Match User claude-ro,claude-rw
 1. 那台機器（已經 `install` 過）：`sudo bash ssh-ca-enroll.sh add-admin --name r740`。只多放一個檔 `/etc/ssh/principals/root`（內容 `root@r740`），sshd 設定不動、不用重新載入。那台的 sshd 要本來就允許 root 用鑰匙登入（`PermitRootLogin prohibit-password` 或 `yes`）；不允許的話這支會停手，不會去改它。（這是好意檢查，只照本機連線的情況問 sshd；設定裡另有 `Match Address` 或 `DenyUsers root` 的話，以實際連一次為準。）
 2. 權限表**兩邊都要寫**才領得到：`hosts` 標 `"admin": true`（同一處或同一台一定要有 `from`），`grants` 給 `"admin"`。`grants` 給了、`hosts` 沒標，或沒寫 `from`，整份權限表停用（避免手滑就開出 root）；只標了 `hosts`、還沒給任何人是可以的：
    ```json
-   {"hosts":  {"r740": {"from": "192.168.100.99/32", "admin": true}},
+   {"hosts":  {"r740": {"from": "192.0.2.99/32", "admin": true}},
     "grants": {"@ops": {"r740": ["ro", "rw", "admin"]}}}
    ```
    `admin` 也可以寫在主機組上（`"@pve": {"admin": true}`）。同一台一處寫 true、一處寫 false（組說開、自己說不開），整份權限表停用，不猜哪個算數。

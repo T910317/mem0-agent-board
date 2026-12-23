@@ -195,7 +195,7 @@ def _guard_stored(*fields: str) -> None:
     """會原樣存下來、顯示在公告欄的欄位：再多擋一層「像鑰匙內容的亂碼」（見 secretish）。"""
     if any(secretish(f) or secret_rules.find(f or "") for f in fields):
         raise SshKeyError("hosts／cluster／note 裡有像鑰匙內容的亂碼（一長串英數、或拆成一段段的 hex／base64），整筆已拒收、沒有存；"
-                          "這幾欄只寫主機名、cluster 名、放在哪（例如 995 上的 ~/.ssh/id_ed25519）")
+                          "這幾欄只寫主機名、cluster 名、放在哪（例如桌機上的 ~/.ssh/id_ed25519）")
 
 
 def _is_ip(h: str) -> bool:
@@ -256,7 +256,7 @@ def norm_host(h: str) -> str:
         return str(ipaddress.ip_address(h))  # IPv4／IPv6 都轉成標準寫法（::ffff:1.2.3.4 這類照 ipaddress 的寫法）
     except ValueError:
         pass
-    if HOST_RE.match(h) and not re.fullmatch(r"\d+(\.\d+)+\.?", h):  # 數字點號卻不是合法 IPv4（192.168.001.010）不收；995 這種別名照收
+    if HOST_RE.match(h) and not re.fullmatch(r"\d+(\.\d+)+\.?", h):  # 數字點號卻不是合法 IPv4（192.168.001.010）不收；純數字的別名照收
         return h.lower().rstrip(".")
     raise SshKeyError("hosts 只能寫主機名、IPv4 或 IPv6（主機名是英數與 . _ -，每段 63 字內；用逗號或空白隔開），不要寫帳號@、:埠號或路徑")
 
@@ -290,7 +290,7 @@ def clean_note(s: str) -> str:
     if any(unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") for c in s):
         raise SshKeyError("note 只能用看得見的字（不收零寬字元、方向控制字元等）")
     if len(s) > NOTE_MAX:
-        raise SshKeyError(f"note 最多 {NOTE_MAX} 字（例如：995 上的 ~/.ssh/id_ed25519）")
+        raise SshKeyError(f"note 最多 {NOTE_MAX} 字（例如：桌機上的 ~/.ssh/id_ed25519）")
     return s
 
 

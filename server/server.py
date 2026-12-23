@@ -3329,7 +3329,7 @@ def ssh_key_report(fingerprint: str = "", public_key: str = "", hosts: str = "",
     私鑰絕對不要給：看起來像私鑰會整筆拒收、什麼都不存。
     hosts＝這把通哪幾台（主機名或 IP，逗號隔開）；cluster＝屬於哪個 cluster（例如 pve-main），
     通得到 cluster 裡任一台就算整個 cluster 都回得去，cluster 成員由大家報的 hosts 合起來。
-    note＝這把放在哪（例如：995 上的 ~/.ssh/id_ed25519），80 字內。"""
+    note＝這把放在哪（例如：桌機上的 ~/.ssh/id_ed25519），80 字內。"""
     me = _canon(current_agent.get())
     label = _label(session)
     return _sshkey_report(f"{me}:{label}" if label else me, fingerprint, public_key, hosts, cluster, note)

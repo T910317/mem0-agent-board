@@ -1558,7 +1558,7 @@ def invoice(month: str = "", now: float = None) -> dict:
 # ---------------------------------------------------------------- 每日 AI 對帳單（小票）
 # 2026-12-14 加。資料來自各台電腦跑的 client/collect_tokscale.py：用開源的 tokscale（tokens.ci 背後那支）讀本機各家 AI 的紀錄，
 # 每天每台送一份「用戶端 × 模型」的用量和費用（tokscale 照 API 牌價算的）。存 receipt 表（day, machine），同一天同一台重送就覆蓋，
-# 所以多台電腦（995、Mini、Max…）各送各的，看的時候加總。費用缺的照 server/prices.json 補算。
+# 所以多台電腦（桌機、筆電…）各送各的，看的時候加總。費用缺的照 server/prices.json 補算。
 RC_KEEP_DAYS = 400
 RC_MAX_ENTRIES = 300
 RC_MAX_MACHINES = 20
