@@ -31,6 +31,7 @@ $End = '# <<< roundtable-ssh-ca <<<'
 $CaRef = '__PROGRAMDATA__/ssh/roundtable_ca.pub'
 $PrincRef = '__PROGRAMDATA__/ssh/principals/%u'
 $TaskName = 'roundtable-sshd-restart'
+$Pending = Join-Path $Dir 'roundtable-restart-pending'   # 設定寫了、還沒確認 sshd 讀進去；有它在，重跑時一定會再重啟
 $Latin1 = [Text.Encoding]::GetEncoding(28591)   # 一個位元組對一個字：別人寫的註解不管什麼編碼都原樣留著
 
 function Die($m) { [Console]::Error.WriteLine("x $m"); exit 1 }
@@ -51,6 +52,8 @@ function Lock-Acl($p) {
   $grant = if (Test-Path $p -PathType Container) { '(OI)(CI)F' } else { 'F' }
   $r = Run 'icacls.exe' @($p, '/setowner', '*S-1-5-32-544')
   if ($r.Code -ne 0) { throw "設定擁有者失敗：$p" }
+  $r = Run 'icacls.exe' @($p, '/reset')   # 先清掉別人另外加的權限，下面才真的只剩兩個
+  if ($r.Code -ne 0) { throw "清除舊權限失敗：$p" }
   $r = Run 'icacls.exe' @($p, '/inheritance:r', '/grant:r', "*S-1-5-18:$grant", "*S-1-5-32-544:$grant")
   if ($r.Code -ne 0) { throw "設定權限失敗：$p" }
 }
@@ -107,9 +110,10 @@ function Restart-Sshd($backup) {
   $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
   $code = @"
 `$ErrorActionPreference='Stop'
+`$before=(Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId
 function Up { for(`$i=0;`$i -lt 20;`$i++){ if((Get-Service sshd).Status -eq 'Running'){ Start-Sleep 2; if((Get-Service sshd).Status -eq 'Running'){return `$true} }; Start-Sleep 1 }; return `$false }
 try { Restart-Service sshd -Force } catch {}
-if (Up) { `$r='OK' } else {
+if ((Up) -and (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId -ne `$before) { `$r='OK' } else {
   [IO.File]::WriteAllBytes($(& $q $Config), [IO.File]::ReadAllBytes($(& $q $backup)))
   try { Start-Service sshd } catch {}
   if (Up) { `$r='ROLLED_BACK' } else { `$r='DOWN' }
@@ -118,10 +122,11 @@ if (Up) { `$r='OK' } else {
 "@
   $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
   $act = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -EncodedCommand $enc"
+  $script:TaskStarted = $false
   $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
   Register-ScheduledTask -TaskName $TaskName -Action $act -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
   try {
-    Start-ScheduledTask -TaskName $TaskName
+    Start-ScheduledTask -TaskName $TaskName; $script:TaskStarted = $true
     $sw = [Diagnostics.Stopwatch]::StartNew(); $r = ''
     while ($sw.Elapsed.TotalSeconds -lt 120 -and -not $r) {
       Start-Sleep 1
@@ -137,16 +142,23 @@ if (Up) { `$r='OK' } else {
 # 寫入新的 sshd_config：備份 → 寫 → sshd -t → 重啟。任何一步不過都放回去。
 function Set-Config([string]$new, [string]$tag) {
   $old = [IO.File]::ReadAllBytes($Config)
-  if ($new -ceq $Latin1.GetString($old)) { Write-Output 'OK sshd_config 不用改，沒有重啟'; return }
+  if ($new -ceq $Latin1.GetString($old) -and -not (Test-Path $Pending)) { Write-Output 'OK sshd_config 不用改，沒有重啟'; return }
   $bk = "$Config.bak-roundtable-$tag-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
   [IO.File]::WriteAllBytes($bk, $old); Lock-Acl $bk
   Write-Output "OK 備份 $bk"
+  Write-Raw $Pending 'x'
   try {
     Write-Raw $Config $new
     $t = Run (Get-Sshd) @('-t', '-f', $Config)
     if ($t.Code -ne 0) { throw "sshd 檢查不過，已放回原設定、沒有重啟：$($t.Out -join ' ')" }
-  } catch { [IO.File]::WriteAllBytes($Config, $old); throw }
-  Restart-Sshd $bk
+  } catch { [IO.File]::WriteAllBytes($Config, $old); Remove-Item $Pending -Force; throw }
+  $script:TaskStarted = $false
+  try { Restart-Sshd $bk } catch {
+    # 重啟的排程根本沒開始：放回舊設定。已經開始的話它自己會收尾，這裡不搶著改
+    if (-not $script:TaskStarted) { [IO.File]::WriteAllBytes($Config, $old) }
+    throw
+  }
+  Remove-Item $Pending -Force
   Write-Output 'OK sshd 已重啟並確認在跑'
 }
 
@@ -179,7 +191,9 @@ switch ($Action) {
     if ((Test-Path $old) -and (Get-Content $old -TotalCount 1) -ne $Mark) { throw "$old 是別人放的檔案，這支不去蓋它" }
     if ((Test-Path $PrincDir) -and @(Get-ChildItem $PrincDir -File | Where-Object { @(Get-Content $_.FullName)[-1] -cne "$($_.Name)@$Name" -and $_.Name -ne $Account }).Count) { throw '這台之前用別的 -Name 接過，先 rollback 再接' }
 
-    if (-not @(Get-CaLines | Where-Object { (Get-Fp $_) -ceq $fp }).Count) { Write-Raw $CaFile (((@(Get-CaLines) + $line) -join "`n") + "`n") }
+    # 沒接入卻留著章檔＝上次做到一半剩下的：只放這次給的這顆，不讓舊章偷偷復活
+    if ($rest -ceq (Read-Raw $Config)) { Write-Raw $CaFile "$line`n" }
+    elseif (-not @(Get-CaLines | Where-Object { (Get-Fp $_) -ceq $fp }).Count) { throw '這台已經接在別顆章上。要換章請用 add-ca，測通再 drop-ca' }
     Lock-Acl $CaFile
     New-Item -ItemType Directory -Force $PrincDir | Out-Null; Lock-Acl $PrincDir
     Write-Raw $old "$Mark`n$Account@$Name`n"; Lock-Acl $old
@@ -188,7 +202,8 @@ switch ($Action) {
     $block = @($Begin, "TrustedUserCAKeys $CaRef", "AuthorizedPrincipalsFile $PrincRef", $End) -join $nl
     Set-Config ($block + $nl + $rest) 'install'    # 放最前面：一定在所有 Match 區塊之前
     Write-Output "OK 接入完成：$Account 可以用主體 $Account@$Name 的證登入。現在認的章：$((Get-CaLines | ForEach-Object { Get-Fp $_ }) -join ',')"
-    $adm = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | Where-Object { $_.SID -eq $u.SID }).Count
+    try { $adm = @(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID -eq $u.SID }).Count }
+    catch { $adm = 0; Write-Output "! 查不出 $Account 是不是系統管理員，請自己確認；是的話權限表只給信得過的身分" }
     if ($adm) { Write-Output "! $Account 是這台的系統管理員，拿到證的人就有管理員權限，權限表只給信得過的身分" }
   }
   'add-ca' {
@@ -216,8 +231,8 @@ switch ($Action) {
     if (Test-Path $PrincDir) {
       foreach ($f in Get-ChildItem $PrincDir -File) { if ((Get-Content $f.FullName -TotalCount 1) -eq $Mark) { Remove-Item $f.FullName -Force } }
     }
+    if (Test-Path $CaFile) { Remove-Item $CaFile -Force }   # 章也先拿掉，同樣不等重啟
     Set-Config (Strip-Block (Read-Raw $Config)) 'rollback'
-    if (Test-Path $CaFile) { Remove-Item $CaFile -Force }
     if ((Test-Path $PrincDir) -and -not (Get-ChildItem $PrincDir)) { Remove-Item $PrincDir -Force }
     Write-Output 'OK 已退回接入前；別人的設定和鑰匙都沒動'
   }

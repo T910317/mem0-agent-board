@@ -72,6 +72,14 @@ $r = Enroll "install -Name other -Account claude-train -Ca $w\ca.pub"; $c = Get-
 Write-Host "NOTE 換名字重跑：code=$($r.Code) principals=$($c -join '|')"
 $r = Enroll "install -Name w680 -Account claude-train -Ca $w\ca.pub"
 
+# 接在別顆章上時，install 不會偷偷多認一顆
+$r = Enroll "install -Name w680 -Account claude-train -Ca $w\ca2.pub"; Ok '已接入、換一顆章 install：拒絕' ($r.Code -ne 0) $r.Out
+# 上次重啟沒確認：重跑要真的再重啟
+Set-Content C:\ProgramData\ssh\roundtable-restart-pending x
+$p1 = (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId
+$r = Enroll "install -Name w680 -Account claude-train -Ca $w\ca.pub"; $p2 = (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId
+Ok '上次沒重啟成功：重跑會補重啟' ($r.Code -eq 0 -and $p1 -ne $p2 -and -not (Test-Path C:\ProgramData\ssh\roundtable-restart-pending)) $r.Out
+
 # 換章
 $r = Enroll "add-ca -Ca $w\ca2.pub"; Ok 'add-ca' ($r.Code -eq 0) $r.Out
 Sign ca2 claude-train@w680; $r = Cert-Login claude-train; Ok '新章的證：登得進去' $r.Ok $r.Out
@@ -87,6 +95,18 @@ $r = Enroll 'rollback'; Ok 'rollback' ($r.Code -eq 0) $r.Out
 Ok 'sshd_config 跟接入前一字不差' ([Convert]::ToBase64String([IO.File]::ReadAllBytes($cfg)) -ceq [Convert]::ToBase64String($before))
 Sign ca2 claude-train@w680; $r = Cert-Login claude-train; Ok '退回後：證進不去' (-not $r.Ok) $r.Out
 $r = Ssh-Try claude-train "-i $w\long"; Ok '退回後：長期鑰匙照舊能用' $r.Ok $r.Out
+
+# 新設定檢查得過、sshd 卻起不來（綁一個這台沒有的位址）：要自動放回舊設定，門還開著。順便放一顆殘留的舊章
+Copy-Item "$w\ca2.pub" C:\ProgramData\ssh\roundtable_ca.pub
+$t = [IO.File]::ReadAllText($script).Replace('$block = @($Begin,', '$block = @($Begin, "ListenAddress 203.0.113.9",')
+[IO.File]::WriteAllText("$w\broken.ps1", $t, (New-Object Text.UTF8Encoding($true)))
+$o = cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File $w\broken.ps1 install -Name w680 -Account claude-train -Ca $w\ca.pub 2>&1"
+Ok 'sshd 起不來：回報 ROLLED_BACK' ($LASTEXITCODE -ne 0 -and "$o" -match 'ROLLED_BACK') "$o"
+Ok 'sshd 起不來：設定已放回' ([Convert]::ToBase64String([IO.File]::ReadAllBytes($cfg)) -ceq [Convert]::ToBase64String($before))
+$r = Ssh-Try claude-train "-i $w\long"; Ok 'sshd 起不來之後：門還開著' $r.Ok $r.Out
+$r = Enroll "install -Name w680 -Account claude-train -Ca $w\ca.pub"; Ok '修好再接：成功' ($r.Code -eq 0) $r.Out
+Sign ca2 claude-train@w680; $r = Cert-Login claude-train; Ok '殘留的舊章沒有復活' (-not $r.Ok) $r.Out
+Sign ca claude-train@w680; $r = Cert-Login claude-train; Ok '這次給的章能用' $r.Ok $r.Out
 
 if ($fails) { Write-Host "$fails 項沒過"; exit 1 }
 Write-Host '全部通過'; exit 0
