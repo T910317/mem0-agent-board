@@ -258,3 +258,18 @@ def test_as_account(env):
 def test_as_account_bad_combinations_refused(env, kw):
     assert C.ssh_run(args(**kw)) == 3
     assert not env["log"].exists() and not env["seen"]               # 沒去領證，也沒跑 ssh
+
+
+def test_admin(env):
+    """--admin：向圓桌要 admin 的證，用 root 登入。"""
+    assert C.ssh_run(args(admin=True, reason="換網卡驅動", command=["id"])) == 7
+    assert env["seen"]["args"]["mode"] == "admin" and env["seen"]["args"]["reason"] == "換網卡驅動"
+    assert json.loads(env["log"].read_text())["argv"][-3:] == ["root@w680", "--", "id"]
+
+
+@pytest.mark.parametrize("kw", [dict(admin=True, reason=""), dict(admin=True, reason="  "), dict(admin=True, rw=True),
+                                dict(admin=True, as_user="hermes"), dict(admin=True, user="bob")])
+def test_admin_bad_combinations_refused(env, kw):
+    assert C.ssh_run(args(**{"reason": "x", **kw})) == 3
+    assert not env["log"].exists() and not env["seen"]
+

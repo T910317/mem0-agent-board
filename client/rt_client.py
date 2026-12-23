@@ -350,8 +350,15 @@ def ssh_run(a) -> int:
     if acct and (a.rw or a.user or not SSH_USER.match(acct)):
         print("--as 後面接那台機器上的帳號名，而且不能跟 --rw、--user 一起用", file=sys.stderr)
         return 3
-    mode = f"as-{acct}" if acct else ("rw" if a.rw else "ro")
-    user = acct or a.user or f"claude-{mode}"
+    admin = bool(getattr(a, "admin", False))
+    if admin and (a.rw or a.user or acct):
+        print("--admin 不能跟 --rw、--as、--user 一起用", file=sys.stderr)
+        return 3
+    if admin and not (a.reason or "").strip():
+        print("--admin 一定要寫 --reason（要做什麼），圓桌會記下來", file=sys.stderr)
+        return 3
+    mode = "admin" if admin else f"as-{acct}" if acct else ("rw" if a.rw else "ro")
+    user = "root" if admin else acct or a.user or f"claude-{mode}"
     addr = a.addr or ssh_addr(host)
     if not SSH_HOST.match(host) or not SSH_HOST.match(addr) or not SSH_USER.match(user) or not 1 <= a.port <= 65535:
         print("主機、位址、帳號或埠號的寫法不對（不能有空白、@，開頭不能是 -）", file=sys.stderr)
@@ -450,6 +457,7 @@ def main() -> int:
     s.add_argument("host", help="權限表上的主機名")
     s.add_argument("--rw", action="store_true", help="要可寫（預設唯讀）")
     s.add_argument("--as", dest="as_user", default="", help="用那台既有的帳號登入（例如 --as hermes）；權限表要有 as-帳號")
+    s.add_argument("--admin", action="store_true", help="管理員等級：用 root 登入，一張最多 5 分鐘；那台要在權限表開放，而且一定要寫 --reason")
     s.add_argument("--reason", default="", help="要做什麼（會記在圓桌的領證紀錄）")
     s.add_argument("--minutes", type=int, default=10)
     s.add_argument("--addr", default="", help="實際要連的位址；沒給就查 client.json 的 ssh_hosts，再沒有就用主機名")

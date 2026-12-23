@@ -585,3 +585,58 @@ def test_add_account_refuses_symlink(box, tmp_path):
     target = tmp_path / "elsewhere"
     (box / "etc/ssh/principals/hermes").symlink_to(target)               # 指到別處的連結（目標不存在）
     assert run(box, "add-account", "--name", "vm213", "--account", "hermes").returncode != 0 and not target.exists()
+
+
+def test_add_and_drop_admin(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    r = run(box, "add-admin", "--name", "r740")
+    assert r.returncode != 0 and "先跑 install" in r.stderr
+    assert run(box, "install", "--name", "r740", "--ca", str(ca)).returncode == 0
+    before = cfg(box)
+    f = box / "etc/ssh/principals/root"
+    r = run(box, "add-admin", "--name", "t140")
+    assert r.returncode != 0 and "不一樣" in r.stderr and not f.exists()   # 名字跟 install 不同：不寫
+    r = run(box, "add-admin", "--name", "r740")
+    assert r.returncode == 0, r.stderr
+    assert f.read_text().splitlines() == ["# roundtable-ssh-ca account", "root@r740"]
+    assert cfg(box) == before                                           # sshd 設定一個字都沒動
+    out = run(box, "check").stdout
+    assert "admin=on principals=root@r740" in out and "account_as=root" not in out
+    assert run(box, "drop-account", "--account", "root").returncode != 0 and f.exists()   # 收回只走 drop-admin
+    assert run(box, "drop-admin").returncode == 0 and not f.exists()
+    assert run(box, "drop-admin").returncode == 0
+    assert "admin=on" not in run(box, "check").stdout
+
+
+@pytest.mark.parametrize("prl", ["no", "forced-commands-only", ""])
+def test_add_admin_refuses_when_root_login_closed(box, tmp_path, prl):
+    assert run(box, "install", "--name", "r740", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    before = cfg(box)
+    r = run(box, "add-admin", "--name", "r740", env={"RT_ENROLL_ROOTLOGIN": prl})
+    assert r.returncode != 0 and "PermitRootLogin" in r.stderr
+    assert not (box / "etc/ssh/principals/root").exists() and cfg(box) == before   # 不寫、也不去改 sshd
+
+
+def test_add_admin_foreign_file_symlink_rename_and_rollback(box, tmp_path):
+    ca = _keygen(tmp_path / "ca")
+    assert run(box, "install", "--name", "r740", "--ca", str(ca)).returncode == 0
+    f = box / "etc/ssh/principals/root"
+    f.write_text("someone-else\n")
+    assert "不是這支放的" in run(box, "check").stdout               # 別人放的 root 主體檔：check 要講
+    assert run(box, "add-admin", "--name", "r740").returncode != 0 and f.read_text() == "someone-else\n"
+    assert run(box, "drop-admin").returncode != 0 and f.exists()        # 別人放的不刪
+    f.unlink()
+    target = tmp_path / "elsewhere"
+    f.symlink_to(target)
+    assert run(box, "add-admin", "--name", "r740").returncode != 0 and not target.exists()
+    f.unlink()
+    assert run(box, "add-admin", "--name", "r740").returncode == 0
+    assert run(box, "install", "--name", "r740b", "--ca", str(ca)).returncode == 0   # 改名：主體跟著改
+    assert f.read_text().splitlines()[1] == "root@r740b"
+    assert run(box, "rollback").returncode == 0 and not f.exists()      # 退回時一併收掉
+
+
+def test_add_account_still_refuses_root(box, tmp_path):
+    assert run(box, "install", "--name", "r740", "--ca", str(_keygen(tmp_path / "ca"))).returncode == 0
+    assert run(box, "add-account", "--name", "r740", "--account", "root").returncode != 0
+    assert not (box / "etc/ssh/principals/root").exists()

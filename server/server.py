@@ -3353,7 +3353,7 @@ def ssh_key_list(agent: str = "", host: str = "") -> dict:
 def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int = 10, reason: str = "") -> dict:
     """領一次性 SSH 鑰匙：要連某台機器做事前，先來這裡領一張「只開這一台、幾分鐘就過期」的憑證。
     步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
-    2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫（另有 as-帳號：用那台既有的帳號登入，權限表有給才領得到）；reason 寫要做什麼。
+    2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫（另有 as-帳號：用那台既有的帳號登入；admin：管理員等級，用 root 登入、一張最多 5 分鐘、一定要寫 reason、那台要有開放。都是權限表有給才領得到）；reason 寫要做什麼。
     3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
     能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
     實驗機（例如 kali）：圓桌會先叫 PVE 幫那台拍一張快照才發證（要等幾秒）；快照沒拍成就不發證。"""
