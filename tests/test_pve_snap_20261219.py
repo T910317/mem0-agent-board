@@ -264,3 +264,4 @@ def test_revoked_while_snapshotting_is_refused_and_recorded(ca, db, pve, monkeyp
     with pytest.raises(ValueError, match="沒有授權"):
         _as("claude", server.ssh_cert_request, "kali", _keygen(ca / "k"), "rw")
     assert len(db) == 1 and db[0]["metadata"]["failed"] == "1" and db[0]["metadata"]["snapshot"].startswith("rt-")
+    assert db[0]["user_id"] == server.CERT_DENIED_UID  # 放在別的 AI 搜不到的那一區
