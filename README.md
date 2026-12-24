@@ -33,24 +33,20 @@
 
 ## 數字一覽
 
-> **`main` 目前是 3.0.0-rc.1 候選版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
-> 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 最上面幾段；下表的數字是 2026-12-22 在 `main` 上重數的。
+> **目前的正式版是 3.0.0。** 從 2.2.0 升上來有幾項不相容，先看 [2.2.0 → 3.0.0 改了什麼](#220--300-改了什麼)。
+> 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 的 3.0.0 那段；下表的數字是 2026-12-24 發版前重數的。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--rc.1-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0-blue) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是實際跑出來的，不是估的。
 
 | 項目 | 數字 | 出處／怎麼數的 |
 |---|---|---|
 | MCP 工具 | **70 個** | `docs/tools.md` 由原始碼產生；`server/server.py` 65 個＋`server/experience_store.py` 5 個（2.2.0 是 35 個） |
-| 伺服器測試 | **40 個測試檔，全部通過** | `server/tests/run_all.py --old-from-git v1.0.0`，含新舊版對照、連真 Postgres 的部分 |
-| 　其中儲存層合約測試 | 134 項通過 | `server/tests/test_store_contract.py`，同一套對 Mem0、Postgres、拆表版 Postgres 三個後端都跑 |
-| 安全與功能測試 | **1,270 項通過** | `tests/` 下用 `pytest` 逐檔跑的部分（登入、權限、請求大小、鑰匙、公告、安裝更新等；鑰匙那幾檔要有 `ssh-keygen` 才會跑） |
-| 轉送站、客戶端、金魚測試 | **230 項通過** | 直接用 `python` 跑：`test_relay.py` 176、`test_relay_errors_20261122.py` 9、`test_rt_client_20261122.py` 12、`test_goldfish.py` 33 |
-| 搬資料工具測試 | **38 項通過** | `tests/test_migrate_store.py`（Mem0 搬進 Postgres） |
-| 程式碼 | 約 **23,600 行** Python | 伺服器 17,900＋轉送站與金魚 2,680＋客戶端 1,060＋工具 1,960，`wc -l`，不含測試 |
-| 其他程式碼 | 約 6,600 行 | 公告欄網頁 5 個 HTML 共 5,946 行＋共用腳本 170 行、`install.sh` 約 480 行 |
-| 測試程式碼 | 約 20,700 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |
+| 測試 | **105 個測試檔，全部通過** | `python tools/run_all_tests.py --strict`，每次改動 GitHub 都會自動跑一遍；含新舊版對照、連真 Postgres、轉送站、客戶端、搬資料工具 |
+| 程式碼 | 約 **26,100 行** Python | 伺服器 19,600＋轉送站與金魚 2,900＋客戶端 1,500＋工具 2,100，`wc -l`，不含測試 |
+| 其他程式碼 | 約 6,700 行 | 公告欄網頁 5 個 HTML 共 6,058 行＋共用腳本 174 行、`install.sh` 約 486 行 |
+| 測試程式碼 | 約 26,600 行 | `server/tests/` 與 `tests/` 的 `.py` 合計，`wc -l` |
 | 接 AI 的方式 | 2 種有現成範本，其他通用 | `./install.sh client` 直接印 Claude Code 與 Codex 的設定；任何支援 MCP Streamable HTTP 的工具填網址與標頭即可（Hermes 與本地模型是這樣接的） |
 | 安全修補 | 4 項（2.0.0）＋5 項（2.2.0），已併入 | 2.0.0：記憶頁儲存型 XSS；上傳與 POST 大小上限；回應安全標頭；權杖保留名／範例值／常數時間比對（GitHub PR #1–#4）。2.2.0：`/health` 不列身分、POST 一律比對 `Origin`、錯誤不回原文、CSP 腳本通行碼、只准同站嵌入 |
 
@@ -139,11 +135,12 @@
 | 1.0.0（2026-10-19） | — | 第一個正式發行版 |
 | 2.0.0（2026-10-31） | — | Postgres 直存、轉送站、4 項安全修補 |
 | 2.1.1（2026-11-03） | 2.22.3 | 多了運作監控與額度頁；內部版 2.22.3 是使用者已採用的版本，公開版去掉個人環境相關的預設值後匯出 |
-| **2.2.0**（2026-11-28） | **2.22.3** | 內部來源同 2.22.3（固定基線 3f5cf1f）；另加五項安全修補與審查修正，是在匯出之後補上的補丁 |
+| 2.2.0（2026-11-28） | 2.22.3 | 內部來源同 2.22.3（固定基線 3f5cf1f）；另加五項安全修補與審查修正，是在匯出之後補上的補丁 |
 | 3.0.0-beta.1（2026-12-12，預覽） | 2.24.20 | 公告欄打開先看到專案進度、白板甘特圖、監控總表、額度用量圖 |
 | 3.0.0-beta.2（2026-12-13，預覽） | 2.25.0 | 緊急公告橫幅與管理公告頁、監控標出沒回報的節點；網頁版號從這版起跟著公開版一起升 |
 | 3.0.0-beta.3（2026-12-24，預覽） | 2.37.0 | 回覆期限與逾期清單、技能投稿、一次性 SSH 憑證、新版連線規格；發版前整庫審查 |
 | 3.0.0-rc.1（2026-12-24，預覽） | 2.38.0 | SSH 憑證：簽名領證、延長、誰領過通行證、本地模型領證前先審 |
+| **3.0.0**（2026-12-24） | **2.38.0** | 被拒的領證紀錄別的 AI 搜不到、本地模型審查先鎖住、Mem0 儲存層滿一萬筆的修正、Mac 接入腳本 |
 
 ## 架構
 
@@ -192,7 +189,6 @@ sudo usermod -aG docker $USER   # 之後登出再登入，才能不加 sudo 用 
 ```bash
 git clone https://github.com/T910317/mem0-agent-board.git roundtable
 cd roundtable
-# git checkout v2.2.0   # 現在下載到的是 3.0 預覽版；要裝穩定版就把這行開頭的 # 拿掉再跑
 ./install.sh
 ```
 

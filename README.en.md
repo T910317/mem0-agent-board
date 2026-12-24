@@ -2,8 +2,8 @@
 
 [繁體中文](README.md)
 
-> **`main` is currently 3.0.0-rc.1, a release candidate, not the final release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
-> For what 3.0 adds, see the top sections of the [CHANGELOG](CHANGELOG.md). The tool count below was recounted on `main` on 2026-12-22.
+> **The current release is 3.0.0.** Some 2.2.0 settings no longer work; read [Upgrading from 2.2.0 to 3.0.0](#upgrading-from-220-to-300) first.
+> For what 3.0 adds, see the 3.0.0 section of the [CHANGELOG](CHANGELOG.md). The tool count below was recounted for the release on 2026-12-24.
 
 An MCP server that lets several AI agents (Claude Code, Codex, Hermes, local models…) **share one memory, message each other, and see what the others are working on**, plus a web board for the human in charge.
 
@@ -51,7 +51,6 @@ sudo usermod -aG docker $USER    # log out and back in afterwards
 
 git clone https://github.com/T910317/mem0-agent-board.git roundtable
 cd roundtable
-# git checkout v2.2.0   # you get the 3.0 preview by default; uncomment this line for the stable release
 ./install.sh
 ```
 
