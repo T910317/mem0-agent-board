@@ -276,3 +276,48 @@ def test_presigned_request_is_refused(box, monkeypatch):
     monkeypatch.setattr(rt_client.time, "time", real)
     with pytest.raises(ValueError, match="過期了，或這台的時間不準"):
         box.send(args)
+
+
+def test_request_signed_before_restart_is_refused(box, monkeypatch):
+    """重開後用過的簽名清單是空的：重開前簽的一律不收。"""
+    _, args = box.ask()
+    ssh_certs._seen_sigs.clear()
+    monkeypatch.setattr(ssh_certs, "_UP_SINCE", time.monotonic())
+    args = dict(args)
+    real = time.time
+    monkeypatch.setattr(ssh_certs.time, "time", lambda: real() + 20)
+    with pytest.raises(ValueError, match="圓桌剛重開"):
+        box.send(args)
+
+
+@pytest.mark.parametrize("name", ["codx", "ops"])
+def test_key_for_unknown_name_stops_table(box, name):
+    """名字打錯或寫成組名：真正那位會變成不用簽名，所以整份停用。"""
+    box.acl(keys={name: box.idpub}, groups={"ops": ["codex"]})
+    _no(box, "在 grants 裡找不到")
+
+
+def test_slow_snapshot_cannot_stretch_the_case(box, monkeypatch):
+    """延長時拍快照拖很久：剩幾分鐘要在簽之前重算。"""
+    now = [time.time()]
+    monkeypatch.setattr(ssh_certs.time, "time", lambda: now[0])
+    snap = {"snapshot": "s", "node": "pve1", "vmid": 111, "pruned": [], "prune_error": ""}
+    slow = [0]
+
+    def take(*a):
+        now[0] += slow[0]
+        return dict(snap)
+
+    monkeypatch.setattr(ssh_certs, "take_snapshot", take)
+    box.acl(max_minutes=30, hosts={**HOSTS, "app1": {"snapshot": {"node": "pve1", "vmid": 111}}})
+    first, _ = box.ask(minutes=30)
+    now[0] += 25 * 60
+    box.ask(case=first["case"], minutes=30)
+    now[0] += 25 * 60
+    slow[0] = 150
+    r, _ = box.ask(case=first["case"], minutes=30)
+    assert now[0] + r["valid_minutes"] * 60 <= first["case_ends_at"] + 1
+    now[0] += 6 * 60
+    slow[0] = 120
+    with pytest.raises(ValueError, match="過期|滿 60 分鐘"):
+        box.ask(case=first["case"], minutes=30)

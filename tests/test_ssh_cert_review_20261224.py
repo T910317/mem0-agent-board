@@ -262,3 +262,51 @@ def test_real_sshd_runs_only_the_reviewed_command(ca, db, tmp_path):
         err = p.stderr.read().decode(errors="replace")
         p.wait()
     assert r.stdout == "reviewed\nin=[] orig=[]\n", (r, err[-1500:])
+
+
+def test_recalled_verdict_does_not_count(ca, db, tmp_path):
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError):
+        ask(pub)
+    reply(db, OK)
+    db[-1]["metadata"].update({"closed_by": "gemini", "closed_kind": "recall"})
+    assert server._recalled(db[-1])
+    with pytest.raises(ValueError, match="還在審"):
+        ask(pub)
+
+
+def test_pass_survives_a_failed_issue(ca, db, tmp_path, monkeypatch):
+    """審過了、證卻沒簽成：同樣的內容可以再領，不用重審。"""
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError):
+        ask(pub)
+    reply(db, OK)
+    real = ssh_certs.sign
+
+    def boom(*a, **k):
+        raise ssh_certs.CertError("簽發失敗")
+
+    monkeypatch.setattr(ssh_certs, "sign", boom)
+    with pytest.raises(ValueError, match="簽發失敗"):
+        ask(pub)
+    monkeypatch.setattr(ssh_certs, "sign", real)
+    assert ask(pub)["only_command"] == CMD
+    with pytest.raises(ValueError, match="用掉了"):
+        ask(pub)
+    assert len(letters(db)) == 1
+
+
+def test_many_short_lines_say_too_long(ca, db, tmp_path):
+    with pytest.raises(ValueError, match="審查信裝不下"):
+        ask(_keygen(tmp_path / "k"), why="因" * ssh_certs.REASON_MAX, cmd="\n".join(["id"] * 166))
+    assert not letters(db)
+
+
+def test_reviewed_cert_has_no_terminal(ca, db, tmp_path):
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError):
+        ask(pub)
+    reply(db, OK)
+    (tmp_path / "c-cert.pub").write_text(ask(pub)["cert"] + "\n")
+    info = subprocess.run(["ssh-keygen", "-L", "-f", str(tmp_path / "c-cert.pub")], capture_output=True, text=True, check=True).stdout
+    assert "permit-pty" not in info
