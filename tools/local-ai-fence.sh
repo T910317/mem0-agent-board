@@ -7,8 +7,7 @@
 #   local-ai-fence.sh check                          不跑程式，只在圍欄裡逐項確認鑰匙看不到、名單上的資料夾看得到
 #
 # 名單檔（FENCE_CONF，預設 ~/.config/local-ai-fence.conf），一行一項，路徑可用 ~/ 開頭，不能有空白：
-#   rw  <路徑>            看得到也改得到（它自己的資料夾、對話資料）
-#   repo <路徑>           別人也會用的 git 專案：檔案改得到，.git 整個唯讀（掛鉤和設定會被外面的 git 執行）；沒有 .git 就不開
+#   rw  <路徑>            看得到也改得到。只給它自己專用的資料夾：別人也會用的專案不要放，給它另外複製一份
 #   ro  <路徑>            只看得到（程式本體、技能庫）
 #   map <來源> <看到的位置>  把某個檔放到另一個位置給它看（例如給它一份沒有別人鑰匙的設定）
 #   env <名稱>            多帶一個環境變數（名稱像鑰匙、權杖、密碼的不收，要給就用 map 給檔案）
@@ -30,10 +29,12 @@ CONF="${FENCE_CONF:-$HOME/.config/local-ai-fence.conf}"
 [ -f "$CONF" ] && [ -r "$CONF" ] || die "讀不到名單檔 $CONF"
 
 # 名單寫錯也不准放進來的東西：鑰匙、別家的登入、Orca 的控制口
+REAL_SELF="$(realpath -e -- "${BASH_SOURCE[0]}")" || die "找不到腳本自己的位置"
 SECRET=(.ssh .gnupg .claude .claude.json .codex .gemini .grok .config/gh .config/orca .config/systemd
         .config/roundtable .config/local-ai-keys .config/git .config/autostart .config/gcloud .local-ai-fence .netrc .git-credentials .gitconfig
         .aws .docker .kube .npmrc .pypirc .bashrc .bash_profile .bash_login .profile .zshrc .zshenv .zprofile .local/bin .local/share/systemd .local/share/keyrings bin
-        .config/environment.d .config/lxc snap/lxd .bash_logout .bash_history .zsh_history .config/fish .config/zsh .pgpass .my.cnf .azure)
+        .config/environment.d .config/lxc snap/lxd .bash_logout .bash_history .zsh_history .config/fish .config/zsh .pgpass .my.cnf .azure
+        .cargo .Xauthority .xprofile .xinitrc .zlogin .pki .password-store .cache/huggingface)
 REAL_CONF="$(realpath -e -- "$CONF")" || die "讀不到名單檔 $CONF"
 [ "$REAL_CONF" = "$(realpath -ms -- "$CONF")" ] || die "名單檔的路徑不能經過連結：$CONF"
 full() { case "$1" in "~/"*) printf '%s' "$HOME/${1#\~/}" ;; /*) printf '%s' "$1" ;; *) die "路徑要用 / 或 ~/ 開頭：$1" ;; esac; }
@@ -41,6 +42,7 @@ guard() {  # $1＝真正的位置，$2＝map 就放行「從 .config/local-ai-ke
   local s t
   case "$HOME/" in "${1%/}/"*) die "名單不能放整個家目錄或它的上層：$1" ;; esac
   case "$REAL_CONF/" in "$1/"*) die "名單不能包住名單檔自己：$1" ;; esac
+  case "$REAL_SELF/" in "$1/"*) [ "${2:-}" != rw ] || die "名單不能讓它改到圍欄腳本自己：$1" ;; esac
   for s in "${SECRET[@]}"; do
     [ "$s" = .config/local-ai-keys ] && [ "${2:-}" = map ] && [ -f "$1" ] && continue
     for t in "$HOME/$s" "$(realpath -m -- "$HOME/$s")"; do   # 鑰匙的資料夾本身也可能是連結
@@ -54,15 +56,15 @@ guard() {  # $1＝真正的位置，$2＝map 就放行「從 .config/local-ai-ke
     case "$1/" in "$s/"*) die "名單不能放系統的控制口或暫存區：$1" ;; esac
   done
 }
-BIND=(); ENVS=(); LAST=(); SEEN=(); ALL=()
+BIND=(); ENVS=(); SEEN=(); ALL=()
 while read -r kind a b extra || [ -n "${kind:-}" ]; do
   case "${kind:-}" in ''|'#'*) continue ;; esac
   [ -n "${a:-}" ] && [ -z "${extra:-}" ] || die "名單有一行看不懂：$kind ${a:-}"
   case "$kind" in
     env) [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ -z "${b:-}" ] || die "env 後面只能接一個變數名"
-         case "${a^^}" in LD_*|BASH_ENV|ENV|*_SOCK|*KEY*|*TOKEN*|*SECRET*|*PASS*|*CRED*|*AUTH*|*COOKIE*|*JWT*|*BEARER*|PAT|*_PAT|DBUS_*|GPG_*|KUBECONFIG|DOCKER_HOST|GCONV_PATH|NODE_OPTIONS) die "這個環境變數不能帶進圍欄：$a" ;; esac
+         case "${a^^}" in LD_*|BASH_ENV|ENV|*_SOCK|*KEY*|*TOKEN*|*SECRET*|*PASS*|*CRED*|*AUTH*|*COOKIE*|*JWT*|*BEARER*|PAT|*_PAT|DBUS_*|GPG_*|KUBECONFIG|DOCKER_HOST|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|*_PROXY|*_URL|*_URI|*_DSN|NETRC|GCONV_PATH|NODE_OPTIONS) die "這個環境變數不能帶進圍欄：$a" ;; esac
          ENVS+=("$a"); continue ;;
-    rw|ro|repo) [ -z "${b:-}" ] || die "$kind 後面只能接一個路徑（不能有空白）：$a"; dst="$(full "$a")" || exit 3 ;;
+    rw|ro) [ -z "${b:-}" ] || die "$kind 後面只能接一個路徑（不能有空白）：$a"; dst="$(full "$a")" || exit 3 ;;
     map) [ -n "${b:-}" ] || die "map 要寫來源和看到的位置"; dst="$(full "$b")" || exit 3 ;;
     *) die "名單有不認得的項目：$kind" ;;
   esac
@@ -77,20 +79,16 @@ while read -r kind a b extra || [ -n "${kind:-}" ]; do
     case "$o/" in "$n/"*) die "名單上的項目不能互相包住：$n 和 $o" ;; esac
   done; done
   ALL+=("$src" "$dst"); SEEN+=("$dst")
-  case "$kind" in ro|map) BIND+=(--ro-bind "$real" "$dst"); continue ;; esac
-  BIND+=(--bind "$real" "$dst")
-  [ "$kind" = repo ] || continue
-  # 一定要鎖、鎖不到就不跑：不先看「有沒有」再決定，不然它可以趁檢查的空檔改權限或掉包。掛載點搬不走，所以開著的時候也換不掉
-  [ -d "$real/.git" ] && [ ! -L "$real/.git" ] || die "repo 裡要有真正的 .git 資料夾（不能是連結或檔案）：$real"
-  LAST+=(--ro-bind "$real/.git" "$dst/.git")
+  if [ "$kind" = rw ]; then BIND+=(--bind "$real" "$dst"); else BIND+=(--ro-bind "$real" "$dst"); fi
 done < "$CONF"
 
 ARGS=(--unshare-user --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --cap-drop ALL
-      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run --tmpfs /home)
+      --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run)
+[ -L /home ] || ARGS+=(--tmpfs /home)
 for d in /var/snap /var/lib/lxd /var/lib/incus /var/log /var/spool /mnt /media /srv; do [ ! -d "$d" ] || ARGS+=(--tmpfs "$d"); done   # lxd 群組的控制口在這裡，碰得到就等於 root；紀錄檔和外掛的碟也不給看
 r="$(realpath -e /etc/resolv.conf 2>/dev/null)"; case "$r" in /run/*) ARGS+=(--ro-bind "$r" "$r") ;; esac   # 查網址要用，只給這一個檔
 case "$HOME/" in /home/*) ;; *) ARGS+=(--tmpfs "$HOME") ;; esac
-ARGS+=(--dir "$HOME" ${BIND[@]+"${BIND[@]}"} ${LAST[@]+"${LAST[@]}"})
+ARGS+=(--dir "$HOME" ${BIND[@]+"${BIND[@]}"})
 CLEAN=()   # 環境變數要在 bwrap 之前就清：留在 bwrap 身上的話，裡面讀 /proc/1/environ 就看得到
 for v in HOME PATH USER LOGNAME SHELL TERM COLORTERM LANG LC_ALL TZ ${ENVS[@]+"${ENVS[@]}"}; do
   if [ "$v" = PATH ]; then CLEAN+=("PATH=$IN_PATH"); elif [ -n "${!v+x}" ]; then CLEAN+=("$v=${!v}"); fi
@@ -111,11 +109,11 @@ if [ "$MODE" = check ]; then
   done
   n="$("${BWRAP[@]}" "${ARGS[@]}" --chdir / -- /bin/sh -c 'set -- /proc/[0-9]*; echo $#')" || bad=1
   if [ "${n:-99}" -ge 1 ] && [ "${n:-99}" -le 6 ]; then echo "看不到別人的程序（正確）"; else echo "✗ 看得到別人的程序：${n:-不明}"; bad=1; fi
-  while read -r kind a _; do [ "$kind" = rw ] && [ -e "$(full "$a")/.git" ] && echo "提醒：$a 裡有 .git，rw 不會鎖它。這個專案別人也用的話，請改寫成 repo"; done < "$CONF"
+  while read -r kind a _ || [ -n "${kind:-}" ]; do [ "$kind" = rw ] && [ -e "$(full "$a")/.git" ] && echo "提醒：$a 是 git 專案，它改得到掛鉤和設定。別人也在這裡開工的話，請給它另外複製一份"; done < "$CONF"
   exit $bad
 fi
 here="$(pwd -P)"; ok=0
 for d in ${SEEN[@]+"${SEEN[@]}"}; do case "$here/" in "$d/"*) ok=1 ;; esac; done
-[ $ok = 1 ] || die "現在的資料夾 $here 不在名單裡；要讓它在這裡做事，請在 $CONF 加一行 rw"
+[ $ok = 1 ] || die "現在的資料夾 $here 不在名單裡；要讓它在這裡做事，請先 cd 到名單上的資料夾，或在 $CONF 加一行 rw"
 for f in /proc/$$/fd/*; do f="${f##*/}"; case "$f" in 0|1|2|255) ;; *) eval "exec $f>&-" ;; esac; done   # 外面開著的檔不帶進去
 exec "${BWRAP[@]}" "${ARGS[@]}" --chdir "$here" -- "$@"

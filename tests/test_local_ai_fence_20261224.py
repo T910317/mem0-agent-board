@@ -36,7 +36,7 @@ def home():
         (h / p).write_text("SECRET")
     (h / "bots/fish/.git/config").write_text("[core]\n")
     (h / "fish.json").write_text("mine")
-    (h / ".config/local-ai-fence.conf").write_text("# 名單\nrepo ~/bots/fish\nro ~/data\nmap ~/fish.json ~/.config/opencode/opencode.json\nenv KEEP_ME")
+    (h / ".config/local-ai-fence.conf").write_text("# 名單\nrw ~/bots/fish\nro ~/data\nmap ~/fish.json ~/.config/opencode/opencode.json\nenv KEEP_ME")
     if AS:
         subprocess.run(["chown", "-R", "65534:65534", str(d)], check=True)
     yield h
@@ -55,9 +55,20 @@ def test_keys_hidden_and_work_still_works(home):
 
 
 def test_cannot_plant_for_others(home):
-    run(home, "sh", "-c", "echo x > .git/hooks/pre-commit; echo x >> .git/config; mkdir -p ~/.ssh ~/.config/systemd/user; echo x > ~/.ssh/authorized_keys; echo x > ~/.bashrc")
-    assert not (home / "bots/fish/.git/hooks/pre-commit").exists() and (home / "bots/fish/.git/config").read_text() == "[core]\n"
+    run(home, "sh", "-c", "mkdir -p ~/.ssh ~/.config/systemd/user; echo x > ~/.ssh/authorized_keys; echo x > ~/.bashrc; echo x > ~/.config/local-ai-fence.conf")
     assert not (home / ".ssh/authorized_keys").exists() and not (home / ".bashrc").exists()
+    assert "名單" in (home / ".config/local-ai-fence.conf").read_text()
+
+
+def test_list_cannot_let_it_edit_the_fence(home):
+    me = home / "data/fence.sh"
+    shutil.copy(FENCE, me)
+    me.chmod(0o755)
+    for kind, code in (("rw", 3), ("ro", 0)):
+        (home / ".config/local-ai-fence.conf").write_text(f"{kind} ~/data\n")
+        r = subprocess.run(AS + ["bash", str(me), "run", "true"], cwd=home / "data", capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env={"PATH": os.environ["PATH"], "HOME": str(home)})
+        assert r.returncode == code, r
 
 
 def test_other_processes_env_and_sockets_hidden(home):
@@ -83,7 +94,7 @@ def test_exit_code_stdin_and_check(home):
 
 @pytest.mark.parametrize("line", ["rw ~/.ssh", "ro ~/.claude/projects", "rw ~/.config", "rw ~/", "ro /", "ro ~/nope", "rw ~/link", "ro /run", "xx ~/data", "rw data",
                                   "map ~/.claude.json ~/ok", "ro /var", "ro /var/lib/lxd", "rw /tmp", "rw ~/.local/bin", "rw ~/.local", "ro ~/.config/local-ai-fence.conf",
-                                  "env SSH_AUTH_SOCK", "env LD_PRELOAD", "env OPENAI_API_KEY", "map ~/data/x /", "rw ~/bin", "ro /mnt", "env MY_AUTH", "repo ~/data", "ro ~/link2", "map ~/link2/x ~/ok"])
+                                  "env SSH_AUTH_SOCK", "env LD_PRELOAD", "env OPENAI_API_KEY", "map ~/data/x /", "rw ~/bin", "ro /mnt", "env MY_AUTH", "repo ~/data", "env HTTPS_PROXY", "env DISPLAY", "ro ~/.cargo", "ro ~/link2", "map ~/link2/x ~/ok"])
 def test_bad_list_refuses_to_run(home, line):
     (home / "link").symlink_to(home / ".ssh")
     (home / "link2").symlink_to(home / "data")
@@ -101,14 +112,6 @@ def test_unlisted_folder_and_fake_bwrap(home):
     (b / "bwrap").chmod(0o755), b.chmod(0o777)
     assert run(home, "echo", "ran", PATH=f"{b}:{os.environ['PATH']}").stdout == "ran\n"
     assert not (b / "used").exists()
-
-
-def test_listed_project_git_is_locked(home):
-    """直接列出來的專案：.git 改不了，也不能改名後做一個假的。"""
-    run(home, "sh", "-c", "mv .git old; rm -rf .git; mkdir -p .git/hooks; echo x > .git/hooks/pre-commit; echo x > .git/config; echo x > .git/HEAD")
-    g = home / "bots/fish/.git"
-    assert not (home / "bots/fish/old").exists() and not (g / "hooks/pre-commit").exists() and not (g / "HEAD").exists()
-    assert (g / "config").read_text() == "[core]\n"
 
 
 @pytest.mark.parametrize("lines", ["rw ~/bots/fish/\nro ~/bots/fish/skills", "ro ~/bots/fish/skills\nrw ~/bots/fish", "rw ~/bots/fish\nmap ~/data/../bots/fish/skills ~/s",
@@ -134,27 +137,12 @@ def test_own_key_can_be_mapped_in_but_not_the_folder(home):
     assert run(home, "echo", "ran").returncode == 3
 
 
-def test_repo_lock_does_not_depend_on_what_it_sees(home):
-    """開著的那個正在改權限、掉包 .git：第二個不是鎖得好好的，就是不開。"""
-    p = home / "bots/fish"
-    p.chmod(0)
-    try:
-        assert "ran" not in subprocess.run(AS + ["bash", str(FENCE), "run", "echo", "ran"], cwd="/", capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                           env={"PATH": os.environ["PATH"], "HOME": str(home)}).stdout
-    finally:
-        p.chmod(0o755)
-    shutil.move(p / ".git", home / "real-git")
-    (p / ".git").symlink_to("../..")
-    r = run(home, "echo", "ran")
-    assert r.returncode == 3 and "ran" not in r.stdout, r
-
-
 def test_rw_never_mounts_what_dot_git_points_to(home):
     """rw 的 .git 是它自己的東西：就算換成指向家目錄的連結，也不會被掛進去。"""
     (home / ".config/local-ai-fence.conf").write_text("rw ~/data\n")
     (home / "data/.git").symlink_to("..")
     assert run(home, "sh", "-c", "ls -A .git/", cwd="data").stdout == "data\n"
-    assert "請改寫成 repo" in run(home, mode="check").stdout
+    assert "請給它另外複製一份" in run(home, mode="check").stdout
 
 
 def test_list_file_must_be_a_plain_file(home):
