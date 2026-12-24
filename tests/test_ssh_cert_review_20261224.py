@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid
 
@@ -36,6 +37,7 @@ def ca(tmp_path, monkeypatch):
     _keygen(tmp_path / "ca_key")
     monkeypatch.setenv("RT_SSH_CA_KEY", str(tmp_path / "ca_key"))
     monkeypatch.setenv("RT_SSH_ACL", str(tmp_path / "acl.json"))
+    monkeypatch.setattr(ssh_certs, "REVIEW_READY", True)  # 平常鎖著（見檔尾）；這裡打開才測得到審查流程本身
     ssh_certs._recent.clear()
     server._cert_reviews.clear()
     _acl(tmp_path, ACL)
@@ -346,3 +348,57 @@ def test_reviewed_cert_has_no_terminal(ca, db, tmp_path):
     (tmp_path / "c-cert.pub").write_text(ask(pub)["cert"] + "\n")
     info = subprocess.run(["ssh-keygen", "-L", "-f", str(tmp_path / "c-cert.pub")], capture_output=True, text=True, check=True).stdout
     assert "permit-pty" not in info
+
+
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+def test_locked_review_never_issues(ca, db, tmp_path, monkeypatch, mode):
+    """審查還沒開放：權限表寫了 review 也一律不發，連審查信都不寄；已經拿到「通過」也沒用。其他身分照舊。"""
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError, match="已送"):
+        ask(pub, mode=mode)
+    reply(db, OK)
+    n = len(letters(db))
+    monkeypatch.setattr(ssh_certs, "REVIEW_READY", False)
+    signed = []
+    monkeypatch.setattr(ssh_certs, "sign", lambda *a, **k: signed.append(a))
+    for who in ("deepseek-vm1", "mistral-vm1"):
+        for kw in ({}, {"why": ""}, {"cmd": ""}):
+            with pytest.raises(ValueError, match="審查功能還沒開放"):
+                ask(pub, who=who, mode=mode, **kw)
+        with pytest.raises(ssh_certs.CertError, match="審查功能還沒開放"):  # 呼叫端自己說「審過了」也不發
+            ssh_certs.issue(who, "app1", pub, mode, 5, WHY, CMD, gate=lambda *a: "approved")
+    assert not signed and len(letters(db)) == n
+
+
+def test_review_is_locked_by_default(tmp_path):
+    """出貨時就是鎖著的，而且環境變數開不了。"""
+    code = "import ssh_certs; print(ssh_certs.REVIEW_READY)"
+    env = {**os.environ, "REVIEW_READY": "1", "RT_REVIEW_READY": "1", "PYTHONPATH": os.path.dirname(ssh_certs.__file__)}
+    assert subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.strip() == "False"
+
+
+def test_locked_review_leaves_others_alone(ca, db, tmp_path, monkeypatch):
+    monkeypatch.setattr(ssh_certs, "REVIEW_READY", False)
+    pub = _keygen(tmp_path / "k")
+    assert ask(pub, who="codex", why="", cmd="")["cert"]
+    _acl(ca, {**ACL, "hosts": {"app1": {"snapshot": {"node": "pve1", "vmid": 111}}}})
+    taken = []
+    monkeypatch.setattr(ssh_certs, "take_snapshot", lambda *a, **k: taken.append(a))
+    with pytest.raises(ValueError, match="審查功能還沒開放"):  # 不發的人也叫不動快照
+        ask(pub)
+    assert not taken
+
+
+def test_locked_review_added_while_snapshot_runs(ca, db, tmp_path, monkeypatch):
+    """等快照時才被加進 review 名單：一樣不發。"""
+    monkeypatch.setattr(ssh_certs, "REVIEW_READY", False)
+    host = {"hosts": {"app1": {"snapshot": {"node": "pve1", "vmid": 111}}}}
+    _acl(ca, {**{k: v for k, v in ACL.items() if k != "review"}, **host})
+
+    def take(*a, **k):
+        _acl(ca, {**ACL, **host})
+        return {"snapshot": "s", "node": "pve1", "vmid": 111, "pruned": [], "prune_error": ""}
+
+    monkeypatch.setattr(ssh_certs, "take_snapshot", take)
+    with pytest.raises(ValueError, match="雲端審查"):
+        ask(_keygen(tmp_path / "k"))

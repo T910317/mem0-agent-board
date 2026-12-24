@@ -3467,7 +3467,7 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫（另有 as-帳號：用那台既有的帳號登入；admin：管理員等級，用 root 登入、一張最多 5 分鐘、一定要寫 reason、那台要有開放。都是權限表有給才領得到）；reason 寫要做什麼。
     3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
     能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
-    有些身分（例如本地模型）要先經過雲端審查：command 寫要執行的完整命令，reason 寫為什麼和怎麼退回；第一次領會送審並回錯誤，
+    有些身分（例如本地模型）要先經過雲端審查（這功能目前鎖著，這些身分一律不發）；開放後：command 寫要執行的完整命令，reason 寫為什麼和怎麼退回；第一次領會送審並回錯誤，
     幾分鐘後用一模一樣的內容再領一次，過了就拿到「只能跑這段命令」的證。其他身分的 command 不看。
     登記過公鑰的身分要簽名：signature、signed_at 由 rt_client.py ssh 自動帶，手動做法見 docs/ssh-certs.md。
     延長：快到期前帶上次回的 case（案號）再領一張，同一件事從第一張算起最多 60 分鐘；滿了就不帶 case 重新申請。管理員和要審查的不能延長。
@@ -3488,7 +3488,7 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
         taken = getattr(e, "snapshot", None)
         if taken:  # 快照拍了、證沒發成：也要留紀錄，不然 PVE 上多一張（舊的還可能被清掉）卻查不到是誰
             with _write_lock:
-                _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成：已請 PVE 拍快照 {taken['snapshot']}（VM {taken['vmid']}），但沒有發證",
+                _st_add(CERT_DENIED_UID, me, f"[一次性鑰匙] {me} 沒領成：已請 PVE 拍快照 {taken['snapshot']}（VM {taken['vmid']}），但沒有發證",
                         {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "snapshot": taken["snapshot"],
                          "pve_node": taken["node"], "vmid": taken["vmid"], "snapshots_pruned": ",".join(taken["pruned"]),
                          "prune_error": taken["prune_error"]})

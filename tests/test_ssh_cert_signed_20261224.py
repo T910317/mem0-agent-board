@@ -226,6 +226,8 @@ def test_admin_has_no_case(box):
 def test_reviewed_agent_must_sign_too_and_cannot_renew(box, monkeypatch):
     box.acl(review={"agents": ["codex"], "by": "gemini"}, grants={"codex": {"app1": ["ro"]}}, hosts={})
     monkeypatch.setattr(server, "_cert_gate", lambda *a: "rid")
+    _no(box, "審查功能還沒開放", command="id")  # 出貨時鎖著：簽名對、審查說過了，也不發
+    monkeypatch.setattr(ssh_certs, "REVIEW_READY", True)
     _no(box, "要用自己的私鑰簽名", key=None, command="id")
     out, _ = box.ask(command="id")
     assert out["only_command"] == "id" and "case" not in out

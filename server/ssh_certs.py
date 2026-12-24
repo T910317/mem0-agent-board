@@ -40,6 +40,9 @@ _AS_DENY = frozenset({"root", "toor", "admin", "claude-ro", "claude-rw"})
 ADMIN = "admin"
 ADMIN_MAX_MINUTES = 5
 ADMIN_REASON_MIN = 3
+# 「先審再發」還沒開放：審查者的「通過」目前只認圓桌權杖、沒要求簽名。鎖住時，review 名單上的身分一律不發證（是擋下，不是放行）。
+# 只能改程式打開，權限表和環境變數都開不了；等審查者也要簽名之後再改成 True。
+REVIEW_READY = False
 
 
 def mode_ok(mode: str) -> bool:
@@ -442,7 +445,7 @@ def check(acl: dict, agent: str, host: str, mode: str) -> None:
         mine = "、".join(f"{h}({'/'.join(m)})" for h, m in sorted(have.items())) or "沒有任何一台"
         raise CertError(f"權限表沒有授權 {agent} 用 {mode} 進 {host}（你目前能領：{mine}）。"
                         "要開權限請在專案聊天問使用者，AI 不能自己改權限表。",
-                        logged=f"權限表沒有授權 {agent} 用 {mode} 進 {host}")
+                        logged="權限表沒有授權")
 
 
 def rate_ok(agent: str, now: float = None) -> bool:
@@ -530,10 +533,15 @@ def take_snapshot(cfg, agent, host, mode, reason):
     return _snap.take(cfg, agent, host, mode, reason)
 
 
+REVIEW_LOCKED = "你這個身分要先經過雲端審查才能領證，但審查功能還沒開放，現在一律不發。請先做別的，要開放得由使用者決定"
+
+
 def _reviewed(acl: dict, agent: str, host: str, mode: str, command: str, why: str, gate) -> str:
     """不在名單上回空字串；在名單上就一定要審過，回審查信編號。"""
     if agent not in acl["review"]["agents"]:
         return ""
+    if not REVIEW_READY:
+        raise CertError(REVIEW_LOCKED)
     if sum(unicodedata.category(c)[0] in "LN" for c in why) < ADMIN_REASON_MIN:
         raise CertError("你這個身分領證要先經過雲端審查：reason 要寫為什麼、做壞了怎麼退回")
     cmd = clean_command(command)
