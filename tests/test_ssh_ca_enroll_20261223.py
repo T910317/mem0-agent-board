@@ -660,7 +660,7 @@ def test_add_account_still_refuses_root(box, tmp_path):
     assert not (box / "etc/ssh/principals/root").exists()
 
 
-def _reload(tmp_path, *, reload_rc=0, dies=False, killmode="process", restart_rc=0):
+def _reload(tmp_path, *, reload_rc=0, dies=False, killmode="process", restart_rc=0, kills=0):
     """只抽出 reload_sshd，配假的 systemctl 跑：看它什麼時候重啟、什麼時候不敢重啟。"""
     src = SCRIPT.read_text(encoding="utf-8")
     fn = src[src.index("reload_sshd() {"):]
@@ -676,7 +676,7 @@ systemctl() {{
     show) echo {killmode} ;;
   esac
 }}
-fake() {{ return 1; }}; sshd_test() {{ return 0; }}; say() {{ echo "$*"; }}; die() {{ echo "DIE $*"; exit 1; }}
+RELOAD_KILLS={kills}; fake() {{ return 1; }}; sshd_test() {{ return 0; }}; say() {{ echo "$*"; }}; die() {{ echo "DIE $*"; exit 1; }}
 """
     r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + stub + fn + "reload_sshd"], capture_output=True, text=True,
                        env={**os.environ, "RT_ENROLL_SETTLE": "0"})
@@ -702,3 +702,24 @@ def test_no_auto_restart_when_it_would_cut_connections(tmp_path):
 def test_restart_failure_is_reported(tmp_path):
     r, _ = _reload(tmp_path, reload_rc=1, restart_rc=1)
     assert r.returncode != 0 and "都失敗" in r.stdout
+
+
+def test_known_bad_reload_goes_straight_to_restart(tmp_path):
+    """退回時再叫一次重新載入，只會讓 sshd 再死一次。"""
+    r, log = _reload(tmp_path, kills=1)
+    assert r.returncode == 0 and "restart ssh" in log and "reload ssh" not in log
+
+
+@pytest.mark.parametrize("other_error", [False, True])
+def test_missing_run_sshd_is_not_a_config_error(tmp_path, other_error):
+    """服務停下來時 /run/sshd 會被收走：補回來再檢查；設定真的壞掉照樣不過。"""
+    src = SCRIPT.read_text(encoding="utf-8")
+    fn = src[src.index("sshd_test() {"):]
+    d = tmp_path / "run-sshd"
+    fn = fn[:fn.index("\n}\n") + 3].replace("/run/sshd", str(d))
+    stub = f"""
+fake() {{ return 1; }}
+sshd() {{ [[ -d {d} ]] || {{ echo "Missing privilege separation directory: {d}"; return 255; }}; {'echo Bad configuration; return 255' if other_error else 'return 0'}; }}
+"""
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\nSSHD_CONFIG=x\n" + stub + fn + "sshd_test"], capture_output=True, text=True)
+    assert (r.returncode != 0) == other_error and ("Bad configuration" in r.stderr) == other_error

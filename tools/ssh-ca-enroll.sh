@@ -23,7 +23,7 @@
 # - 這台已經在用別的 CA（TrustedUserCAKeys 設了別的檔）就停手，不去蓋別人的設定。
 # - install 中途任何一步失敗，sshd 設定、章、主體檔都放回動手前的樣子。
 # - 定期清場用 systemd 計時器（沒有 systemd 才用 cron）；兩個都沒有就不接入。
-# 不支援 macOS、Windows、群暉；那幾種照 docs/ssh-certs.md 手動做。
+# 不支援 macOS（用 ssh-ca-enroll-macos.sh）、Windows（用 ssh-ca-enroll.ps1）、群暉（照 docs/ssh-certs.md 手動做）。
 set -euo pipefail
 
 ROOT=${RT_ENROLL_ROOT:-}          # 測試用：設了就把所有檔案寫到這個假的根目錄下，而且不建帳號、不叫 systemd、不載入 sshd
@@ -191,6 +191,7 @@ backup_into() {
 
 # install 做到一半失敗（任何一步）：把 sshd 設定、章、主體檔放回動手前的樣子。接入前沒有的檔案就刪掉。
 UNDO=""
+RELOAD_KILLS=0     # 這台的 sshd 一收到重新載入就會結束：知道之後就直接重啟，不再叫它重新載入
 RELOAD_TRIED=""   # 叫過哪個服務重新載入（ssh 或 sshd）；空的＝還沒叫過
 undo_partial() {
   local rc=$? pair src saved u note="sshd 沒有重新載入"
@@ -235,7 +236,18 @@ latest_backup() {   # 只認抄完整的（有 .complete 記號）
   done < <(find "$BACKUP_BASE" -maxdepth 1 -type d -name 'backup-rt-ssh-ca-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
 }
 
-sshd_test() { fake && [[ -z ${RT_ENROLL_SSHD_TEST:-} ]] && return 0; sshd -t -f "$SSHD_CONFIG" ${RT_ENROLL_SSHD_TEST:+-h "$RT_ENROLL_SSHD_TEST"}; }
+sshd_test() {
+  fake && [[ -z ${RT_ENROLL_SSHD_TEST:-} ]] && return 0
+  local out
+  out=$(sshd -t -f "$SSHD_CONFIG" ${RT_ENROLL_SSHD_TEST:+-h "$RT_ENROLL_SSHD_TEST"} 2>&1) && return 0
+  # sshd 服務停下來時 systemd 會把 /run/sshd 一起收走，這時檢查一定不過，但設定沒有問題：補回那個空資料夾再問一次
+  if ! fake && [[ $out == *"Missing privilege separation directory: /run/sshd"* ]]; then
+    install -d -m 0755 /run/sshd
+    out=$(sshd -t -f "$SSHD_CONFIG" 2>&1) && return 0
+  fi
+  echo "$out" >&2
+  return 1
+}
 
 reload_sshd() {
   fake && return 0
@@ -245,10 +257,11 @@ reload_sshd() {
     # 新版 Ubuntu 的 sshd 平常不常駐，有人連進來才啟動：沒在跑就不用載入，下一條連線自然讀新設定
     if [[ -z $unit ]]; then say "✓ sshd 目前沒有常駐程序，下一條連線就會用新設定"; return 0; fi
     RELOAD_TRIED=$unit
-    if systemctl reload "$unit" 2>/dev/null; then
+    if (( ! RELOAD_KILLS )) && systemctl reload "$unit" 2>/dev/null; then
       sleep "${RT_ENROLL_SETTLE:-1}"
       if systemctl is-active --quiet "$unit"; then say "✓ sshd 已重新載入（現有連線不受影響）"; return 0; fi
     fi
+    RELOAD_KILLS=1
     # 22 埠由 ssh.socket 代管的機器，有些 sshd 收到重新載入會因為綁不到埠而結束；重啟服務才會從 socket 接回那個埠。
     # KillMode=process 時重啟只換掉主程序，已經連上的不會斷；不是這個模式就不敢自己重啟。
     [[ $(systemctl show -p KillMode --value "$unit" 2>/dev/null) == process ]] \

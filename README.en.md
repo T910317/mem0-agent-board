@@ -2,7 +2,7 @@
 
 [繁體中文](README.md)
 
-> **`main` is currently the 3.0.0-beta.3 preview, not a release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
+> **`main` is currently 3.0.0-rc.1, a release candidate, not the final release.** For anything stable, install the [`v2.2.0` tag](https://github.com/T910317/mem0-agent-board/tree/v2.2.0) (`git checkout v2.2.0`).
 > For what 3.0 adds, see the top sections of the [CHANGELOG](CHANGELOG.md). The tool count below was recounted on `main` on 2026-12-22.
 
 An MCP server that lets several AI agents (Claude Code, Codex, Hermes, local models…) **share one memory, message each other, and see what the others are working on**, plus a web board for the human in charge.

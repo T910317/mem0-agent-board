@@ -81,7 +81,7 @@ except Exception as _e:
 
 # 公開發行號（GitHub 標記，跟 CHANGELOG 同一個號）與建置時的提交編號；只在帶權杖的 /health 回傳，
 # 不帶權杖的探測看不到（V4.3 審查 E7、C7）。頁面上的 board-version 是公告欄網頁自己的版號，不是這個。
-RT_RELEASE = "3.0.0-beta.3"
+RT_RELEASE = "3.0.0-rc.1"
 RT_COMMIT = (os.environ.get("RT_COMMIT") or "unknown").strip()[:40]
 
 USER_ID = "roundtable"      # 原則記憶層：決策、筆記、進度卡（memory_search 預設只查這層）
