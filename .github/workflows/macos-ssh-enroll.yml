@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   enroll:
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # macos-latest（ARM）常常排不到機器；這支腳本跟晶片無關
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
