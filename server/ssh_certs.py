@@ -61,7 +61,10 @@ _rate_lock = threading.Lock()  # 身分 → 最近一小時的簽發時間（記
 
 
 class CertError(ValueError):
-    pass
+    """logged：寫進紀錄的說法。沒給就跟回給申請人的一樣；給申請人的話裡有「你能領哪些機器」時要另外給。"""
+    def __init__(self, msg: str, logged: str = ""):
+        super().__init__(msg)
+        self.logged = logged or msg
 
 
 def paths() -> tuple:
@@ -438,7 +441,8 @@ def check(acl: dict, agent: str, host: str, mode: str) -> None:
         have = acl["grants"].get(agent, {})
         mine = "、".join(f"{h}({'/'.join(m)})" for h, m in sorted(have.items())) or "沒有任何一台"
         raise CertError(f"權限表沒有授權 {agent} 用 {mode} 進 {host}（你目前能領：{mine}）。"
-                        "要開權限請在專案聊天問使用者，AI 不能自己改權限表。")
+                        "要開權限請在專案聊天問使用者，AI 不能自己改權限表。",
+                        logged=f"權限表沒有授權 {agent} 用 {mode} 進 {host}")
 
 
 def rate_ok(agent: str, now: float = None) -> bool:

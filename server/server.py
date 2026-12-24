@@ -3431,6 +3431,7 @@ def _cert_gate(by: str, agent: str, host: str, mode: str, command: str, why: str
         raise _sshc.CertError(f"{by} 還在審（信 {rec['id'][:8]}），過幾分鐘再領一次；{skip}")
 
 
+CERT_DENIED_UID = "roundtable-certlog"  # 被拒紀錄自己一區：AI 的搜尋、列表、收件匣都不讀這區，只有公告欄看得到
 CERT_DENIED_PER_HOUR = 40     # 被拒的紀錄一個身分一小時最多記幾筆：迴圈亂試時不把資料庫塞滿（第 40 筆會註明後面不記）
 _cert_denied_at: dict = {}
 
@@ -3452,7 +3453,7 @@ def _cert_denied(me: str, host: str, mode: str, why: str):
     last = "（這一小時太多次了，後面的先不記）" if len(q) + 1 == CERT_DENIED_PER_HOUR else ""
     try:
         with _write_lock:
-            _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成 {h} 的 {m}：{why[:300]}{last}",
+            _st_add(CERT_DENIED_UID, me, f"[一次性鑰匙] {me} 沒領成 {h} 的 {m}：{why[:300]}{last}",
                     {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "host": h, "mode": m})
     except Exception as e:  # 記不成也不能把「為什麼被拒」蓋掉
         print(f"[sshcert] 被拒紀錄寫不進去：{type(e).__name__}", flush=True)
@@ -3492,7 +3493,7 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
                          "pve_node": taken["node"], "vmid": taken["vmid"], "snapshots_pruned": ",".join(taken["pruned"]),
                          "prune_error": taken["prune_error"]})
         else:
-            _cert_denied(me, host, mode, str(e))
+            _cert_denied(me, host, mode, getattr(e, "logged", "") or str(e))
         raise ValueError(str(e)) from None
     md = {"type": "sshcert", "project": "permissions", "agent": me, "host": out["host"], "mode": out["mode"],
           "principal": out["principal"], "serial": str(out["serial"]), "fingerprint": out["fingerprint"],
@@ -6470,7 +6471,7 @@ CERT_LOG_ROWS = 200
 
 def _cert_log() -> dict:
     """公告欄「誰領過通行證」：領到、延長、被拒，新的在前。用途是 AI 寫的原文，頁面要用 textContent 畫。"""
-    rows = [m for m in _list_uid(OPS_UID) if (m.get("metadata") or {}).get("type") == "sshcert"]
+    rows = [m for uid in (OPS_UID, CERT_DENIED_UID) for m in _list_uid(uid) if (m.get("metadata") or {}).get("type") == "sshcert"]
     rows.sort(key=lambda m: m.get("created_at") or "", reverse=True)
     out = []
     for m in rows[:CERT_LOG_ROWS]:

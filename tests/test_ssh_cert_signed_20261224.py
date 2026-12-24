@@ -41,7 +41,7 @@ def box(tmp_path, monkeypatch):
     rows = []
 
     def add(uid, agent_id, text, md):
-        rows.append({"id": str(uuid.uuid4()), "agent_id": agent_id, "memory": text, "metadata": dict(md),
+        rows.append({"id": str(uuid.uuid4()), "user_id": uid, "agent_id": agent_id, "memory": text, "metadata": dict(md),
                      "created_at": dt.datetime.now(dt.timezone.utc).isoformat()})
         return rows[-1]
 
@@ -242,6 +242,43 @@ def test_denied_log_does_not_echo_junk_and_is_capped(box):
     assert len(box.log) == server.CERT_DENIED_PER_HOUR
 
 
+def test_denied_log_is_hidden_from_other_agents(box, monkeypatch):
+    """被拒紀錄只有公告欄看得到：另一個 AI 用搜尋、列表、收件匣都找不到；理由也不列這個身分能進哪些機器。"""
+    ok, _ = box.ask()
+    with pytest.raises(ValueError, match=r"你目前能領：app1"):  # 申請人自己照樣看得到
+        box.send({"host": "secret9", "public_key": _keygen(box.dir / "e-no")}, who="claude")
+    denied = box.log[-1]
+    assert denied["user_id"] == server.CERT_DENIED_UID and "secret9" in denied["memory"] and "app1" not in denied["memory"]
+
+    def search(uid, q, *a, **k):
+        return [{**r, "score": 0.9} for r in box.log if r["user_id"] == uid]
+
+    monkeypatch.setattr(server, "_list_uid", lambda uid: [dict(r) for r in box.log if r["user_id"] == uid])
+    monkeypatch.setattr(server.STORE, "search", search)
+    server._list_invalidate()
+    t = server.current_agent.set("codex")
+    try:
+        seen = json.dumps([server.memory_search("secret9 沒領成", messages=True), server.memory_search("secret9", messages=True, full=True),
+                           server.memory_search("secret9", archived=True), server.memory_list(limit=100), server.inbox(include_read=True),
+                           server._feed(100)], ensure_ascii=False, default=str)
+    finally:
+        server.current_agent.reset(t)
+        server._list_invalidate()
+    assert "secret9" not in seen and ok["case"] in json.dumps(box.log, default=str)
+    assert [r["host"] for r in server._cert_log()["rows"] if r["failed"]] == ["secret9"]
+
+
+def test_renew_with_less_than_a_minute_left(box, monkeypatch):
+    """剩不到一分鐘：拒絕，不會發出 0 分鐘的證。"""
+    now = [time.time()]
+    monkeypatch.setattr(ssh_certs.time, "time", lambda: now[0])
+    out, _ = box.ask(who="claude", key=None)
+    c = ssh_certs._cases[out["case"]]
+    now[0] = c["start"] + ssh_certs.CASE_MAX_S - 30
+    c["expires"] = now[0] + 20
+    _no(box, "已經滿 60 分鐘", who="claude", key=None, case=out["case"])
+
+
 def test_client_makes_key_once_and_prints_only_public(tmp_path, monkeypatch, capsys):
     k = tmp_path / "sub" / "id"
     monkeypatch.setenv("RT_ID_KEY", str(k))
@@ -264,7 +301,7 @@ def test_board_log_lists_ok_renewed_and_denied(box, monkeypatch):
     box.log.append({"id": "m", "memory": "別的", "metadata": {"type": "message"}, "created_at": "2999"})
     for i, r in enumerate(box.log[:3]):
         r["created_at"] = f"2026-12-24T0{i}:00:00Z"
-    monkeypatch.setattr(server, "_list_uid", lambda uid: box.log)
+    monkeypatch.setattr(server, "_list_uid", lambda uid: [r for r in box.log if r.get("user_id", server.OPS_UID) == uid])
     d = server._cert_log()
     assert d["total"] == 3
     no, renewed, first = d["rows"]
