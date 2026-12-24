@@ -194,7 +194,8 @@ def bound_command(command: str) -> str:
 # 用 OpenSSH 現成的 SSHSIG（ssh-keygen -Y sign／verify）。不另外出題：簽名裡綁了這次的臨時公鑰，別人把整份抄去重送，
 # 拿到的憑證也要搭配原主手上的臨時私鑰才能用。
 SIG_NAMESPACE = "roundtable-ssh-cert"
-SIG_SKEW_S = 300              # 簽名時間差超過這麼久不收；同一份申請在這段時間內也只收一次
+SIG_SKEW_S = 300              # 簽了超過這麼久不收；同一份申請在這段時間內也只收一次
+SIG_AHEAD_S = 60              # 簽名時間比圓桌快超過這麼久也不收：不能先簽好一疊留著以後用
 SIG_MAX = 2000
 CASE_MAX_S = 60 * 60          # 一個案子（第一張＋之後的延長）從第一張算起最多這麼久
 _ID_KEY_RE = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}$")
@@ -244,7 +245,7 @@ def _verify(keys: list, signature: str, data: bytes, signed_at: int) -> str:
     sig = (signature or "").replace("\r\n", "\n").strip() + "\n"
     if len(sig) > SIG_MAX or not _SIG_RE.fullmatch(sig):
         raise CertError("簽名的格式不對（要 ssh-keygen -Y sign 產生的那一段）")
-    if isinstance(signed_at, bool) or not isinstance(signed_at, int) or abs(time.time() - signed_at) > SIG_SKEW_S:
+    if isinstance(signed_at, bool) or not isinstance(signed_at, int) or not -SIG_AHEAD_S <= time.time() - signed_at <= SIG_SKEW_S:
         raise CertError("簽名過期了，或這台的時間不準；請校時後重新簽一次")
     with tempfile.TemporaryDirectory(prefix="rt-sig-") as d:
         allowed, sigf = os.path.join(d, "allowed"), os.path.join(d, "sig")

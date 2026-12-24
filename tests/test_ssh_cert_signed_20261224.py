@@ -264,3 +264,15 @@ def test_board_log_lists_ok_renewed_and_denied(box, monkeypatch):
     no, renewed, first = d["rows"]
     assert no["failed"] and "簽名" in no["why"] and no["host"] == "app1"
     assert renewed["renewals"] == 1 and renewed["case"] == first["case"] and first["signed"] and first["why"] == "看服務狀態"
+
+
+def test_presigned_request_is_refused(box, monkeypatch):
+    """先簽好、時間寫在未來：不收。"""
+    real = time.time
+    monkeypatch.setattr(rt_client.time, "time", lambda: real() + 120)
+    eph = box.dir / "e-ahead"
+    monkeypatch.setenv("RT_ID_KEY", str(box.dir / "id_codex"))
+    args = rt_client.sign_request({"host": "app1", "public_key": _keygen(eph), "mode": "ro", "minutes": 10, "reason": "看服務狀態"}, str(box.dir))
+    monkeypatch.setattr(rt_client.time, "time", real)
+    with pytest.raises(ValueError, match="過期了，或這台的時間不準"):
+        box.send(args)
