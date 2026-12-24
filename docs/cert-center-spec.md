@@ -12,7 +12,7 @@
 - `ssh_cert_request`：OpenSSH 憑證、權限表（預設全拒）、ro／rw／as-帳號 最多 15 分、管理員最多 5 分、限來源、每次留稽核。
 - `tools/ssh-ca-enroll.sh`／`.ps1`：機器端裝門禁。大多數機器已裝好。
 - `client/rt_client.py ssh`：一行領證登入，臨時鑰匙用完即丟。
-- 草稿（PR 125）：本地模型的圍欄、發證前雲端審查。
+- 發證前雲端審查（PR 125）；本地模型的圍欄另外一個 PR，不跟圓桌換版綁在一起。
 
 ## 1. 身分：對「這一次的申請」簽名
 每個 AI 用自己的 ed25519 身分私鑰，以現成的 `ssh-keygen -Y sign`（OpenSSH 的 SSHSIG 格式，namespace 固定）簽下整份申請：
