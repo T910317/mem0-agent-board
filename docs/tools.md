@@ -543,13 +543,17 @@ mode＝摘要｜初稿｜盲審｜分類。text 是材料原文（最多 6 萬�
 
 ### `ssh_cert_request`
 
-參數：`host`（str，必填）、`public_key`（str，必填）、`mode`（str，預設 'ro'）、`minutes`（int，預設 10）、`reason`（str，預設 ''）
+參數：`host`（str，必填）、`public_key`（str，必填）、`mode`（str，預設 'ro'）、`minutes`（int，預設 10）、`reason`（str，預設 ''）、`command`（str，預設 ''）、`signature`（str，預設 ''）、`signed_at`（int，預設 0）、`case`（str，預設 ''）
 
 領一次性 SSH 鑰匙：要連某台機器做事前，先來這裡領一張「只開這一台、幾分鐘就過期」的憑證。
 步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
 2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫（另有 as-帳號：用那台既有的帳號登入；admin：管理員等級，用 root 登入、一張最多 5 分鐘、一定要寫 reason、那台要有開放。都是權限表有給才領得到）；reason 寫要做什麼。
 3) 回傳的 cert 存成 /tmp/rt_w680-cert.pub，然後 ssh -i /tmp/rt_w680 <帳號>@<位址>（帳號看 login_hint）。用完刪掉兩個檔。
 能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
+有些身分（例如本地模型）要先經過雲端審查：command 寫要執行的完整命令，reason 寫為什麼和怎麼退回；第一次領會送審並回錯誤，
+幾分鐘後用一模一樣的內容再領一次，過了就拿到「只能跑這段命令」的證。其他身分的 command 不看。
+登記過公鑰的身分要簽名：signature、signed_at 由 rt_client.py ssh 自動帶，手動做法見 docs/ssh-certs.md。
+延長：快到期前帶上次回的 case（案號）再領一張，同一件事從第一張算起最多 60 分鐘；滿了就不帶 case 重新申請。管理員和要審查的不能延長。
 實驗機（例如 kali）：圓桌會先叫 PVE 幫那台拍一張快照才發證（要等幾秒）；快照沒拍成就不發證。
 
 ### `review_open`

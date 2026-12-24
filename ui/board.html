@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.37.0"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.37.0"><meta name="board-revision" content="27"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><head><script src="/board/api/ui-runtime?v=2.38.0"></script><script>window.rtPageHidden=window.rtPageHidden||(()=>document.hidden)</script><meta charset="utf-8"><script>window.RT_TZO=+((document.querySelector('meta[name="rt-tz-offset"]')||{}).content)||0;window.RT_TZMS=window.RT_TZO*36e5;window.RT_TZS=(()=>{const o=window.RT_TZO,a=Math.abs(o);return(o<0?'-':'+')+String(Math.floor(a)).padStart(2,'0')+':'+String(Math.round(a%1*60)).padStart(2,'0')})();window.RT_TZ=(()=>{const o=window.RT_TZO;return Number.isInteger(o)&&o?'Etc/GMT'+(o>0?'-':'+')+Math.abs(o):'UTC'})()</script><meta name="ui-build" content="3a8e001"><meta name="rt-preload" content="monitor,usage"><meta name="board-version" content="2.38.0"><meta name="board-revision" content="28"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>圓桌公告欄</title><style>
 /* 2.17.0 深淺色可以在「顯示設定」選：跟系統／淺色／深色（data-theme）；淺色次要字加深一階（側欄人名 4.31→5.97） */
 :root{color-scheme:light;--bg:#f2f3f5;--side:#e3e5e8;--card:#fff;--tx:#161b26;--mut:#4b5565;--bd:#d4d8df;--hov:rgba(0,0,0,.04);--ac:#2456d6;--hot:#c2410c;--hotbg:#fff3ea;
@@ -441,6 +441,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 <button type="button" class="ch" data-ch="opinion"><i class="sw s-op" aria-hidden="true"></i>徵求意見 <span class="n" id="opN">0</span></button>
 <button type="button" class="ch" data-ch="me"><i class="sw s-me" aria-hidden="true"></i>寫給我的</button></div>
 <button type="button" class="mbOpen" id="mbOpen">📬 誰積了信</button>
+<button type="button" class="mbOpen" id="ctOpen">🔑 誰領過通行證</button>
 <div class="grp tocc"><h4 class="agents-h">AI 名單</h4><p class="agents-n">點名字只看他的信。綠點＝在線，沒有綠點的寫最後出現的時間。</p><div class="grp" id="agents"></div></div>
 </aside>
 <section class="main">
@@ -591,7 +592,14 @@ try{const r=await fetch('/board/api/mailbox?who='+encodeURIComponent(n),{headers
 $('mbSum').textContent='共 '+num(j.total)+' 封，最久的排最前面'+(j.total>j.rows.length?'，先列 '+j.rows.length+' 封':'')+'。';
 j.rows.forEach(m=>{const r=el('div','mr'),d=el('div'),s=el('small'),tag=j.dead?'沒有人會處理':[m.owe?(m.late?'過了期限還沒回':'等他回'):'',m.unread?'沒讀':''].filter(Boolean).join('、');d.append(el('b','',m.subject||'（沒有標題）'));s.append(plainName(m.from)+' 寄的・'+fmtTime(m.created)+'・',el('span',m.owe&&!j.dead?'hot':'',tag));d.append(s);const v=el('button','','打開');v.type='button';v.onclick=()=>{if($('message-'+m.id))$('mbDlg').close();showOriginal(m.id,v)};r.append(d,v);b.append(r)})
 }catch(e){if(q===mbReq&&mbWho===n)$('mbSum').textContent='讀不到：'+fetchErr(e)}}
-$('mbOpen').onclick=()=>{if(!mbWork)mbSaid='';mbSig='';mbTable(true);$('mbDlg').showModal()};$('mbBack').onclick=()=>{mbReq++;if(!mbWork)mbSaid='';mbTable(true)};$('mbX').onclick=()=>$('mbDlg').close();$('mbDlg').addEventListener('click',e=>{if(e.target===$('mbDlg'))$('mbDlg').close()});
+$('mbOpen').onclick=()=>{if(!mbWork)mbSaid='';mbSig='';mbTable(true);$('mbDlg').showModal()};$('mbBack').onclick=()=>{mbReq++;if(!mbWork)mbSaid='';mbTable(true)};$('ctOpen').onclick=()=>{$('mbDlg').showModal();ctList()};$('mbX').onclick=()=>$('mbDlg').close();$('mbDlg').addEventListener('click',e=>{if(e.target===$('mbDlg'))$('mbDlg').close()});
+// 誰領過通行證：領到、延長、被拒都列，新的在前（借用信箱那個視窗）。內容是 AI 寫的，一律用 textContent 畫
+async function ctList(){const q=++mbReq,b=$('mbBody');mbWho='#cert';mbSaid='';$('mbBack').hidden=true;$('mbTitle').textContent='誰領過通行證';$('mbSum').textContent='讀取中…';b.textContent='';
+try{const r=await fetch('/board/api/certs',{headers:{Accept:'application/json'},signal:timeoutSig(20000)}),j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('伺服器回 '+r.status));if(q!==mbReq||mbWho!=='#cert')return;
+$('mbSum').textContent=j.total?'共 '+num(j.total)+' 筆，新的在前'+(j.total>j.rows.length?'，先列 '+j.rows.length+' 筆':'')+'。記的是誰、去哪台、為什麼；不記進去之後做了什麼。':'還沒有人領過。';
+j.rows.forEach(c=>{const r=el('div','mr'),d=el('div'),s=el('small');d.append(el('b','',plainName(c.agent)+' → '+c.host+'（'+(c.mode==='ro'?'唯讀':c.mode==='rw'?'可寫':c.mode==='admin'?'管理員':c.mode.replace(/^as-/,'帳號 '))+'）'));
+s.append(fmtTime(c.at)+'・',el('span',c.failed?'hot':'',c.failed?'沒發':(c.renewals?'第 '+c.renewals+' 次延長，':'')+c.minutes+' 分鐘'),c.signed?'・驗過簽名':'',c.reviewed?'・雲端審過':'');d.append(s);if(c.why)d.append(el('small','',c.why));if(c.command)d.append(el('small','','只能跑：'+c.command));r.append(d);b.append(r)})
+}catch(e){if(q===mbReq&&mbWho==='#cert')$('mbSum').textContent='讀不到：'+fetchErr(e)}}
 // SSH 鑰匙盤點（3.0，君子協定）：ssh_keys＝{身分:{keys:[{short,algo,hosts,cluster,note,at}],reach:[通得到的主機],clusters:{名:[成員]}}}；名單上不顯示鑰匙，右鍵選單只寫能登入哪幾台，一律用 textContent 畫
 function keyOf(n){const k=data&&data.ssh_keys,v=k&&typeof k==='object'?k[n]:null;return v&&Array.isArray(v.keys)&&v.keys.length?v:null}
 function keyHosts(k){const r=Array.isArray(k.reach)?k.reach.map(String):[];return r.length?r.join('、'):'沒寫是哪幾台'}

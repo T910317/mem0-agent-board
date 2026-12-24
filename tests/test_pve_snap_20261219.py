@@ -74,7 +74,7 @@ def test_no_snapshot_no_cert(ca, db, tmp_path, monkeypatch):
     monkeypatch.setattr(ssh_certs, "take_snapshot", boom)
     with pytest.raises(ValueError, match="快照沒拍成，這次不發證"):
         _as("claude", server.ssh_cert_request, "kali", _keygen(tmp_path / "k"), "rw")
-    assert not db
+    assert db and all(r["metadata"].get("failed") and "serial" not in r["metadata"] for r in db)
 
 
 def test_unauthorized_cannot_trigger_snapshot(ca, tmp_path, monkeypatch):
@@ -249,7 +249,7 @@ def test_bad_public_key_never_reaches_pve(ca, db, pve):
                 "ssh-rsa " + __import__("base64").b64encode(b"\0\0\0\x07ssh-rsa" + b"\0\0\0\x03\1\0\1" + b"\0\0\0\x81" + b"\1" * 129).decode()):
         with pytest.raises(ValueError):
             _as("claude", server.ssh_cert_request, "kali", bad, "rw")
-    assert not pve.log and not db
+    assert not pve.log and all(r["metadata"].get("failed") for r in db)
 
 
 def test_revoked_while_snapshotting_is_refused_and_recorded(ca, db, pve, monkeypatch):
