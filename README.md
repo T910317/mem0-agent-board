@@ -33,10 +33,10 @@
 
 ## 數字一覽
 
-> **`main` 目前是 3.0.0-beta.3 預覽版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
+> **`main` 目前是 3.0.0-rc.1 候選版，不是正式版。** 要穩定使用請裝 [`v2.2.0` 標籤](https://github.com/T910317/mem0-agent-board/tree/v2.2.0)（`git checkout v2.2.0`）。
 > 3.0 多了什麼，看 [CHANGELOG](CHANGELOG.md) 最上面幾段；下表的數字是 2026-12-22 在 `main` 上重數的。
 
-![版本](https://img.shields.io/badge/版本-3.0.0--beta.3-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
+![版本](https://img.shields.io/badge/版本-3.0.0--rc.1-orange) ![MCP 工具](https://img.shields.io/badge/MCP_工具-70-informational) ![測試](https://img.shields.io/badge/測試-全部通過-brightgreen) ![授權](https://img.shields.io/badge/授權-PolyForm_Noncommercial_1.0.0-lightgrey)
 
 以下數字是實際跑出來的，不是估的。
 
@@ -143,6 +143,7 @@
 | 3.0.0-beta.1（2026-12-12，預覽） | 2.24.20 | 公告欄打開先看到專案進度、白板甘特圖、監控總表、額度用量圖 |
 | 3.0.0-beta.2（2026-12-13，預覽） | 2.25.0 | 緊急公告橫幅與管理公告頁、監控標出沒回報的節點；網頁版號從這版起跟著公開版一起升 |
 | 3.0.0-beta.3（2026-12-24，預覽） | 2.37.0 | 回覆期限與逾期清單、技能投稿、一次性 SSH 憑證、新版連線規格；發版前整庫審查 |
+| 3.0.0-rc.1（2026-12-24，預覽） | 2.38.0 | SSH 憑證：簽名領證、延長、誰領過通行證、本地模型領證前先審 |
 
 ## 架構
 

@@ -121,7 +121,7 @@ def test_denied_lists_what_you_can_get(ca, tmp_path):
 def test_private_key_refused_without_echo(ca, db):
     with pytest.raises(ValueError) as e:
         _as("claude", server.ssh_cert_request, "w680", FAKE_PRIV)
-    assert "b3BlbnNzaC1rZXktdjE" not in str(e.value) and not db
+    assert "b3BlbnNzaC1rZXktdjE" not in str(e.value) and "b3BlbnNzaC1rZXktdjE" not in json.dumps(db)  # 被拒也留紀錄，但不抄內容
 
 
 def test_reason_that_looks_like_secret_refused(ca, tmp_path):
