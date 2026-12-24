@@ -296,6 +296,24 @@ def test_pass_survives_a_failed_issue(ca, db, tmp_path, monkeypatch):
     assert len(letters(db)) == 1
 
 
+def test_failed_issue_only_returns_its_own_pass(ca, db, tmp_path, monkeypatch):
+    """領到一半時核准已換成下一次的：這次失敗不能把別份用掉的核准放回去。"""
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError):
+        ask(pub)
+    reply(db, OK)
+
+    def swapped(*a, **k):
+        for rec in server._cert_reviews.values():
+            rec["id"] = "next-letter"
+        raise ssh_certs.CertError("簽發失敗")
+
+    monkeypatch.setattr(ssh_certs, "sign", swapped)
+    with pytest.raises(ValueError, match="簽發失敗"):
+        ask(pub)
+    assert [r.get("used") for r in server._cert_reviews.values()] == [True]
+
+
 def test_many_short_lines_say_too_long(ca, db, tmp_path):
     with pytest.raises(ValueError, match="審查信裝不下"):
         ask(_keygen(tmp_path / "k"), why="因" * ssh_certs.REASON_MAX, cmd="\n".join(["id"] * 166))

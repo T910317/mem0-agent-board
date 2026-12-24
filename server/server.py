@@ -3372,10 +3372,12 @@ def _cert_verdict(body: str) -> str:
     return m.group(1) if m else ""
 
 
-def _cert_unuse(key: tuple):
+def _cert_unuse(key: tuple, rid: str):
     """審過了、證卻沒發成（快照沒拍成之類）：把核准放回去，同樣的內容可以再領，不用重審。"""
     with _cert_review_lock:
-        _cert_reviews.get(key, {}).pop("used", None)
+        rec = _cert_reviews.get(key, {})
+        if rec.get("id") == rid:  # 等快照時可能已經換成下一次的審查：別人那份用掉了就是用掉了
+            rec.pop("used", None)
 
 
 def _cert_gate(by: str, agent: str, host: str, mode: str, command: str, why: str) -> str:
@@ -3474,14 +3476,14 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
 
     def gate(*key):
         rid = _cert_gate(*key)
-        used.append(key)
+        used.append((key, rid))
         return rid
 
     try:
         out = _sshc.issue(me, host, public_key, mode, minutes, reason, command, gate, signature, signed_at, case)
     except ValueError as e:  # 錯誤訊息都是固定句子，不引用輸入原文
-        for key in used:
-            _cert_unuse(key)
+        for key, rid in used:
+            _cert_unuse(key, rid)
         taken = getattr(e, "snapshot", None)
         if taken:  # 快照拍了、證沒發成：也要留紀錄，不然 PVE 上多一張（舊的還可能被清掉）卻查不到是誰
             with _write_lock:
