@@ -3364,12 +3364,12 @@ _cert_review_lock = threading.Lock()
 
 
 def _cert_verdict(body: str) -> str:
-    """回信的第一句要剛好是「判定：通過」或「判定：不通過」；跑腿加的那行「agy -p（…）」略過。其他寫法都不算數。"""
+    """回信的第一句要剛好是「判定：通過」或「判定：不通過」（金魚審查員寫「判定：退回」，意思一樣）；跑腿加的那行「agy -p（…）」略過。其他寫法都不算數。"""
     lines = [x.strip().strip("*").strip() for x in (body or "").splitlines() if x.strip()]
     if lines and lines[0].startswith("agy -p（"):
         lines = lines[1:]
-    m = re.fullmatch(r"判定[：:]\s*(通過|不通過)[。.]?", lines[0]) if lines else None
-    return m.group(1) if m else ""
+    m = re.fullmatch(r"判定[：:]\s*(通過|不通過|退回)[。.]?", lines[0]) if lines else None
+    return {"退回": "不通過"}.get(m.group(1), m.group(1)) if m else ""
 
 
 def _cert_unuse(key: tuple, rid: str):

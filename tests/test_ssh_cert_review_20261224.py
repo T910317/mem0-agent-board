@@ -109,7 +109,7 @@ def test_longest_letter_fits(ca, db, tmp_path):
         ask(_keygen(tmp_path / "k"), why="因" * ssh_certs.REASON_MAX, cmd="a" * ssh_certs.COMMAND_MAX)
 
 
-@pytest.mark.parametrize("body", ["判定：不通過\n會刪備份", OK.replace("通過", "不通過", 1), "**判定：不通過**"])
+@pytest.mark.parametrize("body", ["判定：不通過\n會刪備份", OK.replace("通過", "不通過", 1), "**判定：不通過**", "判定：退回\n待改：…"])
 def test_refused_stays_refused(ca, db, tmp_path, body):
     pub = _keygen(tmp_path / "k")
     with pytest.raises(ValueError):
@@ -312,6 +312,24 @@ def test_failed_issue_only_returns_its_own_pass(ca, db, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="簽發失敗"):
         ask(pub)
     assert [r.get("used") for r in server._cert_reviews.values()] == [True]
+
+
+def test_reviewer_changed_while_snapshot_runs(ca, db, tmp_path, monkeypatch):
+    """等快照時使用者換了審查者：舊審查者的通過不算，要重新領。"""
+    acl = {**ACL, "hosts": {"app1": {"snapshot": {"node": "pve1", "vmid": 111}}}}
+    _acl(ca, acl)
+    pub = _keygen(tmp_path / "k")
+    with pytest.raises(ValueError, match="已送"):
+        ask(pub)
+    reply(db, OK)
+
+    def take(*a, **k):
+        _acl(ca, {**acl, "review": {**ACL["review"], "by": "codex"}})
+        return {"snapshot": "s", "node": "pve1", "vmid": 111, "pruned": [], "prune_error": ""}
+
+    monkeypatch.setattr(ssh_certs, "take_snapshot", take)
+    with pytest.raises(ValueError, match="換了審查者"):
+        ask(pub)
 
 
 def test_many_short_lines_say_too_long(ca, db, tmp_path):

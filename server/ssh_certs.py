@@ -592,6 +592,7 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         why = renew["reason"]
     elif id_fp and sum(unicodedata.category(c)[0] in "LN" for c in why) < ADMIN_REASON_MIN:
         raise CertError(f"領證要寫 reason（要做什麼，至少 {ADMIN_REASON_MIN} 個字），這次不發")
+    reviewer = acl["review"]["by"]
     review_id = _reviewed(acl, agent, h, mode, command, why, gate)
     command = clean_command(command) if review_id else ""
     snap = None
@@ -607,8 +608,8 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         # 簽之前全部重看一次：等快照可能等上一分多鐘，這段時間使用者若收回權限，要照新的權限表；延長的剩餘時間也要重算
         acl = load_acl(acl_path)
         check(acl, agent, h, mode)
-        if agent in acl["review"]["agents"] and not review_id:
-            raise CertError("權限表剛改成你要先經過雲端審查，請重新領一次")
+        if agent in acl["review"]["agents"] and (not review_id or acl["review"]["by"] != reviewer):
+            raise CertError("權限表剛改了雲端審查的規定（要先審，或換了審查者），請重新領一次")
         if (acl["keys"].get(agent) or acl["require_signature"]) and id_fp not in \
                 [_sshk.fp_from_public_key(k)[0] for k in acl["keys"].get(agent, [])]:
             raise CertError("權限表上你的公鑰剛改過，請重新領一次")
