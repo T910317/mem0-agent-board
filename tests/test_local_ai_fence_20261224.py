@@ -82,7 +82,8 @@ def test_exit_code_stdin_and_check(home):
 
 
 @pytest.mark.parametrize("line", ["rw ~/.ssh", "ro ~/.claude/projects", "rw ~/.config", "rw ~/", "ro /", "ro ~/nope", "rw ~/link", "ro /run", "xx ~/data", "rw data",
-                                  "map ~/.claude.json ~/ok"])
+                                  "map ~/.claude.json ~/ok", "ro /var", "ro /var/lib/lxd", "rw /tmp", "rw ~/.local/bin", "rw ~/.local", "ro ~/.config/local-ai-fence.conf",
+                                  "env SSH_AUTH_SOCK", "env LD_PRELOAD", "env OPENAI_API_KEY", "map ~/data/x /"])
 def test_bad_list_refuses_to_run(home, line):
     (home / "link").symlink_to(home / ".ssh")
     with open(home / ".config/local-ai-fence.conf", "a") as f:
@@ -91,11 +92,43 @@ def test_bad_list_refuses_to_run(home, line):
     assert r.returncode == 3 and "ran" not in r.stdout, r
 
 
-def test_unlisted_folder_and_broken_bwrap(home, tmp_path):
+def test_unlisted_folder_and_fake_bwrap(home):
     assert run(home, "echo", "ran", cwd=".claude").returncode == 3
     b = home / "bin"
     b.mkdir()
-    (b / "bwrap").write_text("#!/bin/sh\nexit 1\n")
-    b.chmod(0o755), (b / "bwrap").chmod(0o755)
-    r = run(home, "echo", "ran", PATH=f"{b}:{os.environ['PATH']}")
-    assert r.returncode != 0 and "ran" not in r.stdout
+    (b / "bwrap").write_text(f"#!/bin/sh\ntouch {b}/used\n")
+    (b / "bwrap").chmod(0o755), b.chmod(0o777)
+    assert run(home, "echo", "ran", PATH=f"{b}:{os.environ['PATH']}").stdout == "ran\n"
+    assert not (b / "used").exists()
+
+
+def test_cannot_swap_whole_git_folder(home):
+    """把 .git 改名、再做一個帶掛鉤的假貨：搬不走。底下一層的專案、原本沒有 hooks 的也一樣。"""
+    sub = home / "bots/fish/sub/.git"
+    sub.mkdir(parents=True)
+    subprocess.run(["chown", "-R", "65534:65534", str(home / "bots")], check=bool(AS))
+    run(home, "sh", "-c", "for d in . sub; do mv $d/.git $d/old; mkdir -p $d/.git/hooks; echo x > $d/.git/hooks/pre-commit; echo x > $d/.git/config; echo ok > $d/.git/HEAD; done")
+    for g in (home / "bots/fish/.git", sub):
+        assert not (g.parent / "old").exists() and not (g / "hooks/pre-commit").exists() and "x" not in (g / "config").read_text()
+        assert (g / "HEAD").read_text() == "ok\n"  # 平常的提交照樣寫得進去
+
+
+def test_path_swapped_for_a_link_last_time(home):
+    conf = home / ".config/local-ai-fence.conf"
+    conf.write_text("rw ~/bots/fish\nro ~/bots/fish/skills\n")
+    (home / "bots/fish/skills").symlink_to(home / "data")
+    r = run(home, "echo", "ran")
+    assert r.returncode == 3 and "換成連到別處" in r.stderr
+
+
+def test_own_key_can_be_mapped_in_but_not_the_folder(home):
+    k = home / ".config/local-ai-keys/fish"
+    k.mkdir(parents=True)
+    (k / "token").write_text("mine")
+    subprocess.run(["chown", "-R", "65534:65534", str(home / ".config")], check=bool(AS))
+    conf = home / ".config/local-ai-fence.conf"
+    conf.write_text("rw ~/bots/fish\nmap ~/.config/local-ai-keys/fish/token ~/.config/roundtable/fish.token\n")
+    r = run(home, "sh", "-c", "cat ~/.config/roundtable/fish.token; ls ~/.config")
+    assert r.stdout == "mineroundtable\n", r
+    conf.write_text("rw ~/bots/fish\nro ~/.config/local-ai-keys/fish\n")
+    assert run(home, "echo", "ran").returncode == 3
