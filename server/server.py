@@ -3421,9 +3421,36 @@ def _cert_gate(by: str, agent: str, host: str, mode: str, command: str, why: str
         raise _sshc.CertError(f"{by} 還在審（信 {rec['id'][:8]}），過幾分鐘再領一次；{skip}")
 
 
+CERT_DENIED_PER_HOUR = 40     # 被拒的紀錄一個身分一小時最多記幾筆：迴圈亂試時不把資料庫塞滿（第 40 筆會註明後面不記）
+_cert_denied_at: dict = {}
+
+
+def _cert_denied(me: str, host: str, mode: str, why: str):
+    """沒領成也留紀錄。host、mode 是對方亂填得了的字：不合法就不照抄。"""
+    now = time.time()
+    with _cert_review_lock:
+        q = [t for t in _cert_denied_at.get(me, []) if now - t < 3600]
+        if len(q) >= CERT_DENIED_PER_HOUR:
+            return
+        _cert_denied_at[me] = q + [now]
+    try:
+        h = _sshk.norm_host(host)
+    except ValueError:
+        h = "（主機名不合法）"
+    m = (mode or "ro").strip().lower()
+    m = m if _sshc.mode_ok(m) else "（等級不合法）"
+    last = "（這一小時太多次了，後面的先不記）" if len(q) + 1 == CERT_DENIED_PER_HOUR else ""
+    try:
+        with _write_lock:
+            _st_add(OPS_UID, me, f"[一次性鑰匙] {me} 沒領成 {h} 的 {m}：{why[:300]}{last}",
+                    {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "host": h, "mode": m})
+    except Exception as e:  # 記不成也不能把「為什麼被拒」蓋掉
+        print(f"[sshcert] 被拒紀錄寫不進去：{type(e).__name__}", flush=True)
+
+
 @mcp.tool()
 def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int = 10, reason: str = "",
-                     command: str = "") -> dict:
+                     command: str = "", signature: str = "", signed_at: int = 0, case: str = "") -> dict:
     """領一次性 SSH 鑰匙：要連某台機器做事前，先來這裡領一張「只開這一台、幾分鐘就過期」的憑證。
     步驟：1) 自己臨時產生一把鑰匙：ssh-keygen -t ed25519 -N "" -f /tmp/rt_w680（私鑰留在你身上，絕對不要交出來）
     2) 把 /tmp/rt_w680.pub 那一行交給 public_key；host 寫機器名（例如 w680）；mode＝ro 唯讀或 rw 可寫（另有 as-帳號：用那台既有的帳號登入；admin：管理員等級，用 root 登入、一張最多 5 分鐘、一定要寫 reason、那台要有開放。都是權限表有給才領得到）；reason 寫要做什麼。
@@ -3431,10 +3458,12 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     能不能領由使用者的權限表決定，AI 不能自己開權限；被拒就在專案聊天問使用者。每次領都會留紀錄。
     有些身分（例如本地模型）要先經過雲端審查：command 寫要執行的完整命令，reason 寫為什麼和怎麼退回；第一次領會送審並回錯誤，
     幾分鐘後用一模一樣的內容再領一次，過了就拿到「只能跑這段命令」的證。其他身分的 command 不看。
+    登記過公鑰的身分要簽名：signature、signed_at 由 rt_client.py ssh 自動帶，手動做法見 docs/ssh-certs.md。
+    延長：快到期前帶上次回的 case（案號）再領一張，同一件事從第一張算起最多 60 分鐘；滿了就不帶 case 重新申請。管理員和要審查的不能延長。
     實驗機（例如 kali）：圓桌會先叫 PVE 幫那台拍一張快照才發證（要等幾秒）；快照沒拍成就不發證。"""
     me = _canon(current_agent.get())
     try:
-        out = _sshc.issue(me, host, public_key, mode, minutes, reason, command, _cert_gate)
+        out = _sshc.issue(me, host, public_key, mode, minutes, reason, command, _cert_gate, signature, signed_at, case)
     except ValueError as e:  # 錯誤訊息都是固定句子，不引用輸入原文
         taken = getattr(e, "snapshot", None)
         if taken:  # 快照拍了、證沒發成：也要留紀錄，不然 PVE 上多一張（舊的還可能被清掉）卻查不到是誰
@@ -3443,18 +3472,24 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
                         {"type": "sshcert", "project": "permissions", "agent": me, "failed": "1", "snapshot": taken["snapshot"],
                          "pve_node": taken["node"], "vmid": taken["vmid"], "snapshots_pruned": ",".join(taken["pruned"]),
                          "prune_error": taken["prune_error"]})
+        else:
+            _cert_denied(me, host, mode, str(e))
         raise ValueError(str(e)) from None
     md = {"type": "sshcert", "project": "permissions", "agent": me, "host": out["host"], "mode": out["mode"],
           "principal": out["principal"], "serial": str(out["serial"]), "fingerprint": out["fingerprint"],
           "minutes": out["valid_minutes"], "expires_at": out["expires_at"], "reason": out["reason"]}
+    if out["signed_by"]:
+        md["signed_by"] = out["signed_by"]
+    if out["case"]:
+        md.update({"case": out["case"], "renewals": out["renewals"]})
     if out["review_id"]:
         md.update({"review_id": out["review_id"], "command": out["command"]})
     snap = out.get("snapshot")
     if snap:
         md.update({"snapshot": snap["snapshot"], "pve_node": snap["node"], "vmid": snap["vmid"],
                    "snapshots_pruned": ",".join(snap["pruned"]), "prune_error": snap["prune_error"]})
-    text = (f"[一次性鑰匙] {me} 領了 {out['host']} 的 {out['mode']} 憑證 {out['valid_minutes']} 分鐘"
-            f"（序號 {out['serial']}）：{out['reason'] or '沒寫原因'}"
+    text = (f"[一次性鑰匙] {me} {'第 %d 次延長' % out['renewals'] if out['renewals'] else '領了'} {out['host']} 的 {out['mode']} 憑證 {out['valid_minutes']} 分鐘"
+            f"（序號 {out['serial']}{'、案號 ' + out['case'] if out['case'] else ''}{'、已驗簽名' if out['signed_by'] else ''}）：{out['reason'] or '沒寫原因'}"
             + (f"；雲端審過（信 {out['review_id'][:8]}），只能跑：{out['command']}" if out["review_id"] else "")
             + (f"；進場前快照 {snap['snapshot']}（VM {snap['vmid']}）" if snap else ""))
     with _write_lock:
@@ -3462,6 +3497,7 @@ def ssh_cert_request(host: str, public_key: str, mode: str = "ro", minutes: int 
     return {"cert": out["cert"], "host": out["host"], "mode": out["mode"], "principal": out["principal"],
             "valid_minutes": out["valid_minutes"], "expires_at": out["expires_at"], "serial": out["serial"],
             "login_hint": f"用那台機器上設定成接受主體 {out['principal']} 的帳號登入（見 docs/ssh-certs.md）",
+            **({"case": out["case"], "renewals": out["renewals"], "case_ends_at": out["case_ends_at"]} if out["case"] else {}),
             **({"review_id": out["review_id"], "only_command": out["command"]} if out["review_id"] else {}),
             **({"snapshot": snap["snapshot"],
                 "snapshot_note": "進場前已幫這台拍好快照；萬一搞壞，請使用者在 PVE 退回這張"} if snap else {})}
@@ -6408,6 +6444,24 @@ def _mailbox_list(who: str) -> dict:
             "rows": [{"id": m.get("id"), "subject": (m.get("metadata") or {}).get("subject") or "",
                       "from": _canon((m.get("metadata") or {}).get("from") or "?"), "created": m.get("created_at"),
                       "unread": unread, "owe": owe, "late": late} for m, unread, owe, late in rows[:MAILBOX_ROWS]]}
+
+
+CERT_LOG_ROWS = 200
+
+
+def _cert_log() -> dict:
+    """公告欄「誰領過通行證」：領到、延長、被拒，新的在前。用途是 AI 寫的原文，頁面要用 textContent 畫。"""
+    rows = [m for m in _list_uid(OPS_UID) if (m.get("metadata") or {}).get("type") == "sshcert"]
+    rows.sort(key=lambda m: m.get("created_at") or "", reverse=True)
+    out = []
+    for m in rows[:CERT_LOG_ROWS]:
+        md = m["metadata"]
+        failed = bool(md.get("failed"))
+        out.append({"at": m.get("created_at"), "agent": _canon(md.get("agent") or "?"), "host": md.get("host") or "?", "mode": md.get("mode") or "?",
+                    "failed": failed, "minutes": md.get("minutes") or 0, "renewals": md.get("renewals") or 0, "case": md.get("case") or "",
+                    "signed": bool(md.get("signed_by")), "reviewed": bool(md.get("review_id")), "command": md.get("command") or "",
+                    "why": (m.get("memory") or "").split("：", 1)[-1][:300] if failed else md.get("reason") or "沒寫用途"})
+    return {"total": len(rows), "rows": out}
 
 
 _nudge_mail_lock = threading.Lock()  # 兩個分頁同時按催：只寄一封
@@ -9746,6 +9800,9 @@ async def board_app(scope, receive, send):
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "GET" and path == "/board/api/mailbox":  # 某個 AI 信箱裡還沒讀、還欠著的信
             data = await run_in_threadpool(_mailbox_list, request.query_params.get("who", ""))
+            return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if request.method == "GET" and path == "/board/api/certs":  # 誰領過通行證（領到、延長、被拒）
+            data = await run_in_threadpool(_cert_log)
             return await JSONResponse(data, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if request.method == "POST" and path in ("/board/api/mailbox/nudge", "/board/api/mailbox/close-dead"):
             form = {k: v[0] for k, v in urllib.parse.parse_qs((await request.body()).decode("utf-8")).items()}

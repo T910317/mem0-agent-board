@@ -343,6 +343,51 @@ def ssh_addr(host: str) -> str:
     return v if isinstance(v, str) and v else host
 
 
+SIG_NAMESPACE = "roundtable-ssh-cert"
+
+
+def id_key_path() -> Path:
+    """這個 AI 自己的身分私鑰：RT_ID_KEY（或 client.json 的 rt_id_key）→ 預設位置。"""
+    v = conf("RT_ID_KEY")
+    return Path(v).expanduser() if v else CONF_FILE.parent / "id_ed25519"
+
+
+def id_key(a) -> int:
+    """沒有身分鑰匙就產生一把，印出公鑰那一行（交給使用者登記進權限表 keys）。私鑰不印、不上傳。"""
+    key = id_key_path()
+    if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rt-id", "-f", str(key)],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        if r.returncode != 0:
+            print(f"身分鑰匙產生失敗：{key}", file=sys.stderr)
+            return 3
+    r = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True)
+    if r.returncode != 0:
+        print(f"讀不了身分鑰匙 {key}（權限要 600，不能設密碼）", file=sys.stderr)
+        return 3
+    print(" ".join(r.stdout.split()[:2]))
+    return 0
+
+
+def sign_request(args: dict, tmp: str) -> dict:
+    """有身分鑰匙就簽整份申請；沒有就照舊不簽。內容的寫法要跟 server/ssh_certs.py 的 signed_text 一樣。"""
+    key = id_key_path()
+    if not key.exists():
+        return args
+    now = int(time.time())
+    data = json.dumps({"v": 1, "host": args["host"], "public_key": args["public_key"], "mode": args["mode"], "minutes": args["minutes"],
+                       "reason": args["reason"], "command": args.get("command", ""), "case": args.get("case", ""), "signed_at": now},
+                      sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    f = Path(tmp) / "request"
+    f.write_bytes(data)
+    r = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", SIG_NAMESPACE, str(f)],
+                       stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True)   # 新工作階段：鑰匙有密碼時直接失敗，不卡在等輸入
+    if r.returncode != 0:
+        raise ValueError(f"簽名失敗：{key} 讀不了（權限要 600，不能設密碼）")
+    return {**args, "signature": Path(str(f) + ".sig").read_text(encoding="ascii"), "signed_at": now}
+
+
 def ssh_run(a) -> int:
     """領一張只開這一台、幾分鐘就過期的憑證，連過去，用完把臨時鑰匙刪掉。回傳遠端命令的結束碼；沒連成回 3。"""
     host = a.host.strip().lower()
@@ -396,9 +441,14 @@ def ssh_run(a) -> int:
             return 3
         pub = Path(key + ".pub").read_text(encoding="ascii").strip()
         try:
-            err, text = call_text(ep, "ssh_cert_request", {"host": host, "public_key": pub, "mode": mode,
-                                                           "minutes": a.minutes, "reason": a.reason,
-                                                           **({"command": " ".join(cmd)} if getattr(a, "review", False) else {})})
+            case = (getattr(a, "case", "") or "").strip()
+            args = sign_request({"host": host, "public_key": pub, "mode": mode, "minutes": a.minutes, "reason": a.reason,
+                                 **({"case": case} if case else {}),
+                                 **({"command": " ".join(cmd)} if getattr(a, "review", False) else {})}, tmp)
+            err, text = call_text(ep, "ssh_cert_request", args)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 3
         except (OSError, http.client.HTTPException) as e:
             print(f"連不上圓桌，領不到憑證（{type(e).__name__}）。圓桌掛掉時請使用者走緊急入口，不要自己找別的鑰匙", file=sys.stderr)
             return 3
@@ -418,6 +468,8 @@ def ssh_run(a) -> int:
         # 伺服器回的字先洗過再印：不讓它夾控制字元改終端機畫面
         print(f"[rt-ssh] {clean(out.get('principal'), 80)}，{clean(out.get('valid_minutes'), 6)} 分鐘內有效 → {user}@{addr}",
               file=sys.stderr)
+        if out.get("case"):
+            print(f"[rt-ssh] 案號 {clean(out['case'], 20)}：做不完，過期前加 --case {clean(out['case'], 20)} 再連一次就是延長", file=sys.stderr)
         # -F none：不讀 ~/.ssh/config 和系統的 ssh 設定。那裡面寫的 IdentityFile 會被加進「要試的鑰匙」，
         # 憑證被拒時就會偷偷改用長期鑰匙登入成功。代價：設定檔裡的跳板、別名在這條指令不生效（位址寫在 client.json）。
         argv = ["ssh", "-F", "none", "-i", key, "-o", f"CertificateFile={key}-cert.pub",
@@ -457,6 +509,7 @@ def main() -> int:
     p.add_argument("folder")
     p.add_argument("--note", default="")
     p.add_argument("--base-sha", default="")
+    sub.add_parser("id-key", help="產生（或讀出）這個 AI 自己的身分鑰匙，印出公鑰給使用者登記")
     s = sub.add_parser("ssh", help="領一次性 SSH 憑證並連線，用完刪掉臨時鑰匙")
     s.add_argument("host", help="權限表上的主機名")
     s.add_argument("--rw", action="store_true", help="要可寫（預設唯讀）")
@@ -465,6 +518,7 @@ def main() -> int:
     s.add_argument("--reason", default="", help="要做什麼（會記在圓桌的領證紀錄）")
     s.add_argument("--review", action="store_true",
                    help="領證要先經過雲端審查的身分用：把 -- 後面的命令一起送審；第一次會說「已送審」，幾分鐘後原樣再跑一次")
+    s.add_argument("--case", default="", help="延長：帶上次印出來的案號（同一件事從第一張算起最多 60 分鐘）")
     s.add_argument("--minutes", type=int, default=10)
     s.add_argument("--addr", default="", help="實際要連的位址；沒給就查 client.json 的 ssh_hosts，再沒有就用主機名")
     s.add_argument("--user", default="", help="登入帳號；預設 claude-ro／claude-rw")
@@ -482,6 +536,8 @@ def main() -> int:
         return skill_push(a)
     if a.cmd == "ssh":
         return ssh_run(a)
+    if a.cmd == "id-key":
+        return id_key(a)
     return hook() if a.cmd == "hook" else wait(a)
 
 

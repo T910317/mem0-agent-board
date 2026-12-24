@@ -12,6 +12,7 @@
 
 這裡是純函式＋一次 ssh-keygen 子程序，不碰儲存層；兩個檔案任一個不存在＝功能關著。
 """
+import hashlib
 import ipaddress
 import json
 import os
@@ -189,6 +190,106 @@ def bound_command(command: str) -> str:
     return "unset SSH_ORIGINAL_COMMAND; exec </dev/null\n" + command
 
 
+# ── 簽名領證（選填）── 權限表 keys 登記了公鑰的身分，每次領證都要用自己的私鑰簽整份申請。圓桌權杖被別人抄走，沒有私鑰還是領不到證。
+# 用 OpenSSH 現成的 SSHSIG（ssh-keygen -Y sign／verify）。不另外出題：簽名裡綁了這次的臨時公鑰，別人把整份抄去重送，
+# 拿到的憑證也要搭配原主手上的臨時私鑰才能用。
+SIG_NAMESPACE = "roundtable-ssh-cert"
+SIG_SKEW_S = 300              # 簽名時間差超過這麼久不收；同一份申請在這段時間內也只收一次
+SIG_MAX = 2000
+CASE_MAX_S = 60 * 60          # 一個案子（第一張＋之後的延長）從第一張算起最多這麼久
+_ID_KEY_RE = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}$")
+_SIG_RE = re.compile(r"-----BEGIN SSH SIGNATURE-----\n[A-Za-z0-9+/=\n]+\n-----END SSH SIGNATURE-----\n?")
+_CASE_RE = re.compile(r"^[0-9a-f]{16}$")
+_seen_sigs: dict = {}         # 申請內容的雜湊 → 收到的時間
+_cases: dict = {}             # 案號 → {agent, host, mode, start, expires, renewals, reason}；只在記憶體，重開就要重新申請
+_sig_lock = threading.Lock()
+
+
+def _keys(raw) -> dict:
+    """keys 欄（選填）：{"codex-mini": "ssh-ed25519 AAAA…"}；換鑰匙期間可以寫一串，最多兩把。同一把不能登記給兩個身分。"""
+    if not isinstance(raw, dict):
+        raise CertError("權限表的 keys 要是 JSON 物件，例如 {\"codex-mini\": \"ssh-ed25519 AAAA…\"}")
+    out, seen = {}, set()
+    for name, v in raw.items():
+        a = _agent_key(name)
+        vs = v if isinstance(v, list) else [v]
+        if a in out or not 1 <= len(vs) <= 2 or not all(isinstance(x, str) for x in vs):
+            raise CertError("權限表 keys 裡一個身分只能寫一次，公鑰一到兩把，整份權限表先停用")
+        ks = []
+        for x in vs:
+            k = " ".join(x.split()[:2])
+            if _sshk.looks_private(x) or not _ID_KEY_RE.fullmatch(k):
+                raise CertError("權限表 keys 只收 ssh-ed25519 公鑰（.pub 檔那一行），整份權限表先停用")
+            try:
+                _sshk.fp_from_public_key(k)
+            except ValueError:
+                raise CertError("權限表 keys 有一把公鑰不完整，整份權限表先停用") from None
+            if k in seen:
+                raise CertError("權限表 keys 裡同一把公鑰登記了兩次，這樣分不出是誰，整份權限表先停用")
+            seen.add(k)
+            ks.append(k)
+        out[a] = ks
+    return out
+
+
+def signed_text(host: str, public_key: str, mode: str, minutes: int, reason: str, command: str, case: str, signed_at: int) -> bytes:
+    """要簽的內容：申請的每一欄，照送出去的原樣。client/rt_client.py 有同一份寫法，要改一起改。"""
+    return json.dumps({"v": 1, "host": host, "public_key": public_key, "mode": mode, "minutes": minutes, "reason": reason,
+                       "command": command, "case": case, "signed_at": signed_at},
+                      sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def _verify(keys: list, signature: str, data: bytes, signed_at: int) -> str:
+    """簽名對得上就回那把鑰匙的指紋；過期、重送、對不上都丟 CertError。"""
+    sig = (signature or "").replace("\r\n", "\n").strip() + "\n"
+    if len(sig) > SIG_MAX or not _SIG_RE.fullmatch(sig):
+        raise CertError("簽名的格式不對（要 ssh-keygen -Y sign 產生的那一段）")
+    if isinstance(signed_at, bool) or not isinstance(signed_at, int) or abs(time.time() - signed_at) > SIG_SKEW_S:
+        raise CertError("簽名過期了，或這台的時間不準；請校時後重新簽一次")
+    with tempfile.TemporaryDirectory(prefix="rt-sig-") as d:
+        allowed, sigf = os.path.join(d, "allowed"), os.path.join(d, "sig")
+        with open(allowed, "w", encoding="ascii") as f:
+            f.writelines(f'agent{i} namespaces="{SIG_NAMESPACE}" {k}\n' for i, k in enumerate(keys))
+        with open(sigf, "w", encoding="ascii") as f:
+            f.write(sig)
+        for i, k in enumerate(keys):
+            try:
+                r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", f"agent{i}", "-n", SIG_NAMESPACE, "-s", sigf],
+                                   input=data, capture_output=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                raise CertError("驗不了簽名：圓桌主機叫不動 ssh-keygen，這次不發") from None
+            if r.returncode == 0:
+                break
+        else:
+            raise CertError("簽名對不上你這個身分登記的公鑰，不發證（申請內容被改過，或用錯私鑰）")
+    h = hashlib.sha256(data).hexdigest()
+    with _sig_lock:
+        now = time.time()
+        for x in [x for x, at in _seen_sigs.items() if now - at > 2 * SIG_SKEW_S]:
+            del _seen_sigs[x]
+        if h in _seen_sigs:
+            raise CertError("這份簽名用過了；請重新簽一次再領")
+        _seen_sigs[h] = now
+    return _sshk.fp_from_public_key(k)[0]
+
+
+def _case_open(case: str, agent: str, host: str, mode: str, why: str) -> dict:
+    """延長：案號要是自己的、同一台、同一等級、還沒過期、總長沒超過上限。"""
+    with _sig_lock:
+        now = time.time()
+        for k in [k for k, c in _cases.items() if now - c["start"] > 2 * CASE_MAX_S]:
+            del _cases[k]
+        c = _cases.get(case) if _CASE_RE.fullmatch(case) else None
+        if c is None or (c["agent"], c["host"], c["mode"]) != (agent, host, mode):
+            raise CertError("找不到這個案號，或跟原來的身分、機器、等級不一樣；請不帶 case 重新申請")
+        if now >= c["expires"]:
+            raise CertError("上一張已經過期，不能延長；請不帶 case 重新申請，寫明還要做什麼")
+        left = int((c["start"] + CASE_MAX_S - now) // 60)
+        if left < 1:
+            raise CertError(f"這個案子已經滿 {CASE_MAX_S // 60} 分鐘，不能再延長；請不帶 case 重新申請，寫明還要做什麼")
+        return {**c, "left": left, "reason": why or c["reason"]}
+
+
 def _members(ref: str, groups: dict, field: str) -> list:
     name = ref[len(GROUP_MARK):]
     if name not in groups:
@@ -207,6 +308,8 @@ def load_acl(path: str) -> dict:
      "hosts": {"@spark": {"from": "192.0.2.99/32"}}, "grants": {"@ops": {"@spark": ["ro", "rw"]}}
     管理員等級（選填）：hosts 的主機或主機組寫 "admin": true（一定要同時有 from），grants 才能給 "admin"。
     雲端審查（選填）：review＝{"agents": ["@local"], "by": "gemini"}，名單上的身分每次領證都要先審過（見 clean_command、issue）。
+    簽名領證（選填）：keys＝{"codex-mini": "ssh-ed25519 AAAA…"}，登記了的身分每次領證都要用自己的私鑰簽；
+    "require_signature": true＝沒登記公鑰的身分一律不發（全員測通後才打開）。
     同一個身分從好幾處拿到的權限合起來算（只會加、沒有「扣掉」的寫法）；同一台的 from 只能有一處寫。
     任何一處寫錯（型別不對、主機名不合法、正規化後重名、from 解析不過、用了沒定義的組）整份報錯、一張都不簽：
     寫錯時寧可全停，也不要悄悄放寬。
@@ -220,8 +323,8 @@ def load_acl(path: str) -> dict:
         raise CertError("權限表讀不到或不是合法的 JSON；請使用者檢查 RT_SSH_ACL") from None
     if not isinstance(raw, dict):
         raise CertError("權限表最外層要是 JSON 物件")
-    if set(raw) - {"max_minutes", "hosts", "grants", "groups", "host_groups", "review"}:
-        raise CertError("權限表最外層只能有 max_minutes、hosts、grants、groups、host_groups、review（有打錯字的欄位），整份權限表先停用")
+    if set(raw) - {"max_minutes", "hosts", "grants", "groups", "host_groups", "review", "keys", "require_signature"}:
+        raise CertError("權限表最外層只能有 max_minutes、hosts、grants、groups、host_groups、review、keys、require_signature（有打錯字的欄位），整份權限表先停用")
     g_raw, h_raw = raw.get("grants", {}), raw.get("hosts", {})
     if not isinstance(g_raw, dict) or not isinstance(h_raw, dict):
         raise CertError("權限表的 grants、hosts 都要是 JSON 物件")
@@ -313,7 +416,11 @@ def load_acl(path: str) -> dict:
     if isinstance(mx, bool) or not isinstance(mx, int) or not 1 <= mx <= HARD_MAX_MINUTES:
         raise CertError(f"權限表 max_minutes 要是 1～{HARD_MAX_MINUTES} 的整數")
     review = _review(raw["review"], agent_groups, grants) if "review" in raw else {"agents": set(), "by": ""}
-    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": mx, "review": review}
+    need = raw.get("require_signature", False)
+    if not isinstance(need, bool):
+        raise CertError("權限表 require_signature 只能是 true 或 false（不要加引號），整份權限表先停用")
+    return {"grants": grants, "hosts": hosts_cfg, "max_minutes": mx, "review": review,
+            "keys": _keys(raw["keys"]) if "keys" in raw else {}, "require_signature": need}
 
 
 def check(acl: dict, agent: str, host: str, mode: str) -> None:
@@ -429,10 +536,11 @@ def _reviewed(acl: dict, agent: str, host: str, mode: str, command: str, why: st
 
 
 def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int = 0, reason: str = "",
-          command: str = "", gate=None) -> dict:
+          command: str = "", gate=None, signature: str = "", signed_at: int = 0, case: str = "") -> dict:
     """工具的主體：檢查 → 查表 →（名單上的身分）雲端審查 → 簽。呼叫端負責記稽核紀錄。
     gate(審查者, 身分, 主機, 模式, 命令, 原因)：審過才回審查信編號，其他情況一律丟 CertError。"""
-    for name, v, mx in (("command", command, 4 * COMMAND_MAX), ("host", host, 260), ("public_key", public_key, 16384), ("reason", reason, 4 * REASON_MAX)):
+    for name, v, mx in (("command", command, 4 * COMMAND_MAX), ("host", host, 260), ("public_key", public_key, 16384), ("reason", reason, 4 * REASON_MAX),
+                        ("signature", signature, SIG_MAX), ("case", case, 64)):
         if len(v or "") > mx:
             raise CertError(f"{name} 太長")
     if not enabled():
@@ -445,6 +553,7 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         h = _sshk.norm_host(host)
     except ValueError:
         raise CertError("host 要寫權限表上的主機名或 IP（不要帶帳號@或:埠號）")
+    mode_raw = mode
     mode = (mode or "ro").strip().lower()
     why = clean_reason(reason)
     want = int(minutes or DEFAULT_MINUTES)
@@ -452,12 +561,32 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
         raise CertError("minutes 至少 1")
     if mode == ADMIN and sum(unicodedata.category(c)[0] in "LN" for c in why) < ADMIN_REASON_MIN:
         raise CertError(f"領管理員等級一定要寫 reason（要做什麼，至少 {ADMIN_REASON_MIN} 個字），這次不發")
-    clean_public_key(public_key)  # 不合格的公鑰先擋：不吃額度，更不能等拍完快照（還清掉舊快照）才說不行
+    pub = clean_public_key(public_key)[0]  # 不合格的公鑰先擋：不吃額度，更不能等拍完快照（還清掉舊快照）才說不行
     if not rate_ok(agent):  # 在查權限表之前：被拒的請求也算次數，亂試會被擋
         raise CertError(f"一小時內最多領 {RATE_PER_HOUR} 張，請稍後再試（或檢查是不是迴圈在一直領）")
+    data = signed_text(host, public_key, mode_raw, minutes, reason, command, case, signed_at)
     acl = load_acl(acl_path)
+    if any(pub in ks for ks in acl["keys"].values()):
+        raise CertError("public_key 要用這次臨時產生的，不能拿登記的身分鑰匙來領證")
+    id_fp = ""
+    if agent in acl["keys"]:
+        if not signature:
+            raise CertError("你這個身分登記過公鑰，領證要用自己的私鑰簽名（用 rt_client.py ssh 會自動簽；見 docs/ssh-certs.md）")
+        id_fp = _verify(acl["keys"][agent], signature, data, signed_at)
+    elif acl["require_signature"]:
+        raise CertError("現在領證一律要簽名，你這個身分還沒登記公鑰；請使用者把你的公鑰加進權限表")
+    elif signature:
+        raise CertError("你這個身分還沒登記公鑰，圓桌驗不了這個簽名；請使用者把你的公鑰加進權限表")
     check(acl, agent, h, mode)
     mins = _minutes(want, acl, mode)
+    renew = None
+    if case:
+        if mode == ADMIN or agent in acl["review"]["agents"]:
+            raise CertError("管理員等級和要先審查的身分不能延長，請重新申請")
+        renew = _case_open(case, agent, h, mode, why)
+        why, mins = renew["reason"], min(mins, renew["left"])
+    elif id_fp and sum(unicodedata.category(c)[0] in "LN" for c in why) < ADMIN_REASON_MIN:
+        raise CertError(f"領證要寫 reason（要做什麼，至少 {ADMIN_REASON_MIN} 個字），這次不發")
     review_id = _reviewed(acl, agent, h, mode, command, why, gate)
     command = clean_command(command) if review_id else ""
     snap = None
@@ -475,11 +604,27 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
             check(acl, agent, h, mode)
             if agent in acl["review"]["agents"] and not review_id:
                 raise CertError("權限表剛改成你要先經過雲端審查，請重新領一次")
-            mins = _minutes(want, acl, mode)
+            if (acl["keys"].get(agent) or acl["require_signature"]) and id_fp not in \
+                    [_sshk.fp_from_public_key(k)[0] for k in acl["keys"].get(agent, [])]:
+                raise CertError("權限表上你的公鑰剛改過，請重新領一次")
+            mins = min(_minutes(want, acl, mode), renew["left"] if renew else HARD_MAX_MINUTES)
         out = sign(ca, public_key, agent, h, mode, mins, acl["hosts"].get(h, {}).get("from", ""), command)
     except CertError as e:
         e.snapshot = snap  # 快照已經拍了：讓呼叫端記一筆
         raise
     out.update({"host": h, "mode": mode, "reason": why, "expires_at": int(time.time()) + mins * 60, "snapshot": snap,
-                "command": command, "review_id": review_id})
+                "command": command, "review_id": review_id, "signed_by": id_fp, "case": "", "renewals": 0})
+    if mode != ADMIN and not review_id:
+        now = time.time()
+        with _sig_lock:
+            if renew:
+                c = _cases.get(case)
+                if c is None:
+                    raise CertError("這個案子剛剛結束了，請不帶 case 重新申請")
+                c.update({"expires": max(c["expires"], now + mins * 60), "renewals": c["renewals"] + 1})
+            else:
+                case = secrets.token_hex(8)
+                c = _cases[case] = {"agent": agent, "host": h, "mode": mode, "start": now, "expires": now + mins * 60,
+                                    "renewals": 0, "reason": why}
+            out.update({"case": case, "renewals": c["renewals"], "case_ends_at": int(c["start"]) + CASE_MAX_S})
     return out
