@@ -212,6 +212,12 @@ def test_renew_refused(box, monkeypatch):
     _no(box, "已經過期", case=c)
 
 
+def test_old_cases_are_dropped_without_renewals(box):
+    ssh_certs._cases["f" * 16] = {"agent": "a", "host": "app1", "mode": "ro", "start": time.time() - 3 * 3600, "expires": 0, "renewals": 0, "reason": "x"}
+    box.ask()
+    assert "f" * 16 not in ssh_certs._cases and len(ssh_certs._cases) == 1
+
+
 def test_admin_has_no_case(box):
     out, _ = box.ask(host="pve1", mode="admin")
     assert "case" not in out and out["valid_minutes"] == 5

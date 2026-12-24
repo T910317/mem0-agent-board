@@ -283,8 +283,6 @@ def _case_open(case: str, agent: str, host: str, mode: str, why: str) -> dict:
     """延長：案號要是自己的、同一台、同一等級、還沒過期、總長沒超過上限。"""
     with _sig_lock:
         now = time.time()
-        for k in [k for k, c in _cases.items() if now - c["start"] > 2 * CASE_MAX_S]:
-            del _cases[k]
         c = _cases.get(case) if _CASE_RE.fullmatch(case) else None
         if c is None or (c["agent"], c["host"], c["mode"]) != (agent, host, mode):
             raise CertError("找不到這個案號，或跟原來的身分、機器、等級不一樣；請不帶 case 重新申請")
@@ -625,6 +623,8 @@ def issue(agent: str, host: str, public_key: str, mode: str = "ro", minutes: int
     if mode != ADMIN and not review_id:
         now = time.time()
         with _sig_lock:
+            for k in [k for k, c in _cases.items() if now - c["start"] > 2 * CASE_MAX_S]:  # 沒人延長的舊案也要清
+                del _cases[k]
             if renew:
                 c = _cases.setdefault(case, {k: v for k, v in renew.items() if k != "left"})
                 c.update({"expires": max(c["expires"], now + mins * 60), "renewals": c["renewals"] + 1})
