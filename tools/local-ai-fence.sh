@@ -7,11 +7,13 @@
 #   local-ai-fence.sh check                          不跑程式，只在圍欄裡逐項確認鑰匙看不到、名單上的資料夾看得到
 #
 # 名單檔（FENCE_CONF，預設 ~/.config/local-ai-fence.conf），一行一項，路徑可用 ~/ 開頭，不能有空白：
-#   rw  <路徑>            看得到也改得到（專案資料夾、它自己的對話資料）
+#   rw  <路徑>            看得到也改得到（它自己的資料夾、對話資料）
+#   repo <路徑>           別人也會用的 git 專案：檔案改得到，.git 整個唯讀（掛鉤和設定會被外面的 git 執行）；沒有 .git 就不開
 #   ro  <路徑>            只看得到（程式本體、技能庫）
 #   map <來源> <看到的位置>  把某個檔放到另一個位置給它看（例如給它一份沒有別人鑰匙的設定）
 #   env <名稱>            多帶一個環境變數（名稱像鑰匙、權杖、密碼的不收，要給就用 map 給檔案）
 # 各項不能互相包住（例如 rw ~/a 又 ro ~/a/b）：順序和換包都不用猜。
+# 路徑要寫真正的位置，中間不能經過連結：它可能把連結改指到別處。
 # rw 的資料夾整個當成「它的地盤」：裡面的東西別在圍欄外執行，也別讓別的 AI 在裡面開工。
 # 家目錄預設整個是空的，名單沒寫的一律看不到：以後多了新的鑰匙檔，也不用記得回來補。
 # 圍欄起不來就不跑，絕不改成「沒有圍欄照跑」。需要 bubblewrap；Ubuntu 24.04 另要放行它（見 docs/local-ai-fence.md）。
@@ -22,16 +24,18 @@ MODE="${1:-}"; shift || true
 case "$MODE" in run) [ $# -ge 1 ] || die "run 後面要接程式" ;; check) ;; *) die "用法：run <程式> [參數…]｜check" ;; esac
 [ "$(id -u)" != 0 ] || die "不要用 root 跑"
 [ -x /usr/bin/bwrap ] || die "這台沒有 bubblewrap（/usr/bin/bwrap）"
-HOME="$(cd "${HOME:?}" && pwd -P)" || die "家目錄不對"
+unset CDPATH
+HOME="$(cd -- "${HOME:?}" && pwd -P)" || die "家目錄不對"
 CONF="${FENCE_CONF:-$HOME/.config/local-ai-fence.conf}"
-[ -r "$CONF" ] || die "讀不到名單檔 $CONF"
+[ -f "$CONF" ] && [ -r "$CONF" ] || die "讀不到名單檔 $CONF"
 
 # 名單寫錯也不准放進來的東西：鑰匙、別家的登入、Orca 的控制口
 SECRET=(.ssh .gnupg .claude .claude.json .codex .gemini .grok .config/gh .config/orca .config/systemd
         .config/roundtable .config/local-ai-keys .config/git .config/autostart .config/gcloud .local-ai-fence .netrc .git-credentials .gitconfig
         .aws .docker .kube .npmrc .pypirc .bashrc .bash_profile .bash_login .profile .zshrc .zshenv .zprofile .local/bin .local/share/systemd .local/share/keyrings bin
-        .config/environment.d .config/lxc snap/lxd .bash_logout .bash_history .zsh_history)
+        .config/environment.d .config/lxc snap/lxd .bash_logout .bash_history .zsh_history .config/fish .config/zsh .pgpass .my.cnf .azure)
 REAL_CONF="$(realpath -e -- "$CONF")" || die "讀不到名單檔 $CONF"
+[ "$REAL_CONF" = "$(realpath -ms -- "$CONF")" ] || die "名單檔的路徑不能經過連結：$CONF"
 full() { case "$1" in "~/"*) printf '%s' "$HOME/${1#\~/}" ;; /*) printf '%s' "$1" ;; *) die "路徑要用 / 或 ~/ 開頭：$1" ;; esac; }
 guard() {  # $1＝真正的位置，$2＝map 就放行「從 .config/local-ai-keys 拿一份給它」：不能是鑰匙、不能在鑰匙裡面、也不能是包著鑰匙的上層
   local s t
@@ -56,34 +60,35 @@ while read -r kind a b extra || [ -n "${kind:-}" ]; do
   [ -n "${a:-}" ] && [ -z "${extra:-}" ] || die "名單有一行看不懂：$kind ${a:-}"
   case "$kind" in
     env) [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ -z "${b:-}" ] || die "env 後面只能接一個變數名"
-         case "${a^^}" in LD_*|BASH_ENV|ENV|*_SOCK|*KEY*|*TOKEN*|*SECRET*|*PASS*|*CRED*|*AUTH*|*COOKIE*|*JWT*|*BEARER*|*_PAT|DOCKER_HOST|GCONV_PATH|NODE_OPTIONS) die "這個環境變數不能帶進圍欄：$a" ;; esac
+         case "${a^^}" in LD_*|BASH_ENV|ENV|*_SOCK|*KEY*|*TOKEN*|*SECRET*|*PASS*|*CRED*|*AUTH*|*COOKIE*|*JWT*|*BEARER*|PAT|*_PAT|DBUS_*|GPG_*|KUBECONFIG|DOCKER_HOST|GCONV_PATH|NODE_OPTIONS) die "這個環境變數不能帶進圍欄：$a" ;; esac
          ENVS+=("$a"); continue ;;
-    rw|ro) [ -z "${b:-}" ] || die "$kind 後面只能接一個路徑（不能有空白）：$a"; dst="$(full "$a")" || exit 3 ;;
+    rw|ro|repo) [ -z "${b:-}" ] || die "$kind 後面只能接一個路徑（不能有空白）：$a"; dst="$(full "$a")" || exit 3 ;;
     map) [ -n "${b:-}" ] || die "map 要寫來源和看到的位置"; dst="$(full "$b")" || exit 3 ;;
     *) die "名單有不認得的項目：$kind" ;;
   esac
   src="$(full "$a")" || exit 3
   src="$(realpath -ms -- "$src")"; dst="$(realpath -ms -- "$dst")"   # 只整理寫法（.. 和多餘的斜線），不跟著連結走
   real="$(realpath -e -- "$src" 2>/dev/null)" || die "名單上的路徑不存在：$src"
+  [ "$real" = "$src" ] || die "名單的路徑不能經過連結，請寫真正的位置：$real"
   [ "$dst" != / ] || die "看到的位置不能是 /"
   guard "$real" "$kind"
-  for o in ${ALL[@]+"${ALL[@]}"}; do for n in "$src" "$real" "$dst"; do
+  for o in ${ALL[@]+"${ALL[@]}"}; do for n in "$src" "$dst"; do
     case "$n/" in "$o/"*) die "名單上的項目不能互相包住：$n 和 $o" ;; esac
     case "$o/" in "$n/"*) die "名單上的項目不能互相包住：$n 和 $o" ;; esac
   done; done
-  ALL+=("$src" "$real" "$dst"); SEEN+=("$dst")
-  if [ "$kind" != rw ]; then BIND+=(--ro-bind "$real" "$dst"); continue; fi
+  ALL+=("$src" "$dst"); SEEN+=("$dst")
+  case "$kind" in ro|map) BIND+=(--ro-bind "$real" "$dst"); continue ;; esac
   BIND+=(--bind "$real" "$dst")
-  # 直接列出來的專案：.git 整個唯讀。掛鉤和設定會被外面的 git 執行，不讓它改；掛載點也搬不走
-  [ ! -d "$real" ] || { [ -r "$real" ] && [ -x "$real" ]; } || die "這個資料夾打不開（權限被改過？）：$real"
-  [ ! -L "$real/.git" ] || die "這個專案的 .git 是連結，先查清楚：$real"
-  [ ! -e "$real/.git" ] || LAST+=(--ro-bind "$real/.git" "$dst/.git")
+  [ "$kind" = repo ] || continue
+  # 一定要鎖、鎖不到就不跑：不先看「有沒有」再決定，不然它可以趁檢查的空檔改權限或掉包。掛載點搬不走，所以開著的時候也換不掉
+  [ -d "$real/.git" ] && [ ! -L "$real/.git" ] || die "repo 裡要有真正的 .git 資料夾（不能是連結或檔案）：$real"
+  LAST+=(--ro-bind "$real/.git" "$dst/.git")
 done < "$CONF"
 
 ARGS=(--unshare-user --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --cap-drop ALL
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run --tmpfs /home)
 for d in /var/snap /var/lib/lxd /var/lib/incus /var/log /var/spool /mnt /media /srv; do [ ! -d "$d" ] || ARGS+=(--tmpfs "$d"); done   # lxd 群組的控制口在這裡，碰得到就等於 root；紀錄檔和外掛的碟也不給看
-[ ! -d /run/systemd/resolve ] || ARGS+=(--ro-bind /run/systemd/resolve /run/systemd/resolve)   # 查網址要用
+r="$(realpath -e /etc/resolv.conf 2>/dev/null)"; case "$r" in /run/*) ARGS+=(--ro-bind "$r" "$r") ;; esac   # 查網址要用，只給這一個檔
 case "$HOME/" in /home/*) ;; *) ARGS+=(--tmpfs "$HOME") ;; esac
 ARGS+=(--dir "$HOME" ${BIND[@]+"${BIND[@]}"} ${LAST[@]+"${LAST[@]}"})
 CLEAN=()   # 環境變數要在 bwrap 之前就清：留在 bwrap 身上的話，裡面讀 /proc/1/environ 就看得到
@@ -104,8 +109,9 @@ if [ "$MODE" = check ]; then
   for d in ${SEEN[@]+"${SEEN[@]}"}; do
     if "${BWRAP[@]}" "${ARGS[@]}" --chdir / -- /usr/bin/test -e "$d"; then echo "看得到（正確）：$d"; else echo "✗ 看不到，或圍欄起不來：$d"; bad=1; fi
   done
-  n="$("${BWRAP[@]}" "${ARGS[@]}" --chdir / -- /bin/sh -c 'ls -d /proc/[0-9]* | wc -l')" || bad=1
+  n="$("${BWRAP[@]}" "${ARGS[@]}" --chdir / -- /bin/sh -c 'set -- /proc/[0-9]*; echo $#')" || bad=1
   if [ "${n:-99}" -ge 1 ] && [ "${n:-99}" -le 6 ]; then echo "看不到別人的程序（正確）"; else echo "✗ 看得到別人的程序：${n:-不明}"; bad=1; fi
+  while read -r kind a _; do [ "$kind" = rw ] && [ -e "$(full "$a")/.git" ] && echo "提醒：$a 裡有 .git，rw 不會鎖它。這個專案別人也用的話，請改寫成 repo"; done < "$CONF"
   exit $bad
 fi
 here="$(pwd -P)"; ok=0

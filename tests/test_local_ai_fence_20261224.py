@@ -36,7 +36,7 @@ def home():
         (h / p).write_text("SECRET")
     (h / "bots/fish/.git/config").write_text("[core]\n")
     (h / "fish.json").write_text("mine")
-    (h / ".config/local-ai-fence.conf").write_text("# 名單\nrw ~/bots/fish\nro ~/data\nmap ~/fish.json ~/.config/opencode/opencode.json\nenv KEEP_ME")
+    (h / ".config/local-ai-fence.conf").write_text("# 名單\nrepo ~/bots/fish\nro ~/data\nmap ~/fish.json ~/.config/opencode/opencode.json\nenv KEEP_ME")
     if AS:
         subprocess.run(["chown", "-R", "65534:65534", str(d)], check=True)
     yield h
@@ -83,9 +83,10 @@ def test_exit_code_stdin_and_check(home):
 
 @pytest.mark.parametrize("line", ["rw ~/.ssh", "ro ~/.claude/projects", "rw ~/.config", "rw ~/", "ro /", "ro ~/nope", "rw ~/link", "ro /run", "xx ~/data", "rw data",
                                   "map ~/.claude.json ~/ok", "ro /var", "ro /var/lib/lxd", "rw /tmp", "rw ~/.local/bin", "rw ~/.local", "ro ~/.config/local-ai-fence.conf",
-                                  "env SSH_AUTH_SOCK", "env LD_PRELOAD", "env OPENAI_API_KEY", "map ~/data/x /", "rw ~/bin", "ro /mnt", "env MY_AUTH"])
+                                  "env SSH_AUTH_SOCK", "env LD_PRELOAD", "env OPENAI_API_KEY", "map ~/data/x /", "rw ~/bin", "ro /mnt", "env MY_AUTH", "repo ~/data", "ro ~/link2", "map ~/link2/x ~/ok"])
 def test_bad_list_refuses_to_run(home, line):
     (home / "link").symlink_to(home / ".ssh")
+    (home / "link2").symlink_to(home / "data")
     with open(home / ".config/local-ai-fence.conf", "a") as f:
         f.write("\n" + line + "\n")
     r = run(home, "echo", "ran")
@@ -111,11 +112,10 @@ def test_listed_project_git_is_locked(home):
 
 
 @pytest.mark.parametrize("lines", ["rw ~/bots/fish/\nro ~/bots/fish/skills", "ro ~/bots/fish/skills\nrw ~/bots/fish", "rw ~/bots/fish\nmap ~/data/../bots/fish/skills ~/s",
-                                   "rw ~/bots/fish\nmap ~/fish.json ~/bots/fish/x", "rw ~/bots/fish\nrw ~/fish2"])
+                                   "rw ~/bots/fish\nmap ~/fish.json ~/bots/fish/x"])
 def test_overlapping_entries_refused(home, lines):
     """互相包住就不開：不用猜誰蓋過誰，也不能從裡面把名單上的子資料夾換成連到別處的連結。"""
     (home / "bots/fish/skills").mkdir()
-    (home / "fish2").symlink_to(home / "bots/fish")
     (home / ".config/local-ai-fence.conf").write_text(lines + "\n")
     r = run(home, "echo", "ran")
     assert r.returncode == 3 and "互相包住" in r.stderr, r
@@ -132,3 +132,32 @@ def test_own_key_can_be_mapped_in_but_not_the_folder(home):
     assert r.stdout == "mineroundtable\n", r
     conf.write_text("rw ~/bots/fish\nro ~/.config/local-ai-keys/fish\n")
     assert run(home, "echo", "ran").returncode == 3
+
+
+def test_repo_lock_does_not_depend_on_what_it_sees(home):
+    """開著的那個正在改權限、掉包 .git：第二個不是鎖得好好的，就是不開。"""
+    p = home / "bots/fish"
+    p.chmod(0)
+    try:
+        assert "ran" not in subprocess.run(AS + ["bash", str(FENCE), "run", "echo", "ran"], cwd="/", capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                           env={"PATH": os.environ["PATH"], "HOME": str(home)}).stdout
+    finally:
+        p.chmod(0o755)
+    shutil.move(p / ".git", home / "real-git")
+    (p / ".git").symlink_to("../..")
+    r = run(home, "echo", "ran")
+    assert r.returncode == 3 and "ran" not in r.stdout, r
+
+
+def test_rw_never_mounts_what_dot_git_points_to(home):
+    """rw 的 .git 是它自己的東西：就算換成指向家目錄的連結，也不會被掛進去。"""
+    (home / ".config/local-ai-fence.conf").write_text("rw ~/data\n")
+    (home / "data/.git").symlink_to("..")
+    assert run(home, "sh", "-c", "ls -A .git/", cwd="data").stdout == "data\n"
+    assert "請改寫成 repo" in run(home, mode="check").stdout
+
+
+def test_list_file_must_be_a_plain_file(home):
+    assert run(home, mode="check", FENCE_CONF=str(home / "data")).returncode == 3
+    (home / "data/c").symlink_to(home / ".config/local-ai-fence.conf")
+    assert run(home, "echo", "ran", FENCE_CONF=str(home / "data/c")).returncode == 3
